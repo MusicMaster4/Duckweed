@@ -36,7 +36,7 @@ function harness(
 ) {
   const events: AgentEvent[] = [];
   const sent: Record<string, unknown>[] = [];
-  const adapter = createCodexAdapter({ childStreamPublishMs: 0, authPollIntervalMs: 0, ...adapterOptions });
+  const adapter = createCodexAdapter({ childStreamPublishMs: 0, authPollIntervalMs: 0, childSettleGraceMs: 0, ...adapterOptions });
   const ctx: AdapterContext = {
     cwd: "H:/project",
     launch: { ...launch, ...overrides },
@@ -5100,5 +5100,363 @@ describe("codex adapter", () => {
 
     expect(h.state().items.find((item) => item.kind === "tool" && item.callId === "spawn-hydrate-settle"))
       .toMatchObject({ status: "done" });
+  });
+
+  describe("multi-agent v2 fleets", () => {
+    type Harness = ReturnType<typeof harness>;
+    interface FakeThread {
+      status: string;
+      /** Items of the child's own turn, as `thread/turns/list` returns them. */
+      items?: Record<string, unknown>[];
+      turnStatus?: string;
+    }
+
+    const activity = (
+      id: string,
+      kind: string,
+      agentThreadId: string,
+      agentPath: string,
+    ) => ({ id, type: "subAgentActivity", kind, agentThreadId, agentPath });
+
+    const rootActivity = (h: Harness, ...args: Parameters<typeof activity>) =>
+      h.notify("item/completed", { threadId: "thread_1", item: activity(...args) });
+
+    const row = (h: Harness, callId: string) =>
+      h.state().items.find((item) => item.kind === "tool" && item.callId === callId);
+
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    /** Answer every child read the adapter sends, like a running app-server. */
+    function serveThreads(h: Harness, threads: Record<string, FakeThread>) {
+      const answered = new Set<unknown>();
+      const reads: string[] = [];
+      const pump = () => {
+        for (const message of [...h.sent]) {
+          if (answered.has(message.id) || typeof message.method !== "string") continue;
+          const params = message.params as { threadId?: string } | undefined;
+          const thread = params?.threadId ? threads[params.threadId] : undefined;
+          if (!thread) continue;
+          if (message.method === "thread/read") {
+            answered.add(message.id);
+            reads.push(params!.threadId!);
+            h.feed({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                thread: {
+                  id: params!.threadId,
+                  parentThreadId: "thread_1",
+                  status: { type: thread.status },
+                  turns: [],
+                },
+              },
+            });
+          } else if (message.method === "thread/turns/list") {
+            answered.add(message.id);
+            h.feed({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                data: [
+                  {
+                    id: `turn-${params!.threadId}`,
+                    status: thread.turnStatus ?? "completed",
+                    items: thread.items ?? [],
+                  },
+                ],
+                nextCursor: null,
+              },
+            });
+          }
+        }
+      };
+      const run = async (ms: number) => {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) {
+          pump();
+          await wait(1);
+        }
+        pump();
+        await wait(1);
+      };
+      return { pump, run, reads };
+    }
+
+    test("settles siblings that messaged each other and then stops asking", async () => {
+      // Recorded from a real run: every child had finished, but each child's
+      // transcript held `interacted` rows for the siblings it had messaged.
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 5 });
+      await h.handshake();
+      const threads: Record<string, FakeThread> = {
+        hooke: {
+          status: "active",
+          items: [activity("h1", "interacted", "huygens", "/root/alinhamento")],
+        },
+        huygens: {
+          status: "active",
+          items: [
+            activity("y1", "interacted", "ptolemy", "/root/som"),
+            activity("y2", "interacted", "hooke", "/root/mecanismo"),
+            activity("y3", "interacted", "thread_1", "/root"),
+          ],
+        },
+        ptolemy: {
+          status: "active",
+          items: [activity("p1", "interacted", "huygens", "/root/alinhamento")],
+        },
+      };
+      const server = serveThreads(h, threads);
+
+      rootActivity(h, "call_hooke", "started", "hooke", "/root/mecanismo");
+      rootActivity(h, "call_huygens", "started", "huygens", "/root/alinhamento");
+      rootActivity(h, "call_ptolemy", "started", "ptolemy", "/root/som");
+      await server.run(20);
+      for (const callId of ["call_hooke", "call_huygens", "call_ptolemy"]) {
+        expect(row(h, callId)).toMatchObject({ tool: "task", status: "running" });
+      }
+
+      for (const id of ["ptolemy", "hooke", "huygens"]) {
+        threads[id].status = "idle";
+        // Codex reuses this id for every completion.
+        rootActivity(h, "subagent-completed", "completed", id, threads[id].items![0].agentPath as string);
+      }
+      await server.run(60);
+
+      for (const callId of ["call_hooke", "call_huygens", "call_ptolemy"]) {
+        expect(row(h, callId)).toMatchObject({ tool: "task", status: "done" });
+      }
+      expect(h.state().items.filter((item) => item.kind === "tool" && item.tool === "task"))
+        .toHaveLength(3);
+
+      // Replaying one transcript used to reopen its siblings, whose polls
+      // replayed theirs in turn, forever.
+      const readsOnceSettled = server.reads.length;
+      await server.run(60);
+      expect(server.reads.length).toBe(readsOnceSettled);
+      for (const callId of ["call_hooke", "call_huygens", "call_ptolemy"]) {
+        expect(row(h, callId)).toMatchObject({ status: "done" });
+      }
+      await h.adapter.dispose?.(h.ctx);
+    });
+
+    test("records a message to a sibling as a note in the sender's transcript", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      rootActivity(h, "call_a", "started", "agent_a", "/root/a");
+      rootActivity(h, "call_b", "started", "agent_b", "/root/b");
+      rootActivity(h, "subagent-completed", "completed", "agent_b", "/root/b");
+      expect(row(h, "call_b")).toMatchObject({ status: "done" });
+
+      h.notify("item/completed", {
+        threadId: "agent_a",
+        item: activity("a-to-b", "interacted", "agent_b", "/root/b"),
+      });
+
+      expect(row(h, "call_b")).toMatchObject({ status: "done" });
+      expect(row(h, "call_a")).toMatchObject({ status: "running" });
+      const nested = subagentForCallId(h.state().items, "call_a")?.items ?? [];
+      expect(nested).toMatchObject([
+        { kind: "tool", tool: "other", title: "Messaged /root/b", status: "done" },
+      ]);
+      // The sibling keeps exactly one row, in the root transcript.
+      expect(h.state().items.filter((item) => item.kind === "tool" && item.tool === "task"))
+        .toHaveLength(2);
+    });
+
+    test("asks the thread whether a message restarted a finished child", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 5 });
+      await h.handshake();
+      const threads: Record<string, FakeThread> = { reviewer: { status: "active" } };
+      const server = serveThreads(h, threads);
+      rootActivity(h, "call_reviewer", "started", "reviewer", "/root/reviewer");
+      await server.run(10);
+      threads.reviewer.status = "idle";
+      rootActivity(h, "subagent-completed", "completed", "reviewer", "/root/reviewer");
+      await server.run(20);
+      expect(row(h, "call_reviewer")).toMatchObject({ status: "done" });
+
+      // `send_message` only queues mail: the child stays finished.
+      const readsBefore = server.reads.length;
+      rootActivity(h, "call_message", "interacted", "reviewer", "/root/reviewer");
+      expect(row(h, "call_reviewer")).toMatchObject({ status: "done" });
+      await server.run(30);
+      expect(server.reads.length).toBeGreaterThan(readsBefore);
+      expect(row(h, "call_reviewer")).toMatchObject({ status: "done" });
+
+      // `followup_task` starts a turn, which the thread itself confirms even
+      // when its turn/started notification never arrives.
+      threads.reviewer.status = "active";
+      threads.reviewer.turnStatus = "inProgress";
+      rootActivity(h, "call_followup", "interacted", "reviewer", "/root/reviewer");
+      await server.run(30);
+      expect(row(h, "call_reviewer")).toMatchObject({ status: "running" });
+
+      threads.reviewer.status = "idle";
+      threads.reviewer.turnStatus = "completed";
+      await server.run(30);
+      expect(row(h, "call_reviewer")).toMatchObject({ status: "done" });
+      await h.adapter.dispose?.(h.ctx);
+    });
+
+    test("does not reopen a completed child from a snapshot that lags its completion", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      const server = serveThreads(h, { racer: { status: "active", turnStatus: "inProgress" } });
+      rootActivity(h, "call_racer", "started", "racer", "/root/racer");
+      await server.run(10);
+      // The read this completion triggers still finds the turn open: the
+      // server has not finished closing it.
+      const readsBefore = server.reads.length;
+      rootActivity(h, "subagent-completed", "completed", "racer", "/root/racer");
+      await server.run(10);
+
+      expect(server.reads.length).toBeGreaterThan(readsBefore);
+      expect(row(h, "call_racer")).toMatchObject({ status: "done" });
+    });
+
+    test("trusts an idle thread over a turn its rollout never closed", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      rootActivity(h, "call_stale", "started", "stale", "/root/stale");
+      expect(row(h, "call_stale")).toMatchObject({ status: "running" });
+      // The server crashed mid-turn earlier: the rollout never closed the
+      // turn, but the thread that would run it is idle.
+      const server = serveThreads(h, { stale: { status: "idle", turnStatus: "inProgress" } });
+      await server.run(10);
+
+      expect(row(h, "call_stale")).toMatchObject({ status: "done" });
+    });
+
+    test("does not settle a child from a read that beat its first turn", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 5, childSettleGraceMs: 60 });
+      await h.handshake();
+      // Codex records the spawn before the child's first turn starts, so the
+      // thread still reads idle for a moment.
+      const threads: Record<string, FakeThread> = { fresh: { status: "idle" } };
+      const server = serveThreads(h, threads);
+      rootActivity(h, "call_fresh", "started", "fresh", "/root/fresh");
+      await server.run(25);
+      expect(server.reads.length).toBeGreaterThan(0);
+      expect(row(h, "call_fresh")).toMatchObject({ status: "running" });
+
+      // A child that really is idle past the grace period does settle.
+      await server.run(80);
+      expect(row(h, "call_fresh")).toMatchObject({ status: "done" });
+      await h.adapter.dispose?.(h.ctx);
+    });
+
+    test("does not read a newly created thread as finished work", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      rootActivity(h, "call_new", "started", "newborn", "/root/newborn");
+      h.notify("thread/started", {
+        thread: { id: "newborn", parentThreadId: "thread_1", status: { type: "idle" } },
+      });
+      expect(row(h, "call_new")).toMatchObject({ status: "running" });
+    });
+
+    test("settles a child whose every notification was missed", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 5 });
+      await h.handshake();
+      const threads: Record<string, FakeThread> = { silent: { status: "active" } };
+      const server = serveThreads(h, threads);
+      rootActivity(h, "call_silent", "started", "silent", "/root/silent");
+      await server.run(20);
+      expect(row(h, "call_silent")).toMatchObject({ status: "running" });
+
+      threads.silent.status = "idle";
+      await server.run(30);
+      expect(row(h, "call_silent")).toMatchObject({ status: "done" });
+
+      const readsOnceSettled = server.reads.length;
+      await server.run(30);
+      expect(server.reads.length).toBe(readsOnceSettled);
+      await h.adapter.dispose?.(h.ctx);
+    });
+
+    test("checks the fleet as soon as the parent turn ends", async () => {
+      // A long interval: only the turn boundary can trigger this read.
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 60_000 });
+      await h.handshake();
+      const threads: Record<string, FakeThread> = { worker: { status: "active" } };
+      const server = serveThreads(h, threads);
+      h.adapter.prompt({ text: "delegate this", images: [] }, h.ctx);
+      h.notify("turn/started", { threadId: "thread_1", turn: { id: "turn_parent" } });
+      rootActivity(h, "call_worker", "started", "worker", "/root/worker");
+      await server.run(10);
+      expect(row(h, "call_worker")).toMatchObject({ status: "running" });
+
+      threads.worker.status = "idle";
+      h.notify("turn/completed", { threadId: "thread_1", turn: { id: "turn_parent" } });
+      await server.run(10);
+
+      expect(row(h, "call_worker")).toMatchObject({ status: "done" });
+      expect(h.state().status).toBe("idle");
+      await h.adapter.dispose?.(h.ctx);
+    });
+
+    test("keeps one row per child when history starts at their completions", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      const resumed = h.adapter.resume?.("fleet-tail", h.ctx);
+      const resume = h.sent.findLast((message) => message.method === "thread/resume")!;
+      h.feed({ id: resume.id, result: {
+        thread: { id: "fleet-tail", status: { type: "idle" } },
+        initialTurnsPage: {
+          data: [{
+            id: "tail",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              // The spawns fell outside the bounded history page.
+              activity("subagent-completed", "completed", "first", "/root/first"),
+              activity("subagent-completed", "completed", "second", "/root/second"),
+              activity("call_mail", "interacted", "second", "/root/second"),
+            ],
+          }],
+          nextCursor: null,
+        },
+      } });
+      expect(await resumed).toBe(true);
+
+      const tasks = h.state().items.filter((item) => item.kind === "tool" && item.tool === "task");
+      expect(tasks).toHaveLength(2);
+      expect(subagentForCallId(h.state().items, "codex-child:first"))
+        .toMatchObject({ threadId: "first", status: "done" });
+      // Mail delivered after a completion does not make the child run again.
+      expect(subagentForCallId(h.state().items, "codex-child:second"))
+        .toMatchObject({ threadId: "second", status: "done" });
+    });
+
+    test("lets the thread listing correct what a replayed transcript implied", async () => {
+      const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+      await h.handshake();
+      const resumed = h.adapter.resume?.("fleet-old", h.ctx);
+      const resume = h.sent.findLast((message) => message.method === "thread/resume")!;
+      h.feed({ id: resume.id, result: {
+        thread: { id: "fleet-old", status: { type: "idle" } },
+        initialTurnsPage: {
+          data: [{
+            id: "old",
+            status: "completed",
+            itemsView: "full",
+            // The session ended before this child reported back.
+            items: [activity("call_lost", "started", "lost", "/root/lost")],
+          }],
+          nextCursor: null,
+        },
+      } });
+      expect(await resumed).toBe(true);
+      expect(row(h, "call_lost")).toMatchObject({ status: "running" });
+
+      const discovery = h.sent.findLast((message) => message.method === "thread/list")!;
+      h.feed({ id: discovery.id, result: { data: [
+        { id: "lost", parentThreadId: "fleet-old", agentNickname: "Curie", status: { type: "notLoaded" } },
+      ] } });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(row(h, "call_lost")).toMatchObject({ status: "done", subagent: { label: "Curie" } });
+    });
   });
 });
