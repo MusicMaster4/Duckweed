@@ -63,14 +63,6 @@
     return planType;
   }
 
-  function antigravityPlan(subscription, t) {
-    if (!subscription) return null;
-    const plan = subscription.plan;
-    if (['free', 'pro', 'ultra'].includes(plan)) return t(`antigravity_subscription.plan_${plan}`);
-    if (plan === 'ultra-lite') return t('antigravity_subscription.plan_ultra_lite');
-    return subscription.tierName || subscription.tierId || null;
-  }
-
   // Reduce each provider's quota payload to the same shape: a plan, a few chips and meters.
   function normalize(type, quota, t) {
     const result = { plan: null, planTitle: '', chips: [], meters: [], note: '' };
@@ -87,18 +79,6 @@
       if (quota.creditsUnlimited) result.chips.push({ text: '∞ credits', title: t('codex_quota.credit_balance_label') });
       else if (Number(quota.creditBalance) > 0) result.chips.push({ text: `${quota.creditBalance} credits`, title: t('codex_quota.credit_balance_label') });
       result.meters = (quota.windows ?? []).map(w => ({ id: w.id, label: shortLabel(w.labelKey ? t(w.labelKey, w.labelParams) : w.label), remaining: fromUsed(w.usedPercent), resetAtMs: num(w.resetAtMs), period: num(w.periodHours) }));
-    } else if (type === 'antigravity') {
-      result.plan = antigravityPlan(quota.subscription, t);
-      for (const group of quota.groups ?? []) {
-        const groupName = String(group.label ?? '').replace(/\s*models?$/i, '').replace(/\s+and\s+/i, ' / ').trim();
-        const buckets = group.buckets ?? [];
-        for (const bucket of buckets) {
-          const bucketName = shortLabel(bucket.label);
-          const label = buckets.length > 1 || !groupName ? [groupName, bucketName].filter(Boolean).join(' · ') : groupName;
-          const fraction = num(bucket.remainingFraction);
-          result.meters.push({ id: `${keyOf(group.label)}|${keyOf(bucket.label)}`, label, title: bucket.description || group.description || '', remaining: fraction === null ? null : clamp(Math.round(fraction * 100)), resetAtMs: num(bucket.resetAtMs) ?? parseTime(bucket.resetTime), period: num(bucket.periodHours) });
-        }
-      }
     } else if (type === 'xai') {
       const billing = quota.billing;
       if (!billing) return result;
@@ -495,7 +475,7 @@
         document.addEventListener('visibilitychange', load);
         return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', load); };
       }, []);
-      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'antigravity', 'xai'].includes(group.type));
+      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'xai'].includes(group.type));
       return h('section', { className: 'dqx-forecasts' },
         h('div', { className: 'dqx-forecast-toolbar' },
           h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': visible, onClick: () => { setVisible(!visible); try { localStorage.setItem('duckweed.showForecasts', String(!visible)); } catch {} } }, visible ? 'Hide forecasts' : 'Show forecasts'),

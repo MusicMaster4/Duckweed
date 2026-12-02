@@ -13,7 +13,7 @@ const upstream = process.env.CLIPROXY_API_URL || 'http://127.0.0.1:8317';
 const providers = [
   { id: 'claude', name: 'Claude', modes: ['oauth', 'key'], baseUrl: 'https://api.anthropic.com' },
   { id: 'codex', name: 'Codex', modes: ['oauth', 'key'], baseUrl: 'https://api.openai.com/v1' },
-  { id: 'antigravity', name: 'Antigravity', modes: ['oauth'] },
+  { id: 'antigravity', name: 'Antigravity', modes: [] },
   { id: 'xai', name: 'Grok', modes: ['oauth', 'key'], baseUrl: 'https://api.x.ai/v1' },
   { id: 'gemini-cli', name: 'Gemini CLI', modes: ['oauth'] },
   { id: 'gemini', name: 'Gemini API', modes: ['key'], baseUrl: 'https://generativelanguage.googleapis.com' },
@@ -31,7 +31,7 @@ let providerCache = { at: 0, providers };
 async function getProviders() {
   if (Date.now() - providerCache.at < 60000) return providerCache.providers;
   const { plugins = [] } = await quota.management('/v8/management/plugins');
-  const extra = plugins.filter(p => p.registered && p.effective_enabled && p.supports_oauth && p.oauth_provider && !providers.some(v => v.id === p.oauth_provider))
+  const extra = plugins.filter(p => p.registered && p.effective_enabled && p.supports_oauth && p.oauth_provider && !quota.isAntigravity(p.oauth_provider) && !providers.some(v => v.id === p.oauth_provider))
     .map(p => ({ id: p.oauth_provider, name: p.id === 'kiro' ? 'Kiro' : p.metadata?.name || p.id, modes: ['oauth'] }));
   providerCache = { at: Date.now(), providers: [...providers, ...extra] };
   return providerCache.providers;
@@ -54,7 +54,7 @@ async function getModels() {
   const response = await fetch(upstream + '/v1/models', { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error('Unable to load the model list.');
   const { data = [] } = await response.json();
-  modelsCache = { at: Date.now(), models: data.map(m => ({ id: m.id, provider: m.owned_by })) };
+  modelsCache = { at: Date.now(), models: data.filter(m => !quota.isAntigravity(m.owned_by)).map(m => ({ id: m.id, provider: m.owned_by })) };
   return modelsCache.models;
 }
 async function connections() {
@@ -72,6 +72,9 @@ async function status() {
   const [credentials, keys, models, catalog] = await Promise.all([quota.management('/auth-files'), connections(), getModels(), getProviders()]);
   const snapshot = quota.readState();
   const accounts = (credentials.files || []).map(a => {
+    if (quota.isAntigravity(a.provider ?? a.type)) {
+      return { ...quota.safeAccount(a), provider: 'antigravity', quotaSupported: false, checkedAt: null, windows: [] };
+    }
     const saved = snapshot.accounts.find(q => q.id === a.auth_index);
     return { windows: [], checkedAt: null, error: null, quotaSupported: false, ...saved, ...quota.safeAccount(a), plan: saved?.plan || null };
   });
@@ -193,6 +196,9 @@ const server = http.createServer(async (req, res) => {
       const data = await body(req); if (typeof data.disabled !== 'boolean') throw new Error('Choose enabled or paused.');
       const { files = [] } = await quota.management('/auth-files'); const account = files.find(a => a.auth_index === data.id);
       if (!account) return json(res, 404, { error: 'Account no longer exists.' });
+      if (!data.disabled && quota.isAntigravity(account.provider ?? account.type)) {
+        return json(res, 400, { error: 'Use Antigravity in Duckweed with the official agy CLI.' });
+      }
       await quota.management('/auth-files/status', 'PATCH', { name: account.name, disabled: data.disabled });
       modelsCache.at = 0; return json(res, 200, await status());
     }

@@ -182,18 +182,9 @@ async function probe(account) {
     if (!valid.length) throw results[0].reason;
     return xaiWindows(valid);
   }
-  if (account.provider === 'antigravity') {
-    try {
-      const usage = await upstreamCall(account, 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', 'POST',
-        { 'Content-Type': 'application/json', 'User-Agent': 'antigravity/cli/1.0.13 (aidev_client; os_type=windows; arch=amd64)' },
-        { project: account.project_id });
-      const parsed = normalizedWindows(usage);
-      if (parsed.windows.length) return parsed;
-    } catch { /* Older accounts expose model quotas instead. */ }
-  }
-  if (['claude', 'codex', 'antigravity'].includes(account.provider)) {
+  if (['claude', 'codex'].includes(account.provider)) {
     const header = { Authorization: 'Bearer $TOKEN$' };
-    let method = 'GET', url, data;
+    let url;
     if (account.provider === 'claude') {
       url = CLAUDE_GRANT_USAGE_URL; header['anthropic-beta'] = 'oauth-2025-04-20';
       // Anonymous proxy requests can receive persistent 429s even when quota is available.
@@ -201,7 +192,7 @@ async function probe(account) {
       header['User-Agent'] = 'claude-cli/2.1.322 (external, cli)';
       header['Content-Type'] = 'application/json';
       header.Accept = 'application/json, text/plain, */*';
-    } else if (account.provider === 'codex') {
+    } else {
       url = 'https://chatgpt.com/backend-api/wham/usage';
       if (path.basename(account.name) === account.name) {
         let metadata;
@@ -209,12 +200,8 @@ async function probe(account) {
         catch { throw new Error('Account metadata is invalid.'); }
         if (metadata.account_id) header['ChatGPT-Account-Id'] = metadata.account_id;
       }
-    } else {
-      method = 'POST'; url = 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
-      header['Content-Type'] = 'application/json'; header['User-Agent'] = 'antigravity/1.23.2 windows/amd64';
-      data = JSON.stringify(account.project_id ? { project: account.project_id } : {});
     }
-    const result = await management('/api-call', 'POST', { auth_index: account.auth_index, method, url, header, ...(data ? { data } : {}) });
+    const result = await management('/api-call', 'POST', { auth_index: account.auth_index, method: 'GET', url, header });
     if (result.status_code !== 200) throw quotaError(result.status_code, result.header);
     const usage = typeof result.body === 'string' ? JSON.parse(result.body) : result.body;
     if (account.provider === 'claude') {
@@ -222,13 +209,14 @@ async function probe(account) {
       if (!parsed.windows.length) throw new Error('Claude returned no usable quota windows.');
       return { ...parsed, usage };
     }
-    if (account.provider === 'codex') return codexWindows(usage);
-    const windows = Object.entries(usage.models || {}).filter(([, m]) => typeof m.quotaInfo?.remainingFraction === 'number')
-      .map(([id, m]) => window(id, m.displayName || id, 100 - m.quotaInfo.remainingFraction * 100, m.quotaInfo.resetTime));
-    return { windows, available: null, weeklyResetAt: null, quotaSupported: windows.length > 0 };
+    return codexWindows(usage);
   }
   if (account.supports_quota) return normalizedWindows(await management('/quota/fetch', 'POST', { auth_index: account.auth_index, provider: account.provider }));
   return { windows: [], available: null, weeklyResetAt: null, quotaSupported: false };
+}
+// Antigravity entitlements belong to the official agy runtime, including quota reads.
+function isAntigravity(provider) {
+  return String(provider ?? '').trim().toLowerCase() === 'antigravity';
 }
 function safeAccount(account) {
   return { id: account.auth_index, name: account.name, email: account.email || null, provider: account.provider,
@@ -290,7 +278,8 @@ async function update(authIndex) {
     return readState();
   }
   try {
-    const { files = [] } = await management('/auth-files');
+    const credentials = await management('/auth-files');
+    const files = (credentials.files || []).filter(file => !isAntigravity(file.provider ?? file.type));
     await applyTransport(files, root, management);
     await applyNativeCodexHeaders(files);
     const previous = readState();
@@ -350,7 +339,7 @@ async function update(authIndex) {
     return state;
   } finally { fs.closeSync(lock); fs.unlinkSync(lockPath); }
 }
-module.exports = { root, management, readState, refresh, safeAccount, rankAccounts, fiveHourBalance, codexWindows, claudeWindows, normalizedWindows, xaiWindows, timestamp,
+module.exports = { root, management, readState, refresh, safeAccount, isAntigravity, rankAccounts, fiveHourBalance, codexWindows, claudeWindows, normalizedWindows, xaiWindows, timestamp,
   retryAfterMs, failureState, shouldProbe, nextClaudeProbe, claudeNeedsSignIn, isRefreshing: () => !!inFlight };
 if (require.main === module) refresh().then(state => {
   if (!process.argv.includes('--quiet')) console.log(JSON.stringify({ checkedAt: state.checkedAt, accounts: state.accounts.map(a => ({ provider: a.provider, status: a.status, quotaSupported: a.quotaSupported, error: a.error })) }, null, 2));

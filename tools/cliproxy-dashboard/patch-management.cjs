@@ -7,11 +7,11 @@ function panelEntry(html) {
 }
 
 function autoQuota(html) {
+  const bridge = fs.readFileSync(path.join(__dirname, 'management-quota-bridge.js'), 'utf8');
+  html = html.replace(/<!-- duckweed-claude-quota-cache:v1 -->\s*<script>[\s\S]*?<\/script>/, () => `${marker}\n<script>\n${bridge}\n</script>`);
   if (html.includes(autoMarker)) return html;
   const before = 'wA=e=>jm.getState()[e.storeSetter]';
   if (html.split(before).length !== 2) throw new Error('Management UI version differs from the tested automatic quota patch. The file was left unchanged.');
-  const bridge = fs.readFileSync(path.join(__dirname, 'management-quota-bridge.js'), 'utf8');
-  html = html.replace(/<!-- duckweed-claude-quota-cache:v1 -->\s*<script>[\s\S]*?<\/script>/, `${marker}\n<script>\n${bridge}\n</script>`);
   html = html.replace(before, 'duckweedAutoQuota=globalThis.duckweedStartQuotaMonitor(CA,jm,Fm,Ay,Dm,ml),'+before);
   return html.replace('</head>', `${autoMarker}\n<style>*,*::before,*::after{box-shadow:none!important;text-shadow:none!important}</style>\n</head>`);
 }
@@ -44,9 +44,25 @@ function shareClaudePlanReads(html) {
   return html.replace(badge, (_, first, client, profile, end) =>
     first + `globalThis.duckweedReadClaudePlan(n,${session}.getState(),()=>${profile})` + end);
 }
+function disableAntigravityProxy(html) {
+  const quotaPrefix = 'type:`antigravity`,i18nPrefix:`antigravity_quota`,';
+  const quotaEnd = ',storeSelector:e=>e.antigravityQuota';
+  const quotaStart = html.indexOf(quotaPrefix);
+  const end = html.indexOf(quotaEnd, quotaStart);
+  const oauthReturn = 'throw Error(`Invalid OAuth provider`);return t===`anthropic`?`claude`:t';
+  const oauthGuard = 'throw Error(`Invalid OAuth provider`);if(t===`antigravity`)throw Error(`Use the official agy CLI in Duckweed.`);return t===`anthropic`?`claude`:t';
+  if (quotaStart < 0 || end < 0 || html.indexOf(quotaPrefix, quotaStart + 1) >= 0 ||
+      !html.slice(quotaStart, end).includes('fetchQuota:') || !(html.includes(oauthReturn) || html.includes(oauthGuard))) {
+    throw new Error('Management UI version differs from the tested Antigravity patch. The file was left unchanged.');
+  }
+  const disabled = 'filterFn:()=>false,fetchQuota:async()=>{throw Error(`Use the official agy CLI in Duckweed.`)}';
+  return (html.slice(0, quotaStart) + quotaPrefix + disabled + html.slice(end))
+    .replace(oauthReturn, oauthGuard)
+    .replace(/,\{kind:`builtin`,id:`antigravity`,titleKey:`auth_login\.antigravity_oauth_title`,icon:[\w$]+\}/, '');
+}
 function patchHtml(html) {
   if (html.includes(marker)) {
-    const patched = autoQuota(panelEntry(html));
+    const patched = disableAntigravityProxy(autoQuota(panelEntry(html)));
     return shareClaudePlanReads(shareClaudeGrantReads(require('./patch-ledger.cjs').enhanceLedger(patched)));
   }
   const replacements = [
@@ -70,7 +86,7 @@ function patchHtml(html) {
   const bridge = fs.readFileSync(path.join(__dirname, 'management-quota-bridge.js'), 'utf8');
   if (!html.includes('</head>')) throw new Error('Management UI is missing its head element.');
   const patched = autoQuota(panelEntry(html.replace('</head>', `${marker}\n<script>\n${bridge}\n</script>\n</head>`)));
-  return shareClaudePlanReads(shareClaudeGrantReads(patched));
+  return shareClaudePlanReads(shareClaudeGrantReads(disableAntigravityProxy(patched)));
 }
 function patchManagementPanel(root) {
   const filename = path.join(root, 'static', 'management.html');

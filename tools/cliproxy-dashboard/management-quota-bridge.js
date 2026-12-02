@@ -97,7 +97,7 @@
         await Promise.all(files.filter(file => !file.disabled).map(async file => {
           const key = cacheKey(file);
           if (Date.now() < (retries.get(key) || 0)) return;
-          const adapter = ['claude', 'codex', 'antigravity', 'xai'].map(type => adapters[type]).find(item => item.filterFn(file));
+          const adapter = ['claude', 'codex', 'xai'].map(type => adapters[type]).find(item => item.filterFn(file));
           if (!adapter || adapter.storeSelector(quotaStore.getState())[key]?.status === 'loading') return;
           const fileGeneration = quotaStore.getState().fileGenerations[file.name];
           try {

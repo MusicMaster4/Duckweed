@@ -8,5 +8,8 @@ storeSetter:`setClaudeQuota`,buildLoadingState:()=>({status:`loading`,windows:[]
 function body(e,t){let o=e.windows??[],s=e.extraUsage??null,c=e.planType??null;return(0,V.jsxs)(V.Fragment,{children:[c&&c]})}
 function notifyOne(n,a,i,t){a(i(`auth_files.quota_refresh_success`,{name:t.name}),`success`)}
 function notifyTwo(e,n,t,r){n(t(`auth_files.quota_refresh_success`,{name:r.name}),`success`)}
+var antigravity={type:`antigravity`,i18nPrefix:`antigravity_quota`,filterFn:e=>e.provider===`antigravity`,fetchQuota:async e=>W.post('/requests/api-call',e),storeSelector:e=>e.antigravityQuota};
+function oauthProvider(t){if(!t)throw Error(`Invalid OAuth provider`);return t===`anthropic`?`claude`:t}
+var loginOptions=[{kind:`builtin`,id:`codex`},{kind:`builtin`,id:`antigravity`,titleKey:`auth_login.antigravity_oauth_title`,icon:HD}];
 var wA=e=>jm.getState()[e.storeSetter];
 </script></head><body></body></html>

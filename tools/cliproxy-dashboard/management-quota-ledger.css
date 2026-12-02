@@ -96,7 +96,6 @@ body:has(.dqx-ledger) [class*=QuotaHeader-module__meta]{display:none!important}
 .dqx-acct-name{font-size:14px}.dqx-account-email{font-size:11px;color:#858585;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dqx-section[data-provider=claude] .dqx-section-head{border-left:3px solid #cf8d79}
 .dqx-section[data-provider=codex] .dqx-section-head{border-left:3px solid #8ab4f8}
-.dqx-section[data-provider=antigravity] .dqx-section-head{border-left:3px solid #91b9a3}
 .dqx-section[data-provider=xai] .dqx-section-head{border-left:3px solid #b5a5c4}
 .dqx-rename{width:min(410px,calc(100vw - 32px));background:#151515;border:1px solid #3c3c3c;border-radius:10px;padding:24px;color:#eee}
 .dqx-rename::backdrop{background:#000a}.dqx-rename h2{margin:0 0 22px;font-size:17px;font-weight:600}

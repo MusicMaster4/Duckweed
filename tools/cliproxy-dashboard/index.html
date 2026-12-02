@@ -855,7 +855,12 @@
     if (id.technical) ident.append(el('span', { class: 'sr-only', text: `Credential ${id.technical}` }));
     row.append(ident);
 
-    row.append(quotaBlock(a));
+    if (a.provider === 'antigravity') {
+      row.append(el('div', { class: 'quota-na', text: 'Use the official agy CLI in Duckweed.' }));
+      if (disabled) return row;
+    } else {
+      row.append(quotaBlock(a));
+    }
 
     const act = el('div', { class: 'act' },
       el('button', {

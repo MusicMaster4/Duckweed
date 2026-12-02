@@ -13,21 +13,26 @@ const { patchHtml } = require('./patch-management.cjs');
 
 test('native automatic quotas preserve readings, reject old sessions and skip hidden or overlapping updates', async () => {
   let hidden = false, calls = 0, writes = 0, resolve, fail = false;
-  const file = { name: 'fixture.json', disabled: false };
+  const file = { name: 'fixture.json', provider: 'codex', disabled: false };
+  const legacy = { name: 'legacy.json', provider: 'antigravity', disabled: false };
+  let legacyFetches = 0;
   const state = { cacheGeneration: 0, fileGenerations: {}, codexQuota: {}, setCodexQuota(updater) { writes++; this.codexQuota = updater(this.codexQuota); } };
-  const adapter = { filterFn: () => true, storeSelector: s => s.codexQuota, storeSetter: 'setCodexQuota',
+  const adapter = { filterFn: file => file.provider === 'codex', storeSelector: s => s.codexQuota, storeSetter: 'setCodexQuota',
     fetchQuota: async () => { calls++; await new Promise(r => { resolve = r; }); if (fail) throw Error('HTTP 429'); return { remaining: 90 }; },
     buildSuccessState: data => ({ status: 'success', ...data }) };
   const context = { URL, AbortSignal, setInterval: () => 1, clearInterval() {}, setTimeout() {},
     document: { get hidden() { return hidden; }, addEventListener() {}, removeEventListener() {} } };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'management-quota-bridge.js'), 'utf8'), context);
-  const monitor = context.duckweedStartQuotaMonitor({ codex: adapter, claude: { ...adapter, filterFn: () => false }, antigravity: adapter, xai: adapter },
+  const monitor = context.duckweedStartQuotaMonitor({ codex: adapter, claude: { ...adapter, filterFn: () => false }, antigravity: {
+    ...adapter, filterFn: file => file.provider === 'antigravity', fetchQuota: async () => { legacyFetches++; }
+  }, xai: adapter },
     { getState: () => state }, { getState: () => ({ connectionStatus: 'connected', apiBase: 'http://127.0.0.1:8317' }) },
-    { list: async () => ({ files: [file] }) }, f => f.name, { t: key => key });
+    { list: async () => ({ files: [file, legacy] }) }, f => f.name, { t: key => key });
   const begin = async () => { const work = monitor.tick(); await new Promise(r => setImmediate(r)); return { work }; };
   let pending = await begin(); await monitor.tick(); assert.equal(calls, 1); resolve(); await pending.work;
   assert.equal(writes, 1); assert.equal(state.codexQuota[file.name].remaining, 90);
+  assert.equal(legacyFetches, 0);
   hidden = true; await monitor.tick(); assert.equal(calls, 1); hidden = false;
   pending = await begin(); state.cacheGeneration++; resolve(); await pending.work; assert.equal(writes, 1);
   fail = true; pending = await begin(); resolve(); await pending.work; assert.equal(writes, 1);
@@ -199,7 +204,7 @@ test('both panels share one quota cache and cannot override its cooldown', async
   }
 });
 
-test('native management patch is idempotent, fails safely and has valid JavaScript', () => {
+test('native management patch blocks Antigravity quota and login while preserving other adapters', async () => {
   const html = fs.readFileSync(path.join(__dirname, 'management-fixture.html'), 'utf8');
   const patched = patchHtml(html);
   assert.equal(patchHtml(patched), patched);
@@ -209,6 +214,13 @@ test('native management patch is idempotent, fails safely and has valid JavaScri
   assert.ok(script, 'the standalone management UI module must be present');
   const checked = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: script, encoding: 'utf8' });
   assert.equal(checked.status, 0, checked.stderr);
+  const context = { globalThis: { duckweedStartQuotaMonitor() {} }, CA: {}, jm: {}, Fm: {}, Ay: {}, Dm: {}, ml: {} };
+  vm.runInNewContext(script, context);
+  assert.equal(context.antigravity.filterFn({ provider: 'antigravity' }), false);
+  await assert.rejects(context.antigravity.fetchQuota({}), /official agy CLI/);
+  assert.throws(() => context.oauthProvider('antigravity'), /official agy CLI/);
+  assert.equal(context.oauthProvider('anthropic'), 'claude');
+  assert.deepEqual(Array.from(context.loginOptions, option => option.id), ['codex']);
   assert.ok(patched.includes('children:globalThis.duckweedQuotaNote(e.localCache)'));
   assert.ok(!patched.includes('duckweed-account-panel:v1'));
   assert.ok(!patched.includes("location.replace('http://'"));
