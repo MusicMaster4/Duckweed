@@ -36,6 +36,9 @@ function shareClaudeGrantReads(html) {
   return html;
 }
 function shareClaudePlanReads(html) {
+  const maxPlan = 'if(r)return`plan_max`;let i=dk(e.account?.has_claude_pro)';
+  const maxTier = 'if(r){let t=c_(e.organization?.rate_limit_tier)?.toLowerCase();return /^(?:default_)?claude_max_5x$/.test(t)?`plan_max5`:/^(?:default_)?claude_max_20x$/.test(t)?`plan_max20`:`plan_max`}let i=dk(e.account?.has_claude_pro)';
+  if (html.split(maxPlan).length === 2) html = html.replace(maxPlan, () => maxTier);
   if (html.includes('globalThis.duckweedReadClaudePlan(')) return html;
   // Match the plan badge only. The organization lookup before a reset must remain live.
   const session = html.match(/globalThis\.duckweedClaudeQuota\(e,([\w$]+)\.getState\(\)/)?.[1];

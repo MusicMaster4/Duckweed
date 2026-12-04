@@ -128,8 +128,14 @@ test('both panels share one quota cache and cannot override its cooldown', async
     let data;
     if (req.url === '/v0/management/auth-files') data = { files: [{ auth_index: 'claude-fixture', name: 'claude.json', provider: 'claude', status: 'active', disabled: false }] };
     else if (req.url === '/v0/management/api-call') {
+      const probe = JSON.parse(body);
+      if (probe.url === 'https://api.anthropic.com/api/oauth/profile') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status_code: 200, body: { account: { has_claude_max: true },
+          organization: { rate_limit_tier: 'default_claude_max_5x' } } }));
+      }
       calls++;
-      probes.push(JSON.parse(body));
+      probes.push(probe);
       data = rateLimited ? { status_code: 429, header: { 'Retry-After': ['0'] }, body: '{"error":{"message":"Rate limited"}}' }
         : { status_code: 200, header: {}, body: JSON.stringify(emptyUsage ? {} : { five_hour: { utilization: 4, resets_at: null }, extra_usage: { is_enabled: false }, cedar_ember: { eligible: false, grants: [] } }) };
     } else if (req.url === '/v0/management/auth-files/fields') data = {};
@@ -161,7 +167,14 @@ test('both panels share one quota cache and cannot override its cooldown', async
       const result = await response.json(); assert.equal(result.status_code, 200);
       assert.equal(JSON.parse(result.body)._duckweed_cache.cached, true);
     }
-    assert.equal(calls, 0, 'loading and refreshing the UI must not bypass the retry deadline');
+    const planResponse = await fetch(endpoint.replace('claude-quota', 'claude-plan'), {
+      method: 'POST', headers, body: '{"authIndex":"claude-fixture"}',
+    });
+    assert.equal(planResponse.status, 200);
+    const plan = await planResponse.json();
+    assert.equal(plan.account.has_claude_max, true);
+    assert.equal(plan.organization.rate_limit_tier, 'default_claude_max_5x');
+    assert.equal(calls, 0, 'profile reads must not bypass the quota retry deadline');
     const expired = JSON.parse(fs.readFileSync(statePath)); expired.accounts[0].retryAt = new Date(Date.now() - 1000).toISOString();
     fs.writeFileSync(statePath, JSON.stringify(expired));
     const limited = await (await request()).json();
@@ -263,31 +276,56 @@ test('invalid Claude grants leave healthy accounts eligible and become due after
   assert.equal(nextClaudeProbe(files, accounts, now + 1000), null);
 });
 
-test('Claude plan reads coalesce, survive a restart and honor both retry deadlines', async t => {
+test('Claude plan cache updates legacy Free badges, follows plan changes and retains the last plan during profile backoff', async t => {
   const { createPlanReader } = require('./claude-plan.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-plan-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const filename = path.join(root, 'claude-plan-cache.json');
-  t.after(() => { if (fs.existsSync(filename)) fs.unlinkSync(filename); fs.rmdirSync(root); });
+  fs.writeFileSync(filename, JSON.stringify({
+    active: { profile: { account: { has_claude_max: false, has_claude_pro: false } }, nextRead: Date.now() + 86400000 },
+    limited: { profile: null, nextRead: Date.now() + 7200000 },
+  }));
   let calls = 0;
+  let rateLimited = false;
+  let tier = 'default_claude_max_5x';
   const request = async (_, method, payload) => {
     calls++;
     assert.equal(method, 'POST');
+    assert.equal(payload.auth_index, 'active');
     assert.equal(payload.url, 'https://api.anthropic.com/api/oauth/profile');
-    if (payload.auth_index === 'limited') return { status_code: 429, header: { 'Retry-After': ['7200'] } };
-    return { status_code: 200, body: { account: { has_claude_max: true, email: 'private@example.test' } } };
+    if (rateLimited) return { status_code: 429, header: { 'Retry-After': ['7200'] } };
+    return { status_code: 200, body: { account: { has_claude_max: true, has_claude_pro: false, email: 'private@example.test' },
+      organization: { organization_type: 'claude_max', subscription_status: 'active', rate_limit_tier: tier } } };
   };
   const read = createPlanReader(root, request, retryAfterMs);
   const [one, two] = await Promise.all([read('active'), read('active')]);
   assert.equal(one.account.has_claude_max, true);
   assert.deepEqual(one, two);
   assert.equal(calls, 1);
-  assert.equal(await read('blocked', { retryAt: new Date(Date.now() + 600000).toISOString() }), null);
   assert.equal(await read('limited'), null);
-  const persisted = fs.readFileSync(filename, 'utf8');
-  assert.ok(!persisted.includes('private@example.test'));
-  assert.ok(JSON.parse(persisted).limited.nextRead > Date.now() + 7100000);
+  assert.equal(calls, 1);
+  assert.ok(!fs.readFileSync(filename, 'utf8').includes('private@example.test'));
+
   const restarted = createPlanReader(root, request, retryAfterMs);
-  assert.equal((await restarted('active')).account.has_claude_max, true);
-  assert.equal(await restarted('limited'), null);
+  tier = 'default_claude_max_20x';
+  t.mock.timers.tick(299999);
+  assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_5x');
+  t.mock.timers.tick(1);
+  assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_20x');
   assert.equal(calls, 2);
+
+  rateLimited = true;
+  t.mock.timers.tick(300000);
+  const lastPlan = await restarted('active');
+  assert.equal(lastPlan.organization.rate_limit_tier, 'default_claude_max_20x');
+  const afterError = createPlanReader(root, request, retryAfterMs);
+  t.mock.timers.tick(7199999);
+  assert.deepEqual(await afterError('active'), lastPlan);
+  assert.equal(calls, 3);
+  t.mock.timers.tick(1);
+  rateLimited = false;
+  tier = 'default_claude_max_5x';
+  assert.equal((await afterError('active')).organization.rate_limit_tier, tier);
+  assert.equal(calls, 4);
 });

@@ -166,8 +166,7 @@ const server = http.createServer(async (req, res) => {
       const source = files.find(file => file.auth_index === authIndex && file.provider === 'claude');
       if (!source || source.disabled) return json(res, 404, { error: 'Claude account is unavailable.' });
       if (nativePlanRequest) {
-        const cached = quota.readState().accounts.find(account => account.id === authIndex);
-        return json(res, 200, quota.claudeNeedsSignIn(source) ? null : await readClaudePlan(authIndex, cached));
+        return json(res, 200, quota.claudeNeedsSignIn(source) ? null : await readClaudePlan(authIndex));
       }
       const state = await quota.refresh(authIndex);
       const account = state.accounts.find(account => account.id === authIndex);
