@@ -64,16 +64,20 @@ test('account panel keeps multiple accounts and keys, protects secrets and enfor
     { name: 'first.json', auth_index: 'first', provider: 'claude', email: 'first@example.test', status: 'active', disabled: false, priority: 1 },
     { name: 'second.json', auth_index: 'second', provider: 'claude', email: 'second@example.test', status: 'active', disabled: false, priority: 0 },
   ];
+  const upstreamCalls = [];
   const config = { 'openai-compatibility': [{ name: 'Existing', 'base-url': 'https://example.test/v1', 'api-key-entries': [{ 'api-key': 'upstream-secret-one' }], models: [{ name: 'test-model', alias: 'test-model' }] }] };
   const upstream = http.createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
     const data = raw ? JSON.parse(raw) : null;
     const send = value => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
     const route = new URL(req.url, 'http://localhost').pathname;
-    if (route === '/v1/models') return send({ data: [{ id: 'test-model', owned_by: 'fixture' }] });
+    upstreamCalls.push({ route, url: req.url, data });
+    if (route === '/v1/models') return send({ data: [{ id: 'test-model', owned_by: 'fixture' }, { id: 'old-agy-model', owned_by: 'antigravity' }] });
     if (route === '/v0/management/auth-files') return send({ files });
     if (route === '/v0/management/config') return send(config);
-    if (route === '/v8/management/plugins') return send({ plugins: [] });
+    if (route === '/v8/management/plugins') return send({ plugins: [
+      { registered: true, effective_enabled: true, supports_oauth: true, oauth_provider: 'Antigravity', id: 'legacy' }
+    ] });
     if (route === '/v0/management/api-call') {
       assert.equal(data.header.Authorization, 'Bearer $TOKEN$');
       return send({ status_code: 200, body: JSON.stringify({ five_hour: { utilization: data.auth_index === 'first' ? 20 : 80, resets_at: '2030-01-01T00:00:00Z' }, seven_day: { utilization: 50, resets_at: '2030-01-02T00:00:00Z' } }) });
@@ -111,6 +115,12 @@ test('account panel keeps multiple accounts and keys, protects secrets and enfor
       request.on('error', reject);
     });
     assert.equal(badHost, 403);
+    const initial = await call('/local/refresh', {});
+    assert.deepEqual(initial.accounts.map(a => a.windows.length), [2, 0]);
+    const statePath = path.join(root, 'priority-status.json');
+    const afterTick = JSON.parse(fs.readFileSync(statePath));
+    afterTick.accounts[0].attemptedAt = new Date(Date.now() - 60000).toISOString();
+    fs.writeFileSync(statePath, JSON.stringify(afterTick));
     const first = await call('/local/refresh', {});
     assert.equal(first.accounts.length, 2);
     assert.deepEqual(first.accounts.map(a => a.windows[0].remainingPercent), [80, 20]);
@@ -144,6 +154,28 @@ test('account panel keeps multiple accounts and keys, protects secrets and enfor
     assert.equal((await call('/local/login', { provider: 'claude' })).state, 'fixture-state');
     assert.equal((await call('/local/login-status?state=fixture-state')).status, 'ok');
     assert.equal((await call('/local/status')).accounts.length, 3);
+    for (const disabled of [false, true]) {
+      const id = disabled ? 'agy-paused' : 'agy-active';
+      files.push({ name: id, auth_index: id, provider: 'antigravity', disabled, supports_quota: true });
+    }
+    const stale = JSON.parse(fs.readFileSync(statePath));
+    stale.accounts.push({ id: 'agy-active', provider: 'antigravity', quotaSupported: true, plan: 'Ultra', windows: [{ remainingPercent: 99 }] });
+    fs.writeFileSync(statePath, JSON.stringify(stale));
+    const legacy = await call('/local/status');
+    assert.deepEqual(legacy.accounts.find(a => a.id === 'agy-active').windows, []);
+    assert.equal(legacy.accounts.find(a => a.id === 'agy-active').plan, null);
+    assert.ok(!legacy.models.some(m => m.id === 'old-agy-model'));
+    assert.ok(!legacy.providers.some(p => p.id.toLowerCase() === 'antigravity' && p.modes.length));
+    for (const provider of ['antigravity', 'Antigravity']) {
+      assert.equal((await fetch(base + '/local/login', { method: 'POST', headers, body: JSON.stringify({ provider }) })).status, 400);
+    }
+    const refreshed = await call('/local/refresh', {});
+    assert.ok(refreshed.accounts.filter(a => a.provider === 'antigravity').every(a => !a.quotaSupported && a.checkedAt === null));
+    assert.ok(!JSON.parse(fs.readFileSync(statePath)).accounts.some(a => a.provider === 'antigravity'));
+    assert.ok(!upstreamCalls.some(c => c.data?.auth_index?.startsWith('agy-') || /provider=antigravity/i.test(c.url)));
+    await call('/local/account', { id: 'agy-active', disabled: true });
+    assert.equal((await fetch(base + '/local/account', { method: 'POST', headers, body: JSON.stringify({ id: 'agy-active', disabled: false }) })).status, 400);
+    assert.equal(files.find(a => a.name === 'agy-active').disabled, true);
     const landing = await fetch(base + '/', { redirect: 'manual' });
     assert.equal(landing.status, 302);
     assert.equal(landing.headers.get('location'), `http://127.0.0.1:${upstream.address().port}/management.html`);

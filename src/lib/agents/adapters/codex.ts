@@ -86,6 +86,14 @@ const ROOT_COMPLETION_QUIET_MS = 800;
 const DEFAULT_CHILD_STREAM_PUBLISH_MS = 125;
 /** Backup poll so active child threads settle even if app-server omits notifications. */
 const DEFAULT_CHILD_STATUS_POLL_MS = 2_500;
+/** How long a settled child stays polled after a message was delivered to it. */
+const CHILD_VERIFY_WINDOW_MS = 15_000;
+/**
+ * Codex announces a spawn a few tens of milliseconds before the child's first
+ * turn starts, so a read issued right then finds the new thread idle. A
+ * snapshot may only settle a child that has been working at least this long.
+ */
+const DEFAULT_CHILD_SETTLE_GRACE_MS = 1_500;
 /**
  * Codex `thread/resume` has no server-side timeout. A thread left `active`
  * with no running turn never answers, which used to leave the pane loading
@@ -124,6 +132,8 @@ interface CodexAdapterOptions {
   childStreamPublishMs?: number;
   /** Test seam; periodic backup poll for active child thread status. `0` disables. */
   childPollIntervalMs?: number;
+  /** Test seam; how long a child must have been working before a snapshot may settle it. */
+  childSettleGraceMs?: number;
   /** Test seam for verifying that child token bursts are reduced in bounded batches. */
   childEventReducer?: (state: AgentSessionState, event: AgentEvent) => AgentSessionState;
   /**
@@ -323,19 +333,44 @@ type RequestKey = string | number;
 const RESUME_CANCELLED = "duckweed_resume_cancelled";
 const RESUME_TIMEOUT = "duckweed_resume_timeout";
 
+/**
+ * How much a child's lifecycle status can be trusted, weakest first.
+ *
+ * `history` is a replayed transcript item: true when it was recorded, possibly
+ * stale now. `snapshot` is a `thread/read` or `thread/list` answer: current,
+ * but eventually consistent. `live` is a notification or collaboration item
+ * received as it happened. Weaker evidence never overwrites stronger evidence,
+ * except that a settled snapshot may close a live status no newer event
+ * contradicted.
+ */
+type ChildStatusSource = "none" | "history" | "snapshot" | "live";
+type ChildEvidence = Exclude<ChildStatusSource, "none">;
+
 interface ChildThread {
   callId: string | null;
   discoveredParentId?: string;
+  /** Thread whose transcript spawned this child: the root or another subagent. */
+  parentThreadId: string | null;
+  /** Codex agent path such as `/root/reviewer`, when a collaboration item exposed it. */
+  path: string | null;
   label: string | null;
   role: string | null;
   model: string | null;
   prompt: string | null;
   activity: string | null;
   currentTurnId: string | null;
-  /** A streamed/collaboration status outranks the eventually-consistent thread/read snapshot. */
-  hasLiveStatus: boolean;
+  /** Strongest evidence behind the current lifecycle status. */
+  statusSource: ChildStatusSource;
   /** Monotonic counter incremented on live status updates so only newer live events outrank thread/read. */
   liveStatusVersion: number;
+  /**
+   * Epoch ms until which a settled child is still polled. A delivered message
+   * or follow-up task may or may not start a new turn, so the thread status
+   * decides instead of the message itself.
+   */
+  verifyUntil: number;
+  /** Epoch ms of the latest live evidence that the child started working. */
+  workingSince: number;
   streamed: Set<string>;
   state: AgentSessionState;
 }
@@ -399,6 +434,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     options.childStreamPublishMs ?? DEFAULT_CHILD_STREAM_PUBLISH_MS;
   const childPollIntervalMs =
     options.childPollIntervalMs ?? DEFAULT_CHILD_STATUS_POLL_MS;
+  const childSettleGraceMs =
+    options.childSettleGraceMs ?? DEFAULT_CHILD_SETTLE_GRACE_MS;
   const reduceChildEvent = options.childEventReducer ?? applyEvent;
   const resumeTimeoutMs = options.resumeTimeoutMs ?? RESUME_RPC_TIMEOUT_MS;
   const stopTimeoutMs = options.stopTimeoutMs ?? STOP_RPC_TIMEOUT_MS;
@@ -565,6 +602,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   /** One shared timer keeps a fleet on one cadence instead of N staggered timers. */
   let childStreamFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let childStatusPollTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The context the host handed in, as opposed to one wrapped around a
+   * subagent transcript. Background reconciliation always publishes here.
+   */
+  let rootContext: AdapterContext | null = null;
   const childStatusPollsInFlight = new Set<string>();
   let childDiscoveryInFlight: Promise<void> | null = null;
   let childDiscoveryRequested = false;
@@ -665,6 +707,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       if (!completion || rootTurnSignalIsStale(completion.turnId)) return;
       settleRootTurn(completion.turnId);
       ctx.emit({ type: "turn-end" });
+      // The parent stopped coordinating. Confirm right away which children
+      // are still working instead of leaving that to the next poll tick.
+      if (childPollIntervalMs > 0) pollActiveChildren(rootContext ?? ctx);
     };
     if (completionQuietMs <= 0) {
       finish();
@@ -708,19 +753,124 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     if (known) return known;
     const child: ChildThread = {
       callId: null,
+      parentThreadId: null,
+      path: null,
       label: null,
       role: null,
       model: null,
       prompt: null,
       activity: null,
       currentTurnId: null,
-      hasLiveStatus: false,
+      statusSource: "none",
       liveStatusVersion: 0,
+      verifyUntil: 0,
+      workingSince: 0,
       streamed: new Set<string>(),
       state: newChildState(childThreadId),
     };
     children.set(childThreadId, child);
     return child;
+  }
+
+  /**
+   * The single place a child's lifecycle status changes.
+   *
+   * Every caller names the evidence it holds, so a replayed transcript or a
+   * lagging snapshot cannot quietly reopen a child that a live event closed.
+   */
+  function markChildStatus(
+    child: ChildThread,
+    status: AgentStatus,
+    evidence: ChildEvidence,
+    error?: string,
+  ): void {
+    if (evidence === "live") {
+      child.statusSource = "live";
+      child.liveStatusVersion += 1;
+    } else if (evidence === "snapshot") {
+      if (child.statusSource !== "live") child.statusSource = "snapshot";
+    } else if (child.statusSource === "none") {
+      child.statusSource = "history";
+    }
+    if (status === "idle" || status === "error" || status === "exited") {
+      child.currentTurnId = null;
+    } else if (evidence === "live") {
+      child.workingSince = Date.now();
+    }
+    // Any decided status answers the question a verification window asked.
+    child.verifyUntil = 0;
+    child.state = applyEvent(child.state, {
+      type: "status",
+      status,
+      ...(error ? { error } : {}),
+    });
+  }
+
+  /**
+   * Whether a snapshot may close this child. A thread that was only just
+   * told to work can still read idle because its turn has not started yet.
+   */
+  function snapshotMaySettle(child: ChildThread): boolean {
+    return childSettleGraceMs <= 0 || Date.now() - child.workingSince >= childSettleGraceMs;
+  }
+
+  /** Transcript items are live while streaming and history while replayed. */
+  function itemEvidence(): ChildEvidence {
+    return persistedHistoryReplayDepth > 0 ? "history" : "live";
+  }
+
+  /**
+   * Apply a status carried by a transcript item. A replayed item only fills
+   * in for a child nothing better is known about.
+   */
+  function applyItemStatus(child: ChildThread, status: AgentStatus): boolean {
+    const evidence = itemEvidence();
+    if (
+      evidence === "history" &&
+      (child.statusSource === "snapshot" || child.statusSource === "live")
+    ) {
+      return false;
+    }
+    markChildStatus(child, status, evidence);
+    return true;
+  }
+
+  /**
+   * A message reached a child that is not running. Whether it starts a turn
+   * depends on the tool and on Codex, so ask the thread instead of guessing.
+   */
+  function requestChildVerification(child: ChildThread, ctx: AdapterContext): void {
+    if (persistedHistoryReplayDepth > 0 || childIsActive(child) || !child.callId) return;
+    child.verifyUntil = Date.now() + CHILD_VERIFY_WINDOW_MS;
+    if (childPollIntervalMs <= 0) return;
+    ensureChildStatusPolling(ctx);
+    pollActiveChildren(rootContext ?? ctx);
+  }
+
+  function isDirectChildPath(parentPath: string, path: string): boolean {
+    const prefix = parentPath.endsWith("/") ? parentPath : `${parentPath}/`;
+    return path.startsWith(prefix) && !path.slice(prefix.length).includes("/");
+  }
+
+  /**
+   * Whether an activity recorded in `ownerThreadId`'s transcript is about one
+   * of that thread's own subagents. Agents also message their parent and
+   * their siblings, and those rows say nothing about the target's lifecycle.
+   */
+  function activityTargetsOwnChild(
+    ownerThreadId: string | null,
+    targetThreadId: string,
+    agentPath: string | null,
+    kind: string,
+  ): boolean {
+    // The root has no parent or siblings: every other agent descends from it.
+    if (!ownerThreadId || ownerThreadId === threadId) return true;
+    const target = children.get(targetThreadId);
+    if (target?.parentThreadId) return target.parentThreadId === ownerThreadId;
+    const ownerPath = children.get(ownerThreadId)?.path;
+    if (ownerPath && agentPath) return isDirectChildPath(ownerPath, agentPath);
+    // Only a spawn establishes parentage when the paths are unknown.
+    return kind === "started";
   }
 
   function lastChildActivity(items: AgentItem[]): string | null {
@@ -766,7 +916,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           : status === "error"
             ? child.state.error ?? "Delegated work failed"
             : "Delegated work completed");
-    ctx.emit({
+    // A row the root spawned lives in the root transcript, whichever
+    // subagent's context happened to notice the change.
+    const target =
+      rootContext && threadId && child.parentThreadId === threadId ? rootContext : ctx;
+    target.emit({
       type: "tool",
       callId: child.callId,
       // A history replay can clear the original row before this update arrives.
@@ -877,8 +1031,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   ): void {
     const child = childFor(childThreadId);
     if (event.type === "status" || event.type === "turn-end") {
-      child.hasLiveStatus = true;
+      // Child-thread notifications are the most direct lifecycle evidence.
+      child.statusSource = "live";
       child.liveStatusVersion += 1;
+      child.verifyUntil = 0;
+      if (event.type === "status" && (event.status === "working" || event.status === "waiting")) {
+        child.workingSince = Date.now();
+      }
     }
     const streamKey = childStreamEventKey(event);
     if (streamKey) {
@@ -943,14 +1102,24 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     }
   }
 
+  /** A visible child whose status the thread itself still has to confirm. */
+  function childNeedsStatusPoll(child: ChildThread): boolean {
+    return Boolean(child.callId) && (childIsActive(child) || child.verifyUntil > Date.now());
+  }
+
   function hasActiveChildrenOrSpawns(): boolean {
     if (pendingChildSpawns.size > 0) return true;
     for (const child of children.values()) {
-      if (child.callId && childIsActive(child)) return true;
+      if (childNeedsStatusPoll(child)) return true;
     }
     return false;
   }
 
+  /**
+   * Ask each unsettled child thread for its own status. This is the
+   * authority that ends a "running" row when every notification about the
+   * child was missed, and the one that confirms a messaged child restarted.
+   */
   function pollActiveChildren(ctx: AdapterContext): void {
     if (disposed || hydratingResume || !threadId) return;
     if (!hasActiveChildrenOrSpawns()) {
@@ -961,7 +1130,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       void discoverChildThreads(ctx);
     }
     for (const [childThreadId, child] of children) {
-      if (!child.callId || !childIsActive(child)) continue;
+      if (!childNeedsStatusPoll(child)) continue;
       if (hydratingChildren.has(childThreadId) || childStatusPollsInFlight.has(childThreadId)) {
         continue;
       }
@@ -977,28 +1146,34 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         .then((result) => {
           if (disposed) return;
           const current = children.get(childThreadId);
+          // A live event that raced this read is newer than its answer.
           if (!current || current.liveStatusVersion !== versionAtStart) return;
           const thread = asRecord(result.thread) ?? result;
-          const status = threadStatus(thread.status);
-          const unloaded = threadIsUnloaded(thread.status);
-          const settledStatus: AgentStatus | null =
-            status === "idle" || status === "error"
-              ? status
-              : unloaded
-                ? "idle"
-                : null;
-          if (!settledStatus) return;
-          current.currentTurnId = null;
-          current.state = applyEvent(current.state, { type: "status", status: settledStatus });
+          current.parentThreadId ??= asString(thread.parentThreadId);
+          const snapshot =
+            threadStatus(thread.status) ?? (threadIsUnloaded(thread.status) ? "idle" : null);
+          if (!snapshot) return;
+          if (snapshot === "working") {
+            const verifying = current.verifyUntil > Date.now();
+            if (current.state.status === "working" || current.state.status === "waiting") return;
+            // A coarse `active` bit may lag behind a completion that arrived
+            // live. Only a pending verification makes it worth believing.
+            if (!childIsActive(current) && current.statusSource === "live" && !verifying) return;
+            markChildStatus(current, "working", "snapshot");
+            syncChild(childThreadId, ctx);
+            return;
+          }
+          if (!childIsActive(current) || !snapshotMaySettle(current)) return;
+          markChildStatus(current, snapshot, "snapshot");
           syncChild(childThreadId, ctx);
           void hydrateChild(childThreadId, ctx, true);
-          if (!hasActiveChildrenOrSpawns()) stopChildStatusPolling();
         })
         .catch(() => {
           // Ignore transient read errors; next poll or live event will retry.
         })
         .finally(() => {
           childStatusPollsInFlight.delete(childThreadId);
+          if (!hasActiveChildrenOrSpawns()) stopChildStatusPolling();
         });
     }
   }
@@ -1010,8 +1185,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       return;
     }
     if (childStatusPollTimer !== null) return;
+    // Callers inside a subagent transcript hold that subagent's context. A
+    // poll that published through it would update rows in the wrong
+    // transcript and leave the root's fleet rows running forever.
     childStatusPollTimer = setInterval(() => {
-      pollActiveChildren(ctx);
+      pollActiveChildren(rootContext ?? ctx);
     }, childPollIntervalMs);
   }
 
@@ -1076,6 +1254,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           asString(thread.agentNickname) ?? asString(thread.nickname) ?? child.label;
         child.role = asString(thread.agentRole) ?? asString(thread.role) ?? child.role;
         child.model = asString(thread.model) ?? child.model;
+        child.parentThreadId ??= asString(thread.parentThreadId);
 
         let turns = asArray(thread.turns);
         if (turns.length === 0) {
@@ -1091,23 +1270,38 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         const rawThreadStatus = threadStatus(thread.status);
         const unloaded = threadIsUnloaded(thread.status);
         const lastTurn = lastChildTurnStatus(turns);
-        const activeHydratedTurn = hydratedTurnId({ ...thread, turns }, false);
+        // The thread status comes from the running server, the turn list from
+        // its rollout file. A thread that is idle or not loaded cannot own a
+        // running turn, so a turn still recorded as in progress is stale.
+        const threadSettled =
+          rawThreadStatus === "idle" || rawThreadStatus === "error" || unloaded;
+        const activeHydratedTurn = threadSettled
+          ? null
+          : hydratedTurnId({ ...thread, turns }, false);
         const status: AgentStatus | null =
           activeHydratedTurn !== null
             ? "working"
             : rawThreadStatus === "error" || lastTurn === "error"
               ? "error"
-              : rawThreadStatus === "idle" || unloaded
+              : threadSettled
                 ? "idle"
                 : rawThreadStatus ?? lastTurn;
+        const hasLiveStatus = child.statusSource === "live";
+        // Live status events that arrived while thread/read was in flight win.
+        const noNewerLiveStatus = child.liveStatusVersion === versionAtStart;
+        const snapshotSettles =
+          (status === "idle" || status === "error") &&
+          (!hasLiveStatus || (noNewerLiveStatus && snapshotMaySettle(child)));
         if (
           status === "working" &&
-          (!child.hasLiveStatus || child.state.status === "working")
+          (!hasLiveStatus || child.state.status === "working")
         ) {
           // The parent collaboration item independently reported this child as
           // running, so its coarse thread status is corroborated here.
           child.currentTurnId ??= hydratedTurnId({ ...thread, turns }, true);
-        } else if (!child.hasLiveStatus || status === "idle" || status === "error") {
+        } else if (snapshotSettles || (!hasLiveStatus && status !== "working")) {
+          // Keep the turn a newer live event announced: clearing it on a
+          // snapshot that lost that race would break steering the child.
           child.currentTurnId = null;
         }
 
@@ -1132,7 +1326,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
               const item = asRecord(rawItem);
               if (!item) continue;
               if (replayUserMessage(item, nested)) continue;
-              handleItem(item, true, nested, hydratedStreamed);
+              handleItem(item, true, nested, hydratedStreamed, childThreadId);
               const itemId = asString(item.id);
               if (itemId && item.type === "agentMessage") {
                 hydratedStreamed.add(`am-${itemId}`);
@@ -1144,16 +1338,24 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         } finally {
           persistedHistoryReplayDepth -= 1;
         }
-        // Live status events that arrived while thread/read was in flight win.
         // When no newer live event arrived, allow thread/read to settle an
         // active child that finished silently without regressing a completed
         // child back to a stale coarse "active" status with no active turn.
-        const noNewerLiveStatus = child.liveStatusVersion === versionAtStart;
+        // Reopening a child that a live event closed needs more than a turn
+        // the rollout has not finished writing: the completion and this read
+        // race, and the snapshot is the one that lags. Only a message that
+        // was just delivered to the child makes a new turn plausible.
         const canReconcileLive =
           noNewerLiveStatus &&
-          ((childIsActive(child) && (status === "idle" || status === "error")) ||
-            (status === "working" && activeHydratedTurn !== null));
-        if (status && (!child.hasLiveStatus || canReconcileLive)) {
+          ((childIsActive(child) &&
+            (status === "idle" || status === "error") &&
+            snapshotMaySettle(child)) ||
+            (status === "working" &&
+              activeHydratedTurn !== null &&
+              (childIsActive(child) || child.verifyUntil > Date.now())));
+        if (status && (child.statusSource !== "live" || canReconcileLive)) {
+          if (child.statusSource !== "live") child.statusSource = "snapshot";
+          if (status !== child.state.status) child.verifyUntil = 0;
           hydratedState = applyEvent(hydratedState, { type: "status", status });
         } else {
           hydratedState = {
@@ -1230,14 +1432,17 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     child.role = asString(rawThread.agentRole) ?? asString(rawThread.role) ?? child.role;
     child.model = asString(rawThread.model) ?? child.model;
     child.prompt = preview ?? child.prompt;
+    child.parentThreadId ??= asString(rawThread.parentThreadId);
 
     const status = threadStatus(rawThread.status) ?? (threadIsUnloaded(rawThread.status) ? "idle" : null);
-    if (status && (liveStatus || !child.hasLiveStatus)) {
-      if (liveStatus) {
-        child.hasLiveStatus = true;
-        child.liveStatusVersion += 1;
-      }
-      child.state = applyEvent(child.state, { type: "status", status });
+    if (status && liveStatus) {
+      // `thread/started` describes a thread that was just created or loaded.
+      // Idle there means "no turn yet", not "the delegated work finished".
+      if (status !== "idle") markChildStatus(child, status, "live");
+    } else if (status && child.statusSource !== "live") {
+      // A listing is current, so it replaces whatever a replayed transcript
+      // implied, but it never argues with an event received as it happened.
+      markChildStatus(child, status, "snapshot");
     }
 
     if (!child.callId) {
@@ -2324,12 +2529,19 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     return runtimeProcessRead;
   }
 
-  /** One thread item, in whichever state it arrived. */
+  /**
+   * One thread item, in whichever state it arrived.
+   *
+   * `ownerThreadId` is the subagent whose transcript holds the item, or null
+   * for the root. Collaboration items need it: the same activity means "my
+   * child" in one transcript and "a sibling I messaged" in another.
+   */
   function handleItem(
     item: Record<string, unknown>,
     settled: boolean,
     ctx: AdapterContext,
     streamedItems = streamed,
+    ownerThreadId: string | null = null,
   ) {
     const id = asString(item.id);
     const type = asString(item.type);
@@ -2515,6 +2727,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             const child = childFor(receiverId);
             const targetCallId = index === 0 ? id : `codex-child:${receiverId}`;
             child.callId = targetCallId;
+            child.parentThreadId =
+              asString(item.senderThreadId) ?? ownerThreadId ?? threadId ?? child.parentThreadId;
             child.label = prompt ? oneLine(prompt, 80) : child.label;
             child.model = model ?? child.model;
             child.prompt = prompt ?? child.prompt;
@@ -2522,22 +2736,19 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             const entryRawStatus = asString(entryState?.status);
             const entryActivity = activityForState(entryRawStatus, asString(entryState?.message));
             const entryStatus = collabAgentStatus(entryRawStatus) ?? (index === 0 ? childStatus : null);
-            child.activity = entryActivity ? oneLine(entryActivity, 120) : child.activity;
-            if (entryStatus && entryStatus !== "pending") {
-              child.hasLiveStatus = true;
-              child.liveStatusVersion += 1;
-              if (entryStatus === "done" || entryStatus === "error") {
-                child.currentTurnId = null;
-              }
-              child.state = applyEvent(child.state, {
-                type: "status",
-                status:
-                  entryStatus === "done"
-                    ? "idle"
-                    : entryStatus === "error"
-                      ? "error"
-                      : "working",
-              });
+            const applied =
+              entryStatus && entryStatus !== "pending"
+                ? applyItemStatus(
+                    child,
+                    entryStatus === "done" ? "idle" : entryStatus === "error" ? "error" : "working",
+                  )
+                : false;
+            // A replayed item must not relabel a child whose state is known.
+            if (
+              entryActivity &&
+              (applied || itemEvidence() === "live" || child.statusSource === "none")
+            ) {
+              child.activity = oneLine(entryActivity, 120);
             }
             if (index > 0) {
               ctx.emit({
@@ -2584,25 +2795,31 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             ) {
               mapped = "running";
             }
-            if (!mapped) continue;
+            if (!mapped) {
+              // `sendMessage` and `followupTask` do not say whether the
+              // target started a turn. Ask the thread instead of assuming.
+              if (
+                settled &&
+                status !== "failed" &&
+                (collabTool === "sendMessage" || collabTool === "followupTask")
+              ) {
+                requestChildVerification(child, ctx);
+              }
+              continue;
+            }
+            const applied = applyItemStatus(
+              child,
+              mapped === "done"
+                ? "idle"
+                : mapped === "error"
+                  ? "error"
+                  : mapped === "pending"
+                    ? "starting"
+                    : "working",
+            );
+            if (!applied) continue;
             const entryActivity = activityForState(entryRawStatus, entryMessage);
             if (entryActivity) child.activity = oneLine(entryActivity, 120);
-            child.hasLiveStatus = true;
-            child.liveStatusVersion += 1;
-            if (mapped === "done" || mapped === "error") {
-              child.currentTurnId = null;
-            }
-            child.state = applyEvent(child.state, {
-              type: "status",
-              status:
-                mapped === "done"
-                  ? "idle"
-                  : mapped === "error"
-                    ? "error"
-                    : mapped === "pending"
-                      ? "starting"
-                      : "working",
-            });
             syncChild(targetId, ctx);
             if (mapped === "done" || mapped === "error") {
               void hydrateChild(targetId, ctx, true);
@@ -2648,16 +2865,22 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       }
       case "subAgentActivity": {
         const kind = asString(item.kind) ?? "interacted";
-        const activityStatus: ToolStatus =
-          kind === "completed" || kind === "finished" || kind === "closed" || kind === "shutdown"
-            ? "done"
-            : kind === "interrupted" ||
-                kind === "failed" ||
-                kind === "errored" ||
-                kind === "cancelled" ||
-                kind === "canceled"
-              ? "error"
-              : "running";
+        // What the activity proves about the agent's lifecycle. `interacted`
+        // only records that a message or follow-up task was delivered: the
+        // agent may be mid-turn, may start a new turn, or may stay finished.
+        const lifecycle: AgentStatus | null =
+          kind === "started"
+            ? "working"
+            : kind === "completed" || kind === "finished" || kind === "closed" || kind === "shutdown"
+              ? "idle"
+              : kind === "interrupted" ||
+                  kind === "failed" ||
+                  kind === "errored" ||
+                  kind === "cancelled" ||
+                  kind === "canceled"
+                ? "error"
+                : null;
+        const activityText = kind.replace(/([a-z])([A-Z])/g, "$1 $2");
         const agentPath = asString(item.agentPath);
         const agentThreadId = asString(item.agentThreadId);
         // Codex also reports activity for the root participant during a
@@ -2665,26 +2888,62 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // later root event look nested and used to trigger a full root-history
         // read for each fleet update.
         if (agentThreadId === threadId || agentPath === "/root" || agentPath === "/") return;
+        if (
+          agentThreadId &&
+          !activityTargetsOwnChild(ownerThreadId, agentThreadId, agentPath, kind)
+        ) {
+          // An agent messaged its sibling or another ancestor. That row
+          // belongs to this transcript as a note, and says nothing about the
+          // other agent's lifecycle: treating it as "running" used to reopen
+          // finished siblings every time this transcript was replayed.
+          const peer = children.get(agentThreadId);
+          const peerName = oneLine(peer?.label ?? agentPath ?? "another agent", 80);
+          ctx.emit({
+            type: "tool",
+            callId: id,
+            name: "collab/message",
+            tool: "other",
+            title:
+              kind === "interacted" ? `Messaged ${peerName}` : `${peerName}: ${activityText}`,
+            status: "done",
+          });
+          // The message may have started a turn in the peer. Let its own
+          // thread answer that, on the root transcript where its row lives.
+          if (peer) requestChildVerification(peer, ctx);
+          return;
+        }
+        // Without a thread to ask, only a spawn may claim work is in progress.
+        let rowStatus: ToolStatus =
+          lifecycle === "working" ? "running" : lifecycle === "error" ? "error" : "done";
         if (agentThreadId) {
+          const known = children.get(agentThreadId);
           adoptChildThread(
             {
               id: agentThreadId,
-              ...(agentPath ? { agentRole: agentPath } : {}),
+              // The path stands in for a role only until the real one is read.
+              ...(agentPath && !known?.role ? { agentRole: agentPath } : {}),
             },
             ctx,
             false,
           );
           const child = childFor(agentThreadId);
-          child.activity = kind.replace(/([a-z])([A-Z])/g, "$1 $2");
-          child.hasLiveStatus = true;
-          child.liveStatusVersion += 1;
-          if (activityStatus === "done" || activityStatus === "error") {
-            child.currentTurnId = null;
+          child.path = agentPath ?? child.path;
+          if (kind === "started") {
+            child.parentThreadId = ownerThreadId ?? threadId ?? child.parentThreadId;
+          } else {
+            child.parentThreadId ??= ownerThreadId ?? threadId;
           }
-          child.state = applyEvent(child.state, {
-            type: "status",
-            status: activityStatus === "error" ? "error" : activityStatus === "done" ? "idle" : "working",
-          });
+          if (lifecycle) {
+            if (applyItemStatus(child, lifecycle)) child.activity = activityText;
+          } else if (child.statusSource === "none") {
+            // First sighting of an agent someone is talking to. Assume it is
+            // working, as weak evidence any snapshot or live event overrules.
+            markChildStatus(child, "working", "history");
+            child.activity = activityText;
+          } else {
+            requestChildVerification(child, ctx);
+          }
+          rowStatus = childToolStatus(child.state.status);
           if (child.callId) {
             syncChild(agentThreadId, ctx);
             ensureChildStatusPolling(ctx);
@@ -2696,26 +2955,24 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           // without a preceding spawnAgent collaboration item. Bind this
           // fallback row to the child immediately so its persisted nickname
           // can replace agentPath without waiting for the user to inspect it.
-          child.callId = id;
+          // Only a spawn has an id of its own: Codex reuses one id for every
+          // completion, which would fold several children into a single row.
+          child.callId = kind === "started" ? id : `codex-child:${agentThreadId}`;
         }
+        const rowCallId =
+          agentThreadId && kind !== "started" ? `codex-child:${agentThreadId}` : id;
         ctx.emit({
           type: "tool",
-          callId: id,
+          callId: rowCallId,
           name: "subagent",
           tool: "task",
           title: agentPath ? `Subagent ${agentPath}` : "Subagent activity",
-          status: activityStatus,
-          output: [
-            agentThreadId ? `Thread: ${agentThreadId}` : "",
-            kind ? `Activity: ${kind}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
+          status: rowStatus,
           subagent: {
             label: agentPath ? oneLine(agentPath, 80) : "Subagent activity",
             ...(agentPath ? { role: agentPath } : {}),
             ...(agentThreadId ? { threadId: agentThreadId } : {}),
-            activity: kind.replace(/([a-z])([A-Z])/g, "$1 $2"),
+            activity: activityText,
           },
         });
         if (agentThreadId) {
@@ -3250,6 +3507,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           false,
           nested,
           childFor(childThreadId).streamed,
+          childThreadId,
         );
         return;
       case "item/completed":
@@ -3258,6 +3516,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           true,
           nested,
           childFor(childThreadId).streamed,
+          childThreadId,
         );
         return;
       case "item/agentMessage/delta": {
@@ -3960,11 +4219,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         work.push(
           stopTurn(target, childTurn, ctx, generation).then((stopped) => {
             if (stopped && child && childIsActive(child)) {
-              child.currentTurnId = null;
-              child.hasLiveStatus = true;
-              child.liveStatusVersion += 1;
               child.activity = "Delegated work stopped";
-              child.state = applyEvent(child.state, { type: "status", status: "error" });
+              markChildStatus(child, "error", "live");
               syncChild(target, ctx);
               ensureChildStatusPolling(ctx);
             }
@@ -3972,10 +4228,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           }),
         );
       } else if (child && childIsActive(child)) {
-        child.hasLiveStatus = true;
-        child.liveStatusVersion += 1;
         child.activity = "Delegated work stopped";
-        child.state = applyEvent(child.state, { type: "status", status: "error" });
+        markChildStatus(child, "error", "live");
         syncChild(target, ctx);
         ensureChildStatusPolling(ctx);
       }
@@ -3994,6 +4248,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     args: (_launch: AgentLaunch) => [],
 
     start: (ctx) => {
+      rootContext = ctx;
       void handshake(ctx);
     },
 
@@ -4051,6 +4306,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
 
     receive: (line, ctx) => {
       if (disposed) return;
+      rootContext = ctx;
       const frame = parseJson(line);
       if (!frame) return;
 
@@ -4462,6 +4718,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           return false;
         }
         emitChild(childThreadId, { type: "user", text: prompt.text.trim() }, ctx);
+        // The accepted turn normally announces itself. Confirm it with the
+        // thread in case that notification is the one that goes missing.
+        requestChildVerification(child, ctx);
         return true;
       } catch {
         emitChild(
@@ -4714,6 +4973,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           });
         }
         void hydrateResumedItems(chronologicalTurns, threadId!, detailGeneration, ctx);
+        // The replayed transcript only says what children were doing when it
+        // was written. Ask each one that still reads as working.
+        if (childPollIntervalMs > 0) pollActiveChildren(rootContext ?? ctx);
         return true;
       };
 

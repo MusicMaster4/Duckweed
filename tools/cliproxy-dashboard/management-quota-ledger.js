@@ -63,14 +63,6 @@
     return planType;
   }
 
-  function antigravityPlan(subscription, t) {
-    if (!subscription) return null;
-    const plan = subscription.plan;
-    if (['free', 'pro', 'ultra'].includes(plan)) return t(`antigravity_subscription.plan_${plan}`);
-    if (plan === 'ultra-lite') return t('antigravity_subscription.plan_ultra_lite');
-    return subscription.tierName || subscription.tierId || null;
-  }
-
   // Reduce each provider's quota payload to the same shape: a plan, a few chips and meters.
   function normalize(type, quota, t) {
     const result = { plan: null, planTitle: '', chips: [], meters: [], note: '' };
@@ -79,7 +71,7 @@
       result.plan = quota.planType ? t(`claude_quota.${quota.planType}`) : null;
       const extra = quota.extraUsage;
       if (extra?.is_enabled) result.chips.push({ text: `$${(extra.used_credits / 100).toFixed(2)} / $${(extra.monthly_limit / 100).toFixed(2)}`, title: t('claude_quota.extra_usage_label') });
-      if (quota.localCache?.cached || quota.localCache?.error) result.chips.push({ text: 'cached', title: globalThis.duckweedQuotaNote?.(quota.localCache) ?? '' });
+      if (quota.localCache?.cached || quota.localCache?.error) result.chips.push({ text: quota.localCache.reauthRequired ? 'Sign-in required' : 'cached', title: globalThis.duckweedQuotaNote?.(quota.localCache) ?? '' });
       result.meters = (quota.windows ?? []).map(w => ({ id: w.id, label: shortLabel(w.labelKey ? t(w.labelKey) : w.label), remaining: fromUsed(w.usedPercent), resetAtMs: num(w.resetAtMs), period: num(w.periodHours) }));
     } else if (type === 'codex') {
       result.plan = codexPlan(quota.planType, t);
@@ -87,18 +79,6 @@
       if (quota.creditsUnlimited) result.chips.push({ text: '∞ credits', title: t('codex_quota.credit_balance_label') });
       else if (Number(quota.creditBalance) > 0) result.chips.push({ text: `${quota.creditBalance} credits`, title: t('codex_quota.credit_balance_label') });
       result.meters = (quota.windows ?? []).map(w => ({ id: w.id, label: shortLabel(w.labelKey ? t(w.labelKey, w.labelParams) : w.label), remaining: fromUsed(w.usedPercent), resetAtMs: num(w.resetAtMs), period: num(w.periodHours) }));
-    } else if (type === 'antigravity') {
-      result.plan = antigravityPlan(quota.subscription, t);
-      for (const group of quota.groups ?? []) {
-        const groupName = String(group.label ?? '').replace(/\s*models?$/i, '').replace(/\s+and\s+/i, ' / ').trim();
-        const buckets = group.buckets ?? [];
-        for (const bucket of buckets) {
-          const bucketName = shortLabel(bucket.label);
-          const label = buckets.length > 1 || !groupName ? [groupName, bucketName].filter(Boolean).join(' · ') : groupName;
-          const fraction = num(bucket.remainingFraction);
-          result.meters.push({ id: `${keyOf(group.label)}|${keyOf(bucket.label)}`, label, title: bucket.description || group.description || '', remaining: fraction === null ? null : clamp(Math.round(fraction * 100)), resetAtMs: num(bucket.resetAtMs) ?? parseTime(bucket.resetTime), period: num(bucket.periodHours) });
-        }
-      }
     } else if (type === 'xai') {
       const billing = quota.billing;
       if (!billing) return result;
@@ -147,7 +127,7 @@
       let column = columns.get(meter.id);
       if (!column) columns.set(meter.id, column = { id: meter.id, label: meter.label, title: meter.title, period: meter.period, session: isSession(meter), sum: 0, count: 0, reset: null });
       if (meter.remaining === null) return;
-      if (row.entry.file.disabled) return;
+      if (row.entry.file.disabled || row.quota?.localCache?.reauthRequired) return;
       column.sum += meter.remaining * weightOf(row.entry.file);
       column.count += 1;
       column.capacity = (column.capacity || 0) + 100 * weightOf(row.entry.file);
@@ -170,7 +150,7 @@
   const absoluteTime = ms => new Date(ms).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   function poolMembers(group) {
     if (!group.primary) return [];
-    return group.rows.filter(row => !row.entry.file.disabled && row.status === 'success').flatMap(row => {
+    return group.rows.filter(row => !row.entry.file.disabled && !row.quota?.localCache?.reauthRequired && row.status === 'success').flatMap(row => {
       const meter = row.data.meters.find(m => m.id === group.primary.id);
       if (!meter || meter.remaining === null) return [];
       return [{ id: row.entry.file.auth_index || row.entry.file.authIndex, weight: weightOf(row.entry.file), remaining: meter.remaining, reset: meter.resetAtMs, period: meter.period, row }];
@@ -353,7 +333,10 @@
           h('div', { className: 'dqx-acct-sub' },
             data.plan && h('span', { className: 'dqx-plan', title: data.planTitle || undefined }, data.plan),
             data.chips.map(chip => h('span', { key: chip.text, className: 'dqx-chip', title: chip.title || undefined }, chip.text)),
-            claudeReset.message && h('span', { className: 'dqx-chip dqx-error', title: t(`claude_reset.${claudeReset.message}`) }, '!'))),
+            claudeReset.message && !quota?.localCache?.reauthRequired && h('span', {
+              className: claudeReset.message === 'ineligible' ? 'dqx-chip' : 'dqx-chip dqx-error',
+              title: t(`claude_reset.${claudeReset.message}`)
+            }, claudeReset.message === 'ineligible' ? 'No reset grant' : '!'))),
         body,
         h('div', { className: 'dqx-actions' },
           h('button', { type: 'button', className: 'dqx-btn', 'aria-label': `Rename ${accountName(entry.file, siblings)}`, title: 'Rename account', 'data-action': 'rename', onClick: () => props.onRenameAccount?.(entry.file) }, svg(['M16 3l5 5-12 12H4v-5z','M14 5l5 5'])),
@@ -492,7 +475,7 @@
         document.addEventListener('visibilitychange', load);
         return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', load); };
       }, []);
-      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'antigravity', 'xai'].includes(group.type));
+      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'xai'].includes(group.type));
       return h('section', { className: 'dqx-forecasts' },
         h('div', { className: 'dqx-forecast-toolbar' },
           h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': visible, onClick: () => { setVisible(!visible); try { localStorage.setItem('duckweed.showForecasts', String(!visible)); } catch {} } }, visible ? 'Hide forecasts' : 'Show forecasts'),

@@ -6,13 +6,14 @@ const quota = require('./quota.cjs');
 const { claudeCacheResult } = require('./claude-cache.cjs');
 try { require('./patch-management.cjs').watchManagementPanel(quota.root); }
 catch (error) { console.error(error.message); }
+const readClaudePlan = require('./claude-plan.cjs').createPlanReader(quota.root, quota.management, quota.retryAfterMs);
 const PORT = Number(process.env.CLIPROXY_DASHBOARD_PORT || 8318);
 const origin = `http://127.0.0.1:${PORT}`;
 const upstream = process.env.CLIPROXY_API_URL || 'http://127.0.0.1:8317';
 const providers = [
   { id: 'claude', name: 'Claude', modes: ['oauth', 'key'], baseUrl: 'https://api.anthropic.com' },
   { id: 'codex', name: 'Codex', modes: ['oauth', 'key'], baseUrl: 'https://api.openai.com/v1' },
-  { id: 'antigravity', name: 'Antigravity', modes: ['oauth'] },
+  { id: 'antigravity', name: 'Antigravity', modes: [] },
   { id: 'xai', name: 'Grok', modes: ['oauth', 'key'], baseUrl: 'https://api.x.ai/v1' },
   { id: 'gemini-cli', name: 'Gemini CLI', modes: ['oauth'] },
   { id: 'gemini', name: 'Gemini API', modes: ['key'], baseUrl: 'https://generativelanguage.googleapis.com' },
@@ -30,7 +31,7 @@ let providerCache = { at: 0, providers };
 async function getProviders() {
   if (Date.now() - providerCache.at < 60000) return providerCache.providers;
   const { plugins = [] } = await quota.management('/v8/management/plugins');
-  const extra = plugins.filter(p => p.registered && p.effective_enabled && p.supports_oauth && p.oauth_provider && !providers.some(v => v.id === p.oauth_provider))
+  const extra = plugins.filter(p => p.registered && p.effective_enabled && p.supports_oauth && p.oauth_provider && !quota.isAntigravity(p.oauth_provider) && !providers.some(v => v.id === p.oauth_provider))
     .map(p => ({ id: p.oauth_provider, name: p.id === 'kiro' ? 'Kiro' : p.metadata?.name || p.id, modes: ['oauth'] }));
   providerCache = { at: Date.now(), providers: [...providers, ...extra] };
   return providerCache.providers;
@@ -53,7 +54,7 @@ async function getModels() {
   const response = await fetch(upstream + '/v1/models', { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error('Unable to load the model list.');
   const { data = [] } = await response.json();
-  modelsCache = { at: Date.now(), models: data.map(m => ({ id: m.id, provider: m.owned_by })) };
+  modelsCache = { at: Date.now(), models: data.filter(m => !quota.isAntigravity(m.owned_by)).map(m => ({ id: m.id, provider: m.owned_by })) };
   return modelsCache.models;
 }
 async function connections() {
@@ -71,6 +72,9 @@ async function status() {
   const [credentials, keys, models, catalog] = await Promise.all([quota.management('/auth-files'), connections(), getModels(), getProviders()]);
   const snapshot = quota.readState();
   const accounts = (credentials.files || []).map(a => {
+    if (quota.isAntigravity(a.provider ?? a.type)) {
+      return { ...quota.safeAccount(a), provider: 'antigravity', quotaSupported: false, checkedAt: null, windows: [] };
+    }
     const saved = snapshot.accounts.find(q => q.id === a.auth_index);
     return { windows: [], checkedAt: null, error: null, quotaSupported: false, ...saved, ...quota.safeAccount(a), plan: saved?.plan || null };
   });
@@ -122,11 +126,12 @@ const server = http.createServer(async (req, res) => {
   if (![ `127.0.0.1:${PORT}`, `localhost:${PORT}` ].includes(host)) return json(res, 403, { error: 'Local access only.' });
   const url = new URL(req.url, origin);
   const nativeQuotaRequest = url.pathname === '/local/claude-quota';
+  const nativePlanRequest = url.pathname === '/local/claude-plan';
   const nativeHistoryRequest = url.pathname === '/local/quota-history';
   const nativeNamesRequest = ['/local/account-names', '/local/account-name'].includes(url.pathname);
-  const allowedOrigins = [origin, `http://localhost:${PORT}`, ...((nativeQuotaRequest || nativeHistoryRequest || nativeNamesRequest) ? ['http://127.0.0.1:8317', 'http://localhost:8317'] : [])];
+  const allowedOrigins = [origin, `http://localhost:${PORT}`, ...((nativeQuotaRequest || nativePlanRequest || nativeHistoryRequest || nativeNamesRequest) ? ['http://127.0.0.1:8317', 'http://localhost:8317'] : [])];
   if (req.headers.origin && !allowedOrigins.includes(req.headers.origin)) return json(res, 403, { error: 'Origin is not allowed.' });
-  if ((nativeQuotaRequest || nativeHistoryRequest || nativeNamesRequest) && req.headers.origin) {
+  if ((nativeQuotaRequest || nativePlanRequest || nativeHistoryRequest || nativeNamesRequest) && req.headers.origin) {
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', nativeHistoryRequest ? 'GET' : nativeNamesRequest ? 'GET, POST' : 'POST');
@@ -154,12 +159,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { names: require('./account-names.cjs').setName(quota.root, data.id, data.name) });
     }
     if (req.method === 'GET' && nativeHistoryRequest) return json(res, 200, require('./quota-history.cjs').readHistory(quota.root));
-    if (req.method === 'POST' && nativeQuotaRequest) {
+    if (req.method === 'POST' && (nativeQuotaRequest || nativePlanRequest)) {
       const data = await body(req);
       const authIndex = String(data.authIndex || data.auth_index || '');
       const { files = [] } = await quota.management('/auth-files');
       const source = files.find(file => file.auth_index === authIndex && file.provider === 'claude');
       if (!source || source.disabled) return json(res, 404, { error: 'Claude account is unavailable.' });
+      if (nativePlanRequest) {
+        return json(res, 200, quota.claudeNeedsSignIn(source) ? null : await readClaudePlan(authIndex));
+      }
       const state = await quota.refresh(authIndex);
       const account = state.accounts.find(account => account.id === authIndex);
       if (!account) return json(res, 503, { error: 'Claude quota has not been loaded yet.' });
@@ -187,6 +195,9 @@ const server = http.createServer(async (req, res) => {
       const data = await body(req); if (typeof data.disabled !== 'boolean') throw new Error('Choose enabled or paused.');
       const { files = [] } = await quota.management('/auth-files'); const account = files.find(a => a.auth_index === data.id);
       if (!account) return json(res, 404, { error: 'Account no longer exists.' });
+      if (!data.disabled && quota.isAntigravity(account.provider ?? account.type)) {
+        return json(res, 400, { error: 'Use Antigravity in Duckweed with the official agy CLI.' });
+      }
       await quota.management('/auth-files/status', 'PATCH', { name: account.name, disabled: data.disabled });
       modelsCache.at = 0; return json(res, 200, await status());
     }

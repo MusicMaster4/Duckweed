@@ -13,21 +13,26 @@ const { patchHtml } = require('./patch-management.cjs');
 
 test('native automatic quotas preserve readings, reject old sessions and skip hidden or overlapping updates', async () => {
   let hidden = false, calls = 0, writes = 0, resolve, fail = false;
-  const file = { name: 'fixture.json', disabled: false };
+  const file = { name: 'fixture.json', provider: 'codex', disabled: false };
+  const legacy = { name: 'legacy.json', provider: 'antigravity', disabled: false };
+  let legacyFetches = 0;
   const state = { cacheGeneration: 0, fileGenerations: {}, codexQuota: {}, setCodexQuota(updater) { writes++; this.codexQuota = updater(this.codexQuota); } };
-  const adapter = { filterFn: () => true, storeSelector: s => s.codexQuota, storeSetter: 'setCodexQuota',
+  const adapter = { filterFn: file => file.provider === 'codex', storeSelector: s => s.codexQuota, storeSetter: 'setCodexQuota',
     fetchQuota: async () => { calls++; await new Promise(r => { resolve = r; }); if (fail) throw Error('HTTP 429'); return { remaining: 90 }; },
     buildSuccessState: data => ({ status: 'success', ...data }) };
   const context = { URL, AbortSignal, setInterval: () => 1, clearInterval() {}, setTimeout() {},
     document: { get hidden() { return hidden; }, addEventListener() {}, removeEventListener() {} } };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'management-quota-bridge.js'), 'utf8'), context);
-  const monitor = context.duckweedStartQuotaMonitor({ codex: adapter, claude: { ...adapter, filterFn: () => false }, antigravity: adapter, xai: adapter },
+  const monitor = context.duckweedStartQuotaMonitor({ codex: adapter, claude: { ...adapter, filterFn: () => false }, antigravity: {
+    ...adapter, filterFn: file => file.provider === 'antigravity', fetchQuota: async () => { legacyFetches++; }
+  }, xai: adapter },
     { getState: () => state }, { getState: () => ({ connectionStatus: 'connected', apiBase: 'http://127.0.0.1:8317' }) },
-    { list: async () => ({ files: [file] }) }, f => f.name, { t: key => key });
+    { list: async () => ({ files: [file, legacy] }) }, f => f.name, { t: key => key });
   const begin = async () => { const work = monitor.tick(); await new Promise(r => setImmediate(r)); return { work }; };
   let pending = await begin(); await monitor.tick(); assert.equal(calls, 1); resolve(); await pending.work;
   assert.equal(writes, 1); assert.equal(state.codexQuota[file.name].remaining, 90);
+  assert.equal(legacyFetches, 0);
   hidden = true; await monitor.tick(); assert.equal(calls, 1); hidden = false;
   pending = await begin(); state.cacheGeneration++; resolve(); await pending.work; assert.equal(writes, 1);
   fail = true; pending = await begin(); resolve(); await pending.work; assert.equal(writes, 1);
@@ -123,8 +128,14 @@ test('both panels share one quota cache and cannot override its cooldown', async
     let data;
     if (req.url === '/v0/management/auth-files') data = { files: [{ auth_index: 'claude-fixture', name: 'claude.json', provider: 'claude', status: 'active', disabled: false }] };
     else if (req.url === '/v0/management/api-call') {
+      const probe = JSON.parse(body);
+      if (probe.url === 'https://api.anthropic.com/api/oauth/profile') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status_code: 200, body: { account: { has_claude_max: true },
+          organization: { rate_limit_tier: 'default_claude_max_5x' } } }));
+      }
       calls++;
-      probes.push(JSON.parse(body));
+      probes.push(probe);
       data = rateLimited ? { status_code: 429, header: { 'Retry-After': ['0'] }, body: '{"error":{"message":"Rate limited"}}' }
         : { status_code: 200, header: {}, body: JSON.stringify(emptyUsage ? {} : { five_hour: { utilization: 4, resets_at: null }, extra_usage: { is_enabled: false }, cedar_ember: { eligible: false, grants: [] } }) };
     } else if (req.url === '/v0/management/auth-files/fields') data = {};
@@ -156,7 +167,14 @@ test('both panels share one quota cache and cannot override its cooldown', async
       const result = await response.json(); assert.equal(result.status_code, 200);
       assert.equal(JSON.parse(result.body)._duckweed_cache.cached, true);
     }
-    assert.equal(calls, 0, 'loading and refreshing the UI must not bypass the retry deadline');
+    const planResponse = await fetch(endpoint.replace('claude-quota', 'claude-plan'), {
+      method: 'POST', headers, body: '{"authIndex":"claude-fixture"}',
+    });
+    assert.equal(planResponse.status, 200);
+    const plan = await planResponse.json();
+    assert.equal(plan.account.has_claude_max, true);
+    assert.equal(plan.organization.rate_limit_tier, 'default_claude_max_5x');
+    assert.equal(calls, 0, 'profile reads must not bypass the quota retry deadline');
     const expired = JSON.parse(fs.readFileSync(statePath)); expired.accounts[0].retryAt = new Date(Date.now() - 1000).toISOString();
     fs.writeFileSync(statePath, JSON.stringify(expired));
     const limited = await (await request()).json();
@@ -199,15 +217,23 @@ test('both panels share one quota cache and cannot override its cooldown', async
   }
 });
 
-test('native management patch is idempotent, fails safely and has valid JavaScript', () => {
+test('native management patch blocks Antigravity quota and login while preserving other adapters', async () => {
   const html = fs.readFileSync(path.join(__dirname, 'management-fixture.html'), 'utf8');
   const patched = patchHtml(html);
   assert.equal(patchHtml(patched), patched);
+  assert.ok(patched.includes('globalThis.duckweedReadClaudePlan(n,Fm.getState()'));
   assert.throws(() => patchHtml('<html><head></head><body></body></html>'), /left unchanged/);
   const script = [...patched.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)].find(match => match[1].includes('type="module"'))?.[2];
   assert.ok(script, 'the standalone management UI module must be present');
   const checked = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: script, encoding: 'utf8' });
   assert.equal(checked.status, 0, checked.stderr);
+  const context = { globalThis: { duckweedStartQuotaMonitor() {} }, CA: {}, jm: {}, Fm: {}, Ay: {}, Dm: {}, ml: {} };
+  vm.runInNewContext(script, context);
+  assert.equal(context.antigravity.filterFn({ provider: 'antigravity' }), false);
+  await assert.rejects(context.antigravity.fetchQuota({}), /official agy CLI/);
+  assert.throws(() => context.oauthProvider('antigravity'), /official agy CLI/);
+  assert.equal(context.oauthProvider('anthropic'), 'claude');
+  assert.deepEqual(Array.from(context.loginOptions, option => option.id), ['codex']);
   assert.ok(patched.includes('children:globalThis.duckweedQuotaNote(e.localCache)'));
   assert.ok(!patched.includes('duckweed-account-panel:v1'));
   assert.ok(!patched.includes("location.replace('http://'"));
@@ -231,4 +257,75 @@ test('unavailable cached quotas carry the remaining Retry-After without probing'
   assert.deepEqual(limited.header, { 'Retry-After': ['600'] });
   assert.equal(claudeCacheResult({ checkedAt: 'invalid', usage: { five_hour: { utilization: 20 } } }, now).status_code, 503);
   assert.equal(claudeCacheResult({ checkedAt: '2026-10-02T09:00:00Z', usage: { five_hour: null } }, now).status_code, 503);
+});
+
+test('invalid Claude grants leave healthy accounts eligible and become due after sign-in', () => {
+  const { nextClaudeProbe } = require('./quota.cjs');
+  const now = Date.now();
+  const files = [
+    { provider: 'claude', auth_index: 'invalid', status_message: 'invalid grant (retrying)' },
+    { provider: 'claude', auth_index: 'healthy' },
+  ];
+  const accounts = [{ id: 'invalid', reauthRequired: true, errorStatus: 401, error: 'Sign in again' }];
+  assert.equal(nextClaudeProbe(files, accounts, now), 'healthy');
+  files[0].status_message = '';
+  assert.equal(nextClaudeProbe(files, accounts, now), 'invalid');
+  accounts[0].retryAt = new Date(now + 3600000).toISOString();
+  assert.equal(nextClaudeProbe(files, accounts, now), 'healthy');
+  accounts.push({ id: 'healthy', attemptedAt: new Date(now).toISOString() });
+  assert.equal(nextClaudeProbe(files, accounts, now + 1000), null);
+});
+
+test('Claude plan cache updates legacy Free badges, follows plan changes and retains the last plan during profile backoff', async t => {
+  const { createPlanReader } = require('./claude-plan.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-plan-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const filename = path.join(root, 'claude-plan-cache.json');
+  fs.writeFileSync(filename, JSON.stringify({
+    active: { profile: { account: { has_claude_max: false, has_claude_pro: false } }, nextRead: Date.now() + 86400000 },
+    limited: { profile: null, nextRead: Date.now() + 7200000 },
+  }));
+  let calls = 0;
+  let rateLimited = false;
+  let tier = 'default_claude_max_5x';
+  const request = async (_, method, payload) => {
+    calls++;
+    assert.equal(method, 'POST');
+    assert.equal(payload.auth_index, 'active');
+    assert.equal(payload.url, 'https://api.anthropic.com/api/oauth/profile');
+    if (rateLimited) return { status_code: 429, header: { 'Retry-After': ['7200'] } };
+    return { status_code: 200, body: { account: { has_claude_max: true, has_claude_pro: false, email: 'private@example.test' },
+      organization: { organization_type: 'claude_max', subscription_status: 'active', rate_limit_tier: tier } } };
+  };
+  const read = createPlanReader(root, request, retryAfterMs);
+  const [one, two] = await Promise.all([read('active'), read('active')]);
+  assert.equal(one.account.has_claude_max, true);
+  assert.deepEqual(one, two);
+  assert.equal(calls, 1);
+  assert.equal(await read('limited'), null);
+  assert.equal(calls, 1);
+  assert.ok(!fs.readFileSync(filename, 'utf8').includes('private@example.test'));
+
+  const restarted = createPlanReader(root, request, retryAfterMs);
+  tier = 'default_claude_max_20x';
+  t.mock.timers.tick(299999);
+  assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_5x');
+  t.mock.timers.tick(1);
+  assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_20x');
+  assert.equal(calls, 2);
+
+  rateLimited = true;
+  t.mock.timers.tick(300000);
+  const lastPlan = await restarted('active');
+  assert.equal(lastPlan.organization.rate_limit_tier, 'default_claude_max_20x');
+  const afterError = createPlanReader(root, request, retryAfterMs);
+  t.mock.timers.tick(7199999);
+  assert.deepEqual(await afterError('active'), lastPlan);
+  assert.equal(calls, 3);
+  t.mock.timers.tick(1);
+  rateLimited = false;
+  tier = 'default_claude_max_5x';
+  assert.equal((await afterError('active')).organization.rate_limit_tier, tier);
+  assert.equal(calls, 4);
 });
