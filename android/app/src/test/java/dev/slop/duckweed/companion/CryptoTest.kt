@@ -146,4 +146,43 @@ class CryptoTest {
         assertEquals(2, activity.changes.single().insertions)
         assertEquals("@@\n-old\n+new", activity.changes.single().diff)
     }
+
+    @Test
+    fun decompressesGzippedPayloadsAndLeavesPlainJsonUntouched() {
+        val plain = """{"version":1,"kind":"workspace","text":"${"hello ".repeat(200)}"}""".toByteArray(Charsets.UTF_8)
+        assertEquals(String(plain, Charsets.UTF_8), String(Crypto.maybeGunzip(plain), Charsets.UTF_8))
+
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(out).use { it.write(plain) }
+        val gzipped = out.toByteArray()
+        assertEquals(String(plain, Charsets.UTF_8), String(Crypto.maybeGunzip(gzipped), Charsets.UTF_8))
+    }
+
+    @Test
+    fun parsesExperienceHistoryChunks() {
+        val part = Crypto.parseExperienceHistoryPart(
+            JSONObject(
+                """
+                {
+                  "version":1,
+                  "kind":"experience_history",
+                  "terminalId":"t-1",
+                  "sessionId":"sess-1",
+                  "conversationEpoch":"msg-0",
+                  "revision":"rev-1",
+                  "part":0,
+                  "parts":2,
+                  "items":[{"id":"msg-0","kind":"user","at":10,"text":"First question"}]
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertNotNull(part)
+        assertEquals("t-1", part!!.terminalId)
+        assertEquals("sess-1", part.sessionId)
+        assertEquals("msg-0", part.conversationEpoch)
+        assertEquals(0, part.part)
+        assertEquals(2, part.parts)
+        assertEquals("First question", org.json.JSONArray(part.itemsJson).getJSONObject(0).getString("text"))
+    }
 }

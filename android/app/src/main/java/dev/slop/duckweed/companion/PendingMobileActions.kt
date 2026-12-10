@@ -30,7 +30,7 @@ data class PendingMobileActionReconciliation(
 
 object PendingMobileActionPolicy {
     const val MAX_PENDING_AGE_MS = 10 * 60 * 1_000L
-    const val MIN_CREATE_PENDING_MS = 1_500L
+    const val MIN_CREATE_PENDING_MS = 0L
 
     fun reconcile(
         actions: List<PendingMobileAction>,
@@ -70,9 +70,11 @@ object PendingMobileActionPolicy {
                 val claimedIds = mutableSetOf<String>()
                 val completedTerminalIds = mutableSetOf<String>()
                 scopedActions.sortedBy { it.createdAt }.forEach { action ->
-                    val createdTerminal = currentIds.firstOrNull {
-                        it !in action.baselineTerminalIds && it !in claimedIds
-                    }
+                    val createdTerminal = action.terminalId
+                        ?.takeIf { it in currentIds && it !in claimedIds }
+                        ?: currentIds.firstOrNull {
+                            it !in action.baselineTerminalIds && it !in claimedIds
+                        }
                     if (createdTerminal != null) {
                         claimedIds += createdTerminal
                         if (now - action.createdAt >= MIN_CREATE_PENDING_MS) {
@@ -104,12 +106,18 @@ object PendingMobileActionPolicy {
 
 class PendingMobileActionStore(private val context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private var cachedRaw: String? = null
+    private var cachedActions: List<PendingMobileAction> = emptyList()
 
     @Synchronized
     fun all(): List<PendingMobileAction> = runCatching {
         val stored = preferences.getString(VALUE, null) ?: return emptyList()
+        if (stored == cachedRaw) return cachedActions
         val json = JSONArray(String(SecretStore.decryptLocal(stored), Charsets.UTF_8))
-        (0 until json.length()).mapNotNull { index -> fromJson(json.optJSONObject(index)) }
+        val parsed = (0 until json.length()).mapNotNull { index -> fromJson(json.optJSONObject(index)) }
+        cachedRaw = stored
+        cachedActions = parsed
+        parsed
     }.getOrDefault(emptyList())
 
     @Synchronized
@@ -134,6 +142,8 @@ class PendingMobileActionStore(private val context: Context) {
 
     private fun write(actions: List<PendingMobileAction>) {
         if (actions.isEmpty()) {
+            cachedRaw = null
+            cachedActions = emptyList()
             preferences.edit().remove(VALUE).apply()
             return
         }
@@ -153,6 +163,8 @@ class PendingMobileActionStore(private val context: Context) {
             )
         }
         val encrypted = SecretStore.encryptLocal(json.toString().toByteArray(Charsets.UTF_8))
+        cachedRaw = encrypted
+        cachedActions = actions
         preferences.edit().putString(VALUE, encrypted).apply()
     }
 

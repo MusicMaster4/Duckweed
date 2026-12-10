@@ -3,13 +3,20 @@ package dev.slop.duckweed.companion
 import android.util.Base64
 import org.json.JSONObject
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object Crypto {
+    private const val MAX_DECOMPRESSED_BYTES = 10 * 1024 * 1024
+    private val keyCache = ConcurrentHashMap<String, SecretKeySpec>()
+
     private fun decode(value: String): ByteArray =
         Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
@@ -27,6 +34,34 @@ object Crypto {
         return hmac(prk, "duckweed/mobile/encryption/v1\u0001".toByteArray(StandardCharsets.UTF_8))
     }
 
+    private fun cachedKeySpec(masterKey: String, pairId: String): SecretKeySpec {
+        val cacheKey = "$pairId:$masterKey"
+        return keyCache[cacheKey] ?: SecretKeySpec(
+            encryptionKey(decode(masterKey), pairId),
+            "AES",
+        ).also {
+            if (keyCache.size > 32) keyCache.clear()
+            keyCache[cacheKey] = it
+        }
+    }
+
+    internal fun maybeGunzip(raw: ByteArray): ByteArray {
+        if (raw.size < 2 || raw[0] != 0x1f.toByte() || raw[1] != 0x8b.toByte()) return raw
+        GZIPInputStream(ByteArrayInputStream(raw)).use { input ->
+            val output = ByteArrayOutputStream(raw.size * 4)
+            val buffer = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                check(total <= MAX_DECOMPRESSED_BYTES) { "Encrypted payload exceeded safe decompressed size" }
+                output.write(buffer, 0, read)
+            }
+            return output.toByteArray()
+        }
+    }
+
     fun pairingProof(secret: String, pairId: String, deviceId: String, name: String): String {
         val value = "$pairId\n$deviceId\n$name".toByteArray(StandardCharsets.UTF_8)
         return encode(hmac(decode(secret), value))
@@ -38,14 +73,15 @@ object Crypto {
         kind: String,
         envelope: EncryptedEnvelope,
     ): CompletionRecord {
-        val plain = decryptBytes(
-            decode(credentials.masterKey),
+        val decrypted = decryptBytesWithSpec(
+            cachedKeySpec(credentials.masterKey, credentials.pairId),
             credentials.pairId,
             messageId,
             kind,
             decode(envelope.nonce),
             decode(envelope.ciphertext),
         )
+        val plain = maybeGunzip(decrypted)
         val json = JSONObject(String(plain, StandardCharsets.UTF_8))
         check(json.getInt("version") == 1 && json.getString("id") == messageId) {
             "Notification identity did not match its encrypted payload"
@@ -71,6 +107,7 @@ object Crypto {
             },
             workspace = parseWorkspace(credentials.pairId, json),
             promptTemplatesPart = PromptTemplatesJson.readPart(json),
+            experienceHistoryPart = parseExperienceHistoryPart(json),
         )
     }
 
@@ -84,11 +121,26 @@ object Crypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.ENCRYPT_MODE,
-            SecretKeySpec(encryptionKey(decode(credentials.masterKey), credentials.pairId), "AES"),
+            cachedKeySpec(credentials.masterKey, credentials.pairId),
             GCMParameterSpec(128, nonce),
         )
         cipher.updateAAD("v1\n${credentials.pairId}\n$messageId\n$kind".toByteArray(StandardCharsets.UTF_8))
         return EncryptedEnvelope(encode(nonce), encode(cipher.doFinal(plain)))
+    }
+
+    internal fun parseExperienceHistoryPart(json: JSONObject): ExperienceHistoryPart? {
+        if (json.optString("kind") != "experience_history") return null
+        val terminalId = json.optString("terminalId").takeIf { it.isNotBlank() } ?: return null
+        val items = json.optJSONArray("items") ?: return null
+        return ExperienceHistoryPart(
+            terminalId = terminalId,
+            sessionId = json.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
+            conversationEpoch = json.optString("conversationEpoch").ifBlank { "empty" },
+            revision = json.optString("revision"),
+            part = json.optInt("part", 0),
+            parts = json.optInt("parts", 1),
+            itemsJson = items.toString(),
+        )
     }
 
     internal fun parseWorkspace(pairId: String, json: JSONObject): WorkspaceSnapshot? {
@@ -119,6 +171,7 @@ object Crypto {
                     val mode = terminal.optString("mode").takeIf {
                         it == "terminal" || it == "conversation"
                     } ?: if (terminalOutput != null || agent == null) "terminal" else "conversation"
+                    val experienceJson = terminal.optJSONObject("experience")
                     RemoteTerminal(
                         id = terminal.optString("id"),
                         title = terminal.optString("title", "Terminal"),
@@ -158,7 +211,12 @@ object Crypto {
                         },
                         permission = parseRemotePermission(permissionJson),
                         terminalOutput = terminalOutput,
-                        experience = terminal.optJSONObject("experience")?.toString(),
+                        experience = experienceJson?.toString(),
+                        experienceAgent = experienceJson?.optString("agent")?.takeIf { it.isNotBlank() && it != "null" },
+                        experienceSessionId = experienceJson?.optString("sessionId")?.takeIf { it.isNotBlank() && it != "null" },
+                        experienceEpoch = experienceJson?.optString("conversationEpoch")?.takeIf { it.isNotBlank() && it != "null" },
+                        experienceEffort = experienceJson?.optString("effort")?.takeIf { it.isNotBlank() && it != "null" },
+                        experienceNextEffort = experienceJson?.optString("nextEffort")?.takeIf { it.isNotBlank() && it != "null" },
                         history = terminal.optJSONArray("history")?.toString(),
                         historyError = terminal.optString("historyError").takeIf { it.isNotBlank() && it != "null" },
                         historyRequestId = terminal.optString("historyRequestId").takeIf { it.isNotBlank() && it != "null" },
@@ -183,11 +241,27 @@ object Crypto {
         kind: String,
         nonce: ByteArray,
         ciphertext: ByteArray,
+    ): ByteArray = decryptBytesWithSpec(
+        SecretKeySpec(encryptionKey(secret, pairId), "AES"),
+        pairId,
+        messageId,
+        kind,
+        nonce,
+        ciphertext,
+    )
+
+    private fun decryptBytesWithSpec(
+        keySpec: SecretKeySpec,
+        pairId: String,
+        messageId: String,
+        kind: String,
+        nonce: ByteArray,
+        ciphertext: ByteArray,
     ): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
-            SecretKeySpec(encryptionKey(secret, pairId), "AES"),
+            keySpec,
             GCMParameterSpec(128, nonce),
         )
         cipher.updateAAD("v1\n$pairId\n$messageId\n$kind".toByteArray(StandardCharsets.UTF_8))

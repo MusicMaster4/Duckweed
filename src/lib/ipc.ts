@@ -39,6 +39,7 @@ export interface MobileDevice {
   id: string;
   name: string;
   pairedAt: number;
+  supportsGzip?: boolean;
 }
 
 export interface PendingMobilePairing {
@@ -247,6 +248,15 @@ export interface MobileRemoteCommand {
   value?: string | null;
   scheduledAt?: number | null;
   targetTerminalId?: string | null;
+  supportsGzip?: boolean;
+}
+
+export interface MobileExperienceHistoryBatch {
+  deviceId?: string | null;
+  terminalId: string;
+  sessionId: string | null;
+  conversationEpoch: string;
+  items: import("./agents/types").AgentItem[];
 }
 
 export interface MobileSendResult {
@@ -324,6 +334,9 @@ export const mobileSendWorkspace = (snapshot: MobileWorkspaceSnapshot) => {
 
 export const mobileSendPromptTemplates = (templates: readonly import("./promptTemplates").PromptTemplate[]) =>
   invoke<MobileSendResult>("mobile_send_prompt_templates", { templates });
+
+export const mobileSendExperienceHistory = (batch: MobileExperienceHistoryBatch) =>
+  invoke<MobileSendResult>("mobile_send_experience_history", { batch });
 
 export const mobileSendPresence = () =>
   invoke<MobileSendResult>("mobile_send_presence");

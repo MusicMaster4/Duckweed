@@ -26,6 +26,7 @@ import {
   AssistantMarkdown,
   continuedAssistantIds,
   formatActivityElapsed,
+  formatMessageTime,
   PlanTracker,
   ProviderEmpty,
   shortAssistantUpdatesAsThinking,
@@ -1601,5 +1602,68 @@ describe("activity group projection reuse", () => {
     );
     expect(shortHtml).not.toContain("is-truncated");
     expect(shortHtml).not.toContain("Show more");
+  });
+
+  test("renders the sent clock time in the center of interim update dividers", () => {
+    const sentAt = new Date(2026, 4, 15, 8, 7, 0).getTime();
+    expect(formatMessageTime(sentAt)).toBe("08:07");
+    expect(formatMessageTime(0)).toBeNull();
+    expect(formatMessageTime(42)).toBeNull();
+    expect(formatMessageTime(Number.NaN)).toBeNull();
+
+    const longInterim =
+      "Completed the first audio mix pass across all forty-five custom segments and verified every digital silence interval cleanly.";
+    const claudeHtml = renderAgentActivity(
+      "claude",
+      [
+        { kind: "user", id: "u-time", at: sentAt - 60_000, text: "Check status" },
+        { kind: "assistant", id: "a-interim", at: sentAt, text: longInterim, streaming: false },
+        { kind: "assistant", id: "a-final", at: sentAt + 30_000, text: "All done.", streaming: false },
+      ],
+      "idle",
+    );
+    expect(claudeHtml).toContain("official-interim-divider");
+    expect(claudeHtml).toContain("official-interim-time");
+    expect(claudeHtml).toContain(">08:07</time>");
+    expect(claudeHtml).toContain('aria-label="Sent at 08:07"');
+
+    // Synthetic test timestamps fall back to a plain hairline with no bogus 1970 clock.
+    const syntheticHtml = renderAgentActivity(
+      "claude",
+      [
+        { kind: "user", id: "u-synth", at: 1, text: "Check status" },
+        { kind: "assistant", id: "a-synth", at: 2, text: longInterim, streaming: false },
+        { kind: "assistant", id: "a-synth-final", at: 3, text: "Done.", streaming: false },
+      ],
+      "idle",
+    );
+    expect(syntheticHtml).toContain("official-interim-divider--plain");
+    expect(syntheticHtml).not.toContain("official-interim-time");
+
+    for (const agent of ["cursor", "opencode"] as const) {
+      const providerHtml = renderAgentActivity(
+        agent,
+        [
+          { kind: "user", id: `${agent}-u`, at: sentAt - 60_000, text: "Check" },
+          { kind: "assistant", id: `${agent}-a`, at: sentAt, text: longInterim, streaming: false },
+          {
+            kind: "tool",
+            id: `${agent}-t`,
+            at: sentAt + 5_000,
+            callId: `${agent}-call`,
+            name: "Read",
+            tool: "read",
+            title: "Read file",
+            status: "running",
+            command: null,
+            output: "",
+            changes: [],
+          },
+        ],
+        "working",
+      );
+      expect(providerHtml).toContain("official-interim-divider");
+      expect(providerHtml).toContain(">08:07</time>");
+    }
   });
 });

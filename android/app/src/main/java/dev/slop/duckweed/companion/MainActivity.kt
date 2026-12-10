@@ -153,12 +153,16 @@ class MainActivity : AppCompatActivity() {
     )
     private val executor = Executors.newSingleThreadExecutor()
     private val commandExecutor = Executors.newSingleThreadExecutor()
-    private val syncExecutor = Executors.newFixedThreadPool(2)
+    private val syncExecutor = Executors.newFixedThreadPool(4)
     private val storageExecutor = Executors.newSingleThreadExecutor()
+    private lateinit var experienceStore: ExperienceStore
     private var conversationHistoryKey: Pair<String, String>? = null
+    private var conversationHistoryGen = -1L
     private var conversationHistory: List<CompletionRecord> = emptyList()
     private var conversationHistoryLoading = false
     private var conversationHistoryReloadPending = false
+    private var cachedExperienceHistoryKey: Triple<String, String, Long>? = null
+    private var cachedExperienceHistoryJson: String? = null
     private val outgoingMessages = mutableMapOf<String, CompletionRecord>()
     private lateinit var draftStore: DraftStore
     private var draftLoading = false
@@ -225,6 +229,10 @@ class MainActivity : AppCompatActivity() {
     }
     private var cachedSnapshots: List<WorkspaceSnapshot> = emptyList()
     private var unreadConversationKeys: Set<Pair<String, String>> = emptySet()
+    private var lastOnlinePairIds: Set<String>? = null
+    private var lastConversationOnline: Boolean? = null
+    private var lastUsageLimitsSignature: String? = null
+    private var syncBurstGeneration = 0L
     private var remoteStateLoading = false
     private var remoteStateReady = false
     private var refreshOnLoad = false
@@ -234,10 +242,31 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             recoverPendingRelayMessages()
             refreshConnectionHealth()
-            refreshWorkspaces()
-            refreshUsageLimits()
-            refreshConversationAvailability()
-            connectionDot.postDelayed(this, if (conversationDetail.visibility == View.VISIBLE) 1_000 else 3_000)
+            val now = System.currentTimeMillis()
+            val onlineNow = hasNetwork()
+            val currentOnlinePairs = cachedSnapshots
+                .filter { onlineNow && MobileSyncPolicy.isDesktopOnline(it.lastSeenAt, now, CONNECTION_FRESH_MS) }
+                .mapTo(mutableSetOf()) { it.pairId }
+            if (currentOnlinePairs != lastOnlinePairIds) {
+                refreshWorkspaces()
+            }
+            if (selectedPage == Page.SETTINGS) {
+                refreshUsageLimits()
+            }
+            val openTarget = selectedTarget
+            if (conversationDetail.visibility == View.VISIBLE && openTarget != null) {
+                val targetOnline = openTarget.pairId in currentOnlinePairs
+                if (targetOnline != lastConversationOnline) {
+                    refreshConversationAvailability()
+                }
+            }
+            val nextDelay = when {
+                conversationDetail.visibility == View.VISIBLE &&
+                    (openTarget?.terminal?.status == "working" || openTarget?.terminal?.status == "starting") -> 600L
+                conversationDetail.visibility == View.VISIBLE -> 1_200L
+                else -> 3_000L
+            }
+            connectionDot.postDelayed(this, nextDelay)
         }
     }
 
@@ -317,9 +346,18 @@ class MainActivity : AppCompatActivity() {
         NotificationTools.createChannel(this)
         appUpdater = AppUpdater(this)
         draftStore = DraftStore(this)
+        experienceStore = ExperienceStore(this)
         pendingActionStore = PendingMobileActionStore(this)
-        pendingMobileActions = pendingActionStore.all()
-        storageExecutor.execute { MessageStore(this).use { it.recoverInterruptedSends() } }
+        storageExecutor.execute {
+            val pending = pendingActionStore.all()
+            MessageStore(this).use { it.recoverInterruptedSends() }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && pending.isNotEmpty() && pendingMobileActions.isEmpty()) {
+                    pendingMobileActions = pending
+                    refreshWorkspaces()
+                }
+            }
+        }
         ReadSyncScheduler.enqueue(this)
 
         pairingStatus = findViewById(R.id.pairing_status)
@@ -1453,8 +1491,18 @@ class MainActivity : AppCompatActivity() {
                     PendingRelayRecovery.drain(
                         fetchPage = { RelayClient.pendingMessages(pairing) },
                         receive = { pending ->
+                            if (MessageFetchWorker.isRecentlyProcessed(pairing.pairId, pending.id, pending.sentAt)) {
+                                return@drain
+                            }
                             runCatching {
-                                MessageFetchWorker.fetchAndStore(applicationContext, pairing, pending.id, pending.payload, pending.sentAt)
+                                MessageFetchWorker.fetchAndStore(
+                                    applicationContext,
+                                    pairing,
+                                    pending.id,
+                                    pending.payload,
+                                    pending.sentAt,
+                                    asyncAck = true,
+                                )
                             }.onFailure { error ->
                                 if (error !is RelayHttpException || error.status != 404) {
                                     MessageFetchScheduler.enqueue(applicationContext, pairing.pairId, pending.id)
@@ -1467,6 +1515,19 @@ class MainActivity : AppCompatActivity() {
                 if (remaining.decrementAndGet() == 0) relayRecoveryRunning.set(false)
             }
         } }
+    }
+
+    /** Poll promptly after a user action so desktop replies land in <500ms. */
+    private fun scheduleFastSyncBurst() {
+        if (!foreground || isFinishing || isDestroyed) return
+        val generation = ++syncBurstGeneration
+        for (delay in listOf(200L, 500L, 950L, 1_600L, 2_500L)) {
+            connectionDot.postDelayed({
+                if (foreground && !isDestroyed && generation == syncBurstGeneration) {
+                    recoverPendingRelayMessages()
+                }
+            }, delay)
+        }
     }
 
     private fun applyRemoteState(
@@ -1510,7 +1571,8 @@ class MainActivity : AppCompatActivity() {
         )
         if (reconciliation.pending == pendingMobileActions) return false
         pendingMobileActions = reconciliation.pending
-        pendingActionStore.replace(pendingMobileActions)
+        val nextPending = pendingMobileActions
+        storageExecutor.execute { pendingActionStore.replace(nextPending) }
         return true
     }
 
@@ -1522,6 +1584,7 @@ class MainActivity : AppCompatActivity() {
         val onlinePairIds = snapshots
             .filter { hasNetwork() && MobileSyncPolicy.isDesktopOnline(it.lastSeenAt, now, CONNECTION_FRESH_MS) }
             .mapTo(mutableSetOf()) { it.pairId }
+        lastOnlinePairIds = onlinePairIds
         val rows = snapshots.flatMap { snapshot ->
             snapshot.projects.map { project ->
                 ProjectRow(
@@ -1576,17 +1639,25 @@ class MainActivity : AppCompatActivity() {
             rows.firstOrNull {
                 it.pairId == current.pairId && it.project.id == current.projectId
             }?.let { row ->
-                row.project.terminals.firstOrNull { it.id == current.terminal.id }?.let { terminal ->
+                val matched = row.project.terminals.firstOrNull { it.id == current.terminal.id }
+                    ?: row.project.terminals.firstOrNull { terminal ->
+                        current.terminal.pendingAction?.kind == PendingMobileAction.CREATE_TERMINAL &&
+                            terminal.id !in current.terminal.pendingAction.baselineTerminalIds &&
+                            terminal.pendingAction == null
+                    }
+                if (matched != null) {
                     selectedTarget = ConversationTarget(
                         row.pairId,
                         row.project.id,
                         row.project.name,
                         row.project.color,
-                        terminal,
-                        Pair(row.pairId, terminal.id) in unreadKeys,
+                        matched,
+                        Pair(row.pairId, matched.id) in unreadKeys,
                         row.desktopOnline,
                     )
-                } ?: run { selectedTarget = current.copy(terminal = current.terminal.copy(status = "exited", permission = null)) }
+                } else {
+                    selectedTarget = current.copy(terminal = current.terminal.copy(status = "exited", permission = null))
+                }
             } ?: run { selectedTarget = current.copy(terminal = current.terminal.copy(status = "exited", permission = null)) }
         }
     }
@@ -1673,18 +1744,21 @@ class MainActivity : AppCompatActivity() {
         readCompletionSeq: Long? = target.terminal.completionSeq,
     ) {
         persistCurrentDraft()
-        val readAt = System.currentTimeMillis()
-        storageExecutor.execute {
-            val cleared = MessageStore(this).use {
-                it.markConversationRead(target.pairId, target.terminal.id, readCompletionSeq, at = readAt)
+        val isPendingCreate = target.terminal.pendingAction?.kind == PendingMobileAction.CREATE_TERMINAL
+        if (!isPendingCreate) {
+            val readAt = System.currentTimeMillis()
+            storageExecutor.execute {
+                val cleared = MessageStore(this).use {
+                    it.markConversationRead(target.pairId, target.terminal.id, readCompletionSeq, at = readAt)
+                }
+                NotificationTools.cancelIds(this, cleared)
+                ReadSyncScheduler.enqueue(this)
             }
-            NotificationTools.cancelIds(this, cleared)
-            ReadSyncScheduler.enqueue(this)
+            messageAdapter.markConversationRead(target.pairId, target.terminal.id)
+            unreadConversationKeys = unreadConversationKeys - Pair(target.pairId, target.terminal.id)
+            terminalAdapter.markRead(target.pairId, target.terminal.id)
+            conversationsAdapter.markRead(target.pairId, target.terminal.id)
         }
-        messageAdapter.markConversationRead(target.pairId, target.terminal.id)
-        unreadConversationKeys = unreadConversationKeys - Pair(target.pairId, target.terminal.id)
-        terminalAdapter.markRead(target.pairId, target.terminal.id)
-        conversationsAdapter.markRead(target.pairId, target.terminal.id)
         dismissKeyboard()
         if (!experienceUnavailable) conversationExperience.onResume()
         selectedTarget = target.copy(unread = false)
@@ -1697,25 +1771,39 @@ class MainActivity : AppCompatActivity() {
         terminalShouldStickToBottom = true
         conversationTerminal.scrollTo(0, 0)
         val generation = ++draftGeneration
-        draftLoading = true
         selectedDraftAttachment = null
         conversationInput.text.clear()
-        conversationInput.isEnabled = false
-        conversationAttach.isEnabled = false
-        DraftStore.io.execute {
-            val draft = draftStore.load(target.pairId, target.terminal.id)
-            runOnUiThread {
-                if (isFinishing || isDestroyed || generation != draftGeneration ||
-                    selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } != true
-                ) return@runOnUiThread
-                draftLoading = false
-                selectedDraftAttachment = draft.attachment.takeIf { target.terminal.mode == "conversation" }
-                conversationInput.setText(draft.text)
-                conversationInput.setSelection(conversationInput.text.length)
-                conversationInput.isEnabled = true
-                conversationAttach.isEnabled = true
-                renderDraftAttachment()
-                refreshConversationAvailability()
+        val cachedDraft = draftStore.peek(target.pairId, target.terminal.id)
+        if (cachedDraft != null) {
+            draftLoading = false
+            selectedDraftAttachment = cachedDraft.attachment.takeIf { target.terminal.mode == "conversation" }
+            conversationInput.setText(cachedDraft.text)
+            conversationInput.setSelection(conversationInput.text.length)
+            conversationInput.isEnabled = true
+            conversationAttach.isEnabled = true
+        } else if (!draftStore.hasDraft(target.pairId, target.terminal.id)) {
+            draftLoading = false
+            conversationInput.isEnabled = true
+            conversationAttach.isEnabled = true
+        } else {
+            draftLoading = true
+            conversationInput.isEnabled = false
+            conversationAttach.isEnabled = false
+            DraftStore.io.execute {
+                val draft = draftStore.load(target.pairId, target.terminal.id)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != draftGeneration ||
+                        selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } != true
+                    ) return@runOnUiThread
+                    draftLoading = false
+                    selectedDraftAttachment = draft.attachment.takeIf { target.terminal.mode == "conversation" }
+                    conversationInput.setText(draft.text)
+                    conversationInput.setSelection(conversationInput.text.length)
+                    conversationInput.isEnabled = true
+                    conversationAttach.isEnabled = true
+                    renderDraftAttachment()
+                    refreshConversationAvailability()
+                }
             }
         }
         renderDraftAttachment()
@@ -1725,6 +1813,7 @@ class MainActivity : AppCompatActivity() {
         animateDetailIn(conversationDetail)
         requestRemoteRefresh(showSpinner = false)
         recoverPendingRelayMessages()
+        scheduleFastSyncBurst()
     }
 
     private fun dismissKeyboard() {
@@ -1755,30 +1844,66 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadConversationHistory(target: ConversationTarget) {
         if (isFinishing || isDestroyed) return
+        val key = Pair(target.pairId, target.terminal.id)
+        val currentMsgGen = MessageStore.GENERATION.get()
+        val currentExpGen = ExperienceStore.GENERATION.get()
+        val expKey = Triple(target.pairId, target.terminal.id, currentExpGen)
+        val msgUpToDate = conversationHistoryKey == key && conversationHistoryGen == currentMsgGen
+        val expUpToDate = target.terminal.experience == null || cachedExperienceHistoryKey == expKey
+        if (msgUpToDate && expUpToDate) return
         if (conversationHistoryLoading) {
             conversationHistoryReloadPending = true
             return
         }
         conversationHistoryLoading = true
-        val key = Pair(target.pairId, target.terminal.id)
+        val expectedEpoch = target.terminal.experienceEpoch
         storageExecutor.execute {
-            val result = runCatching { MessageStore(this).use { it.conversation(key.first, key.second) } }
+            val result = if (msgUpToDate) {
+                Result.success(conversationHistory)
+            } else {
+                runCatching { MessageStore(this).use { it.conversation(key.first, key.second) } }
+            }
+            val expHistory = if (expUpToDate) {
+                cachedExperienceHistoryJson
+            } else {
+                experienceStore.loadItemsJson(key.first, key.second, expectedEpoch)
+            }
             runOnUiThread {
                 conversationHistoryLoading = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (selectedTarget?.let { Pair(it.pairId, it.terminal.id) } == key) {
-                    result.onSuccess { messages ->
-                        conversationHistoryKey = key
-                        conversationHistory = messages
-                        messages.forEach { message ->
-                            val optimistic = outgoingMessages[message.id]?.deliveryState
-                            if (optimistic != null && message.deliveryState != null &&
-                                MobileSyncPolicy.nextDeliveryState(optimistic, message.deliveryState) == message.deliveryState) {
-                                outgoingMessages.remove(message.id)
+                    var changed = false
+                    if (!msgUpToDate) {
+                        result.onSuccess { messages ->
+                            conversationHistoryKey = key
+                            conversationHistoryGen = currentMsgGen
+                            conversationHistory = messages
+                            messages.forEach { message ->
+                                val optimistic = outgoingMessages[message.id]?.deliveryState
+                                if (optimistic != null && message.deliveryState != null &&
+                                    MobileSyncPolicy.nextDeliveryState(optimistic, message.deliveryState) == message.deliveryState) {
+                                    outgoingMessages.remove(message.id)
+                                }
                             }
+                            changed = true
                         }
-                        refreshConversation(reloadHistory = false)
                     }
+                    if (!expUpToDate) {
+                        val previousExp = cachedExperienceHistoryJson
+                        cachedExperienceHistoryKey = expKey
+                        cachedExperienceHistoryJson = expHistory
+                        if (expHistory != null && expHistory != previousExp) {
+                            if (!experienceUnavailable && conversationExperience.visibility == View.VISIBLE) {
+                                conversationExperience.mergeHistory(
+                                    "${target.pairId}:${target.terminal.id}",
+                                    expectedEpoch ?: "empty",
+                                    expHistory,
+                                )
+                            }
+                            changed = true
+                        }
+                    }
+                    if (changed) refreshConversation(reloadHistory = false)
                 }
                 if (conversationHistoryReloadPending) {
                     conversationHistoryReloadPending = false
@@ -1895,14 +2020,28 @@ class MainActivity : AppCompatActivity() {
         conversationList.visibility = if (terminalMode || richExperience) View.GONE else View.VISIBLE
         conversationExperience.visibility = if (richExperience) View.VISIBLE else View.GONE
         if (richExperience) {
-            val experience = JSONObject(target.terminal.experience!!)
-            val key = "${target.pairId}:${target.terminal.id}:${experience.optString("sessionId")}:${experience.optString("conversationEpoch") }"
-            conversationExperience.onResume()
-            conversationExperience.render(key, target.terminal.experience!!, desktopOnline, JSONArray().apply {
+            val terminalKey = "${target.pairId}:${target.terminal.id}"
+            val sessionId = target.terminal.experienceSessionId.orEmpty()
+            val epoch = target.terminal.experienceEpoch.orEmpty()
+            val key = "$terminalKey:$sessionId:$epoch"
+            val outgoingJson = JSONArray().apply {
                 stored.filter { it.kind == "user" && it.deliveryState in listOf("sending", "sent", "received", "failed") }.forEach { message ->
                     put(JSONObject().put("id", message.id).put("at", message.sentAt).put("text", message.response.orEmpty()).put("state", message.deliveryState))
                 }
-            })
+            }.toString()
+            val historyItemsJson = experienceStore.peekItemsJson(target.pairId, target.terminal.id, target.terminal.experienceEpoch)
+                ?: cachedExperienceHistoryJson?.takeIf {
+                    cachedExperienceHistoryKey?.let { k -> k.first == target.pairId && k.second == target.terminal.id } == true
+                }
+            conversationExperience.onResume()
+            conversationExperience.render(
+                key = key,
+                terminalKey = terminalKey,
+                experienceJson = target.terminal.experience!!,
+                online = desktopOnline,
+                outgoingJson = outgoingJson,
+                historyItemsJson = historyItemsJson,
+            )
             conversationLatest.visibility = View.GONE
         }
         findViewById<TextView>(R.id.conversation_schedule_notice).apply {
@@ -1937,6 +2076,66 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
+    private fun optimisticAgentSpec(command: String): Triple<String, String, String>? {
+        val token = command.trim().split(Regex("\\s+")).firstOrNull()?.lowercase(Locale.US) ?: return null
+        return when (token) {
+            "codex", "claudex" -> Triple("codex", "Codex", "#10a37f")
+            "claude" -> Triple("claude", "Claude", "#d97757")
+            "grok" -> Triple("grok", "Grok", "#e5e7eb")
+            "cursor", "agent" -> Triple("cursor", "Cursor", "#8b5cf6")
+            "opencode" -> Triple("opencode", "OpenCode", "#38bdf8")
+            "antigravity", "agy" -> Triple("antigravity", "Antigravity", "#34d399")
+            else -> null
+        }
+    }
+
+    private fun optimisticTerminalForCreate(
+        project: RemoteProject,
+        action: PendingMobileAction,
+        command: String,
+    ): RemoteTerminal {
+        val termId = action.terminalId ?: "pending:${action.id}"
+        val agentSpec = optimisticAgentSpec(command)
+        val experienceJson = agentSpec?.let { (agentId, label, accent) ->
+            JSONObject()
+                .put("termId", termId)
+                .put("agent", agentId)
+                .put("program", command.trim().split(Regex("\\s+")).firstOrNull() ?: agentId)
+                .put("label", label)
+                .put("mark", label.take(2).uppercase(Locale.US))
+                .put("accent", accent)
+                .put("status", "starting")
+                .put("workStartedAt", JSONObject.NULL)
+                .put("lastWorkedForMs", JSONObject.NULL)
+                .put("cwd", project.path)
+                .put("model", JSONObject.NULL)
+                .put("effort", JSONObject.NULL)
+                .put("sessionId", JSONObject.NULL)
+                .put("goal", JSONObject.NULL)
+                .put("started", false)
+                .put("error", JSONObject.NULL)
+                .put("items", JSONArray())
+                .put("focused", true)
+                .put("conversationEpoch", "empty")
+                .put("totalItems", 0)
+                .put("startIndex", 0)
+                .toString()
+        }
+        return RemoteTerminal(
+            id = termId,
+            title = agentSpec?.second ?: action.label ?: "New terminal",
+            shell = if (agentSpec != null) agentSpec.second else "Opening on desktop",
+            agent = agentSpec?.second,
+            model = null,
+            status = "starting",
+            mode = if (agentSpec != null) "conversation" else "terminal",
+            experience = experienceJson,
+            experienceAgent = agentSpec?.first,
+            experienceEpoch = if (agentSpec != null) "empty" else null,
+            pendingAction = action,
+        )
+    }
+
     private fun projectWithPendingActions(pairId: String, project: RemoteProject): RemoteProject {
         val actions = pendingMobileActions.filter {
             it.pairId == pairId && it.projectId == project.id
@@ -1951,9 +2150,12 @@ class MainActivity : AppCompatActivity() {
         val claimedTerminalIds = mutableSetOf<String>()
         val creatingByTerminal = mutableMapOf<String, PendingMobileAction>()
         createActions.forEach { action ->
-            project.terminals.firstOrNull {
+            val matched = action.terminalId?.let { requestedId ->
+                project.terminals.firstOrNull { it.id == requestedId && it.id !in claimedTerminalIds }
+            } ?: project.terminals.firstOrNull {
                 it.id !in action.baselineTerminalIds && it.id !in claimedTerminalIds
-            }?.let { terminal ->
+            }
+            matched?.let { terminal ->
                 claimedTerminalIds += terminal.id
                 creatingByTerminal[terminal.id] = action
             }
@@ -1967,15 +2169,7 @@ class MainActivity : AppCompatActivity() {
         createActions
             .filterNot { it.id in matchedCreateActionIds }
             .forEach { action ->
-                terminals += RemoteTerminal(
-                    id = "pending:${action.id}",
-                    title = action.label ?: "New terminal",
-                    shell = "Waiting for desktop",
-                    agent = null,
-                    model = null,
-                    status = "starting",
-                    pendingAction = action,
-                )
+                terminals += optimisticTerminalForCreate(project, action, action.label.orEmpty())
             }
         return project.copy(terminals = terminals)
     }
@@ -1983,11 +2177,15 @@ class MainActivity : AppCompatActivity() {
     private fun refreshUsageLimits(snapshots: List<WorkspaceSnapshot> = cachedSnapshots) {
         if (!::usageLimitsContent.isInitialized || !::usageLimitsEmpty.isInitialized) return
         val quotas = snapshots.firstOrNull { it.usageLimits.isNotEmpty() }?.usageLimits.orEmpty()
+        val now = System.currentTimeMillis()
+        val signature = "${now / 60_000L}:${quotas.hashCode()}:${quotas.size}"
+        if (signature == lastUsageLimitsSignature && usageLimitsContent.childCount > 0 == quotas.isNotEmpty()) {
+            return
+        }
+        lastUsageLimitsSignature = signature
         usageLimitsContent.removeAllViews()
         usageLimitsEmpty.visibility = if (quotas.isEmpty()) View.VISIBLE else View.GONE
         if (quotas.isEmpty()) return
-
-        val now = System.currentTimeMillis()
         quotas.forEachIndexed { quotaIndex, quota ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2588,6 +2786,7 @@ class MainActivity : AppCompatActivity() {
         val paired = SecretStore.load(this, target.pairId) != null
         val open = target.terminal.status != "exited"
         val online = isDesktopOnline(target.pairId)
+        lastConversationOnline = online
         renderAgentControls(target)
         if (!experienceUnavailable && conversationExperience.visibility == View.VISIBLE) {
             conversationExperience.setOnline(online)
@@ -2641,25 +2840,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun beginPendingAction(action: PendingMobileAction) {
         pendingMobileActions = pendingMobileActions.filterNot { it.id == action.id } + action
-        pendingActionStore.put(action)
+        storageExecutor.execute { pendingActionStore.put(action) }
         refreshWorkspaces()
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
-        if (action.kind == PendingMobileAction.CREATE_TERMINAL) {
-            projectDetail.postDelayed({
-                if (pendingMobileActions.none { it.id == action.id }) {
-                    return@postDelayed
-                }
-                if (reconcilePendingActions(cachedSnapshots)) {
-                    refreshWorkspaces()
-                    if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
-                }
-            }, PendingMobileActionPolicy.MIN_CREATE_PENDING_MS + 50L)
-        }
     }
 
     private fun removePendingAction(id: String) {
         pendingMobileActions = pendingMobileActions.filterNot { it.id == id }
-        pendingActionStore.remove(id)
+        storageExecutor.execute { pendingActionStore.remove(id) }
         refreshWorkspaces()
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
     }
@@ -2727,6 +2915,7 @@ class MainActivity : AppCompatActivity() {
                     findViewById<TextView>(R.id.conversation_status).text =
                         "Decision sent. Waiting for desktop..."
                     requestRemoteRefresh(showSpinner = false)
+                    scheduleFastSyncBurst()
                 }
             }.onFailure { error ->
                 runOnUiThread {
@@ -2784,6 +2973,7 @@ class MainActivity : AppCompatActivity() {
                             "Answer sent. Waiting for desktop..."
                         }
                     requestRemoteRefresh(showSpinner = false)
+                    scheduleFastSyncBurst()
                 }
             }.onFailure { error ->
                 runOnUiThread {
@@ -2802,14 +2992,12 @@ class MainActivity : AppCompatActivity() {
         val visible = target.terminal.mode == "conversation"
         findViewById<View>(R.id.conversation_controls).visibility = if (visible) View.VISIBLE else View.GONE
         if (!visible) return
-        val experience = target.terminal.experience?.let { JSONObject(it) }
         val online = isDesktopOnline(target.pairId) && target.terminal.status != "exited"
         fun choice(kind: String, fallback: String) {
             val options = target.terminal.commands.firstOrNull { it.name == "/$kind" }?.options.orEmpty()
             findViewById<Button>(if (kind == "model") R.id.conversation_model else R.id.conversation_effort).apply {
                 text = options.firstOrNull { it.current }?.label ?: if (kind == "model") target.terminal.model ?: fallback
-                    else experience?.optString("nextEffort")?.takeIf { it.isNotBlank() && it != "null" }
-                        ?: experience?.optString("effort")?.takeIf { it.isNotBlank() && it != "null" } ?: fallback
+                    else target.terminal.experienceNextEffort ?: target.terminal.experienceEffort ?: fallback
                 contentDescription = "Choose $kind. Current selection: $text"
                 isEnabled = online && options.isNotEmpty()
                 alpha = if (isEnabled) 1f else 0.5f
@@ -2843,7 +3031,7 @@ class MainActivity : AppCompatActivity() {
             if (outgoingMessages.values.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" } ||
                 conversationHistory.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" }) add("Retry failed message" to "retry_message")
             add("Schedule message" to "schedule")
-            val provider = target.terminal.experience?.let { JSONObject(it).optString("agent") }
+            val provider = target.terminal.experienceAgent
             if (provider != "cursor") add("Conversation history" to "history")
             if (target.terminal.scheduled != null) add("Cancel scheduled message" to "cancel_schedule")
             add("New conversation" to "new_chat")
@@ -2960,6 +3148,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, if (action == "schedule") "Schedule sent to desktop. Keep Duckweed open for delivery." else "Sent to desktop", Toast.LENGTH_SHORT).show()
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
+                    scheduleFastSyncBurst()
                 }.onFailure { error ->
                     historyRequestedFor = null
                     Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
@@ -2983,25 +3172,52 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Open split") { _, _ ->
                 val credentials = SecretStore.load(this, project.pairId) ?: return@setPositiveButton
                 val command = input.text.toString()
+                val clientTerminalId = "m_${UUID.randomUUID().toString().replace("-", "").take(12)}"
                 val action = PendingMobileAction(
                     id = UUID.randomUUID().toString(),
                     kind = PendingMobileAction.CREATE_TERMINAL,
                     pairId = project.pairId,
                     projectId = project.project.id,
+                    terminalId = clientTerminalId,
                     label = command.trim().takeIf { it.isNotEmpty() } ?: "New terminal",
                     baselineTerminalIds = project.project.terminals
                         .filter { it.pendingAction == null }
                         .mapTo(mutableSetOf()) { it.id },
                     createdAt = System.currentTimeMillis(),
                 )
+                val optimisticTerminal = optimisticTerminalForCreate(project.project, action, command)
+                val optimisticTarget = ConversationTarget(
+                    pairId = project.pairId,
+                    projectId = project.project.id,
+                    projectName = project.project.name,
+                    projectColor = project.project.color,
+                    terminal = optimisticTerminal,
+                    unread = false,
+                    desktopOnline = true,
+                )
                 beginPendingAction(action)
-                executor.execute {
-                    runCatching { RelayClient.createTerminal(credentials, project.project.id, command) }
+                // Open the new terminal/chat surface immediately so the user can
+                // start typing and sending right away without waiting for round-trips.
+                openConversation(optimisticTarget, returnToProject = true, readCompletionSeq = null)
+                conversationInput.post {
+                    conversationInput.requestFocus()
+                    getSystemService(InputMethodManager::class.java)
+                        .showSoftInput(conversationInput, InputMethodManager.SHOW_IMPLICIT)
+                }
+                // Run on commandExecutor (FIFO) so any message sent right after
+                // creation is always delivered strictly after create_terminal.
+                commandExecutor.execute {
+                    runCatching { RelayClient.createTerminal(credentials, project.project.id, command, clientTerminalId) }
                         .onFailure { error -> runOnUiThread {
                             removePendingAction(action.id)
                             Toast.makeText(this, error.message ?: "Could not open terminal.", Toast.LENGTH_LONG).show()
                         } }
-                        .onSuccess { runOnUiThread { requestRemoteRefresh(showSpinner = false) } }
+                        .onSuccess {
+                            runOnUiThread {
+                                requestRemoteRefresh(showSpinner = false)
+                                scheduleFastSyncBurst()
+                            }
+                        }
                 }
             }.show()
     }
@@ -3211,7 +3427,7 @@ class MainActivity : AppCompatActivity() {
             }
         } }
         // Fetch promptly even if a push wake-up is delayed. Never resubmit user input.
-        for (delay in listOf(1_000L, 3_000L, 6_000L)) connectionDot.postDelayed({
+        for (delay in listOf(300L, 800L, 1_800L, 3_500L)) connectionDot.postDelayed({
             if (foreground && !isDestroyed && generation == refreshGeneration) recoverPendingRelayMessages()
         }, delay)
     }
@@ -3308,6 +3524,7 @@ class MainActivity : AppCompatActivity() {
                         target.pairId,
                         awaitWorkspaceConfirmation = target.terminal.mode == "conversation",
                     )
+                    scheduleFastSyncBurst()
                 }
             }.onFailure { error ->
                 MessageStore(this).use {
@@ -3431,7 +3648,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-        }, if (attempt == 0) 400L else 1_200L)
+        }, if (attempt == 0) 250L else 700L)
     }
 
     private fun persistCurrentDraft() {

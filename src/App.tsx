@@ -1,5 +1,5 @@
 import { startMobilePromptSync } from "./lib/mobilePromptSync";
-import { mobileAgentExperience } from "./lib/mobileExperience";
+import { mobileAgentExperience, mobileExperienceOlderItems } from "./lib/mobileExperience";
 import * as mobileAgentHistory from "./lib/agents/history";
 import { mobileSlashCommands } from "./lib/mobileWorkspace";
 import { arrangeTabGroups, assignTabGroup, updateTabGroup } from "./lib/tabGroups";
@@ -93,6 +93,7 @@ import {
   mobileCancelTerminalCompletions,
   mobilePollCommands,
   mobileScheduleCompletion,
+  mobileSendExperienceHistory,
   mobileSendWorkspace,
   mobileStatus,
   portsList,
@@ -154,6 +155,7 @@ import { mobileCompletionDelay } from "./lib/mobileCompletion";
 import {
   fitMobileWorkspaceSnapshot,
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
+  MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
   mobileTerminalStatus,
   mobileUsageLimits,
@@ -520,7 +522,16 @@ export default function App() {
   const editorDirtyRef = useRef(false);
   const processState = useRef(new Map<string, ProcessState>());
   const mobileWorkspaceSnapshotRef = useRef("");
+  const mobileHasPairedRef = useRef(false);
+  const mobileAllGzipRef = useRef(false);
   const mobileFocusedTerminalsRef = useRef(new Map<string, string>());
+  const mobileSentHistoryRef = useRef(new Map<string, string>());
+  const pendingMobileInputsRef = useRef(
+    new Map<string, Array<{
+      text: string;
+      images: import("./lib/ipc").MobileRemoteCommand["images"];
+    }>>(),
+  );
   const mobileHistoryRef = useRef(new Map<string, { rows: import("./lib/ipc").AgentSessionSummary[]; error: string | null; requestId: string }>());
   /** Last folder opened in any tab — only ever used to seed the folder picker. */
   const lastProject = useRef<string | null>(initial.lastProject);
@@ -849,8 +860,13 @@ export default function App() {
   }, [currentTab]);
 
   const createTerm = useCallback(
-    (opts?: Partial<SpawnOpts>) => {
-      const term = terminals.newTermId();
+    (opts?: Partial<SpawnOpts> & { termId?: string | null }) => {
+      const requested = opts?.termId?.trim() ?? "";
+      const validRequested = /^[A-Za-z0-9_-]{4,64}$/.test(requested)
+        && !terminals.getMeta(requested)
+        && !spawnOpts.current.has(requested)
+        && !tabsRef.current.some((tab) => leaves(tab.root).some((node) => node.term === requested));
+      const term = validRequested ? requested : terminals.newTermId();
       spawnOpts.current.set(term, {
         cwd: opts?.cwd !== undefined ? opts.cwd : inheritCwd(),
         shell: opts?.shell !== undefined ? opts.shell : shellRef.current,
@@ -880,6 +896,7 @@ export default function App() {
       setTimedSends(nextTimedSends);
     }
     spawnOpts.current.delete(term);
+    pendingMobileInputsRef.current.delete(term);
     processState.current.delete(term);
     setExitedTermIds((previous) => acknowledgeCompletion(previous, term));
     const previousSchedules = scheduledSendsRef.current;
@@ -1137,10 +1154,28 @@ export default function App() {
     let publishing = false;
     let publishQueued = false;
     let urgentPublishQueued = false;
-    let publishDelay = 250;
+    let publishDelay = 140;
     const usageDays = loadUsageSettings().days;
     let usageLimits = mobileUsageLimits(cachedUsage(usageDays)?.quotas ?? []);
-    let hasPairedDevice = false;
+    let hasPairedDevice = mobileHasPairedRef.current;
+
+    const flushPendingMobileInputs = (termId: string) => {
+      const queued = pendingMobileInputsRef.current.get(termId);
+      if (!queued || queued.length === 0) return;
+      const meta = terminals.getMeta(termId);
+      if (!meta || meta.exited) return;
+      const session = agentSessions.get(termId);
+      pendingMobileInputsRef.current.delete(termId);
+      for (const entry of queued) {
+        if (session) {
+          agentSessions.submit(termId, entry.text, entry.images);
+        } else if (entry.text) {
+          terminals.submitTerminalInput(termId, entry.text);
+        }
+      }
+    };
+
+    for (const termId of termIds) flushPendingMobileInputs(termId);
 
     const publish = (urgent = false) => {
       // An unpaired desktop has no recipient for this expensive projection.
@@ -1152,7 +1187,15 @@ export default function App() {
         urgentPublishQueued ||= urgent;
         return;
       }
+      const focusedTerms = new Set(mobileFocusedTerminalsRef.current.values());
+      const allGzip = mobileAllGzipRef.current;
+      const snapshotBudget = allGzip ? 640_000 : MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES;
       let remainingConversationBytes = MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES;
+      const focusedExperienceByTerm = new Map<string, {
+        session: NonNullable<ReturnType<typeof agentSessions.get>>;
+        experience: ReturnType<typeof mobileAgentExperience>;
+      }>();
+
       const snapshot = {
         usageLimits,
         projects: tabsRef.current.map((tab) => ({
@@ -1165,6 +1208,7 @@ export default function App() {
             const meta = terminals.getMeta(node.term);
             if (!meta) return [];
             const session = agentSessions.get(node.term);
+            const isFocused = focusedTerms.has(node.term);
             const status = mobileTerminalStatus({
               exited: meta.exited,
               agent: meta.agent,
@@ -1203,11 +1247,17 @@ export default function App() {
                 });
               }
             }
-            const conversation = conversationSource.slice(-6).map((item) => {
+            // Unfocused structured panes only need a compact preview + latest
+            // assistant completion for unread/list cards; full history lives in `experience`.
+            const maxConversationText = isFocused || !session ? 4_000 : 600;
+            const recentConversation = isFocused || !session
+              ? conversationSource.slice(-6)
+              : conversationSource.slice(-2);
+            const conversation = recentConversation.map((item) => {
               const rawText = item.rawText.trim();
               const text = truncateUtf8(
                 rawText,
-                Math.min(4_000, remainingConversationBytes),
+                Math.min(maxConversationText, remainingConversationBytes),
               );
               remainingConversationBytes = Math.max(
                 0,
@@ -1221,6 +1271,15 @@ export default function App() {
                 streaming: item.streaming || undefined,
               };
             }).filter((item) => item.text.length > 0);
+            const experienceBudget = isFocused
+              ? (allGzip ? 320_000 : 125_000)
+              : 6_000;
+            const experience = session
+              ? mobileAgentExperience(session, isFocused, experienceBudget)
+              : undefined;
+            if (session && experience && isFocused) {
+              focusedExperienceByTerm.set(node.term, { session, experience });
+            }
             return [{
               id: node.term,
               title: meta.title || session?.label || meta.shellLabel || "Terminal",
@@ -1232,22 +1291,24 @@ export default function App() {
               terminalColumns: meta.cols,
               terminalRows: meta.rows,
               terminalOutput: !session
-                ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), 16_000)
+                ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
               unreadOnDesktop:
                 unreadTermIdsRef.current.has(node.term) ||
                 mobileAlertTermIdsRef.current.has(node.term),
               completionSeq: meta.completionSeq,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
-              experience: session ? mobileAgentExperience(session,
-                [...mobileFocusedTerminalsRef.current.values()].includes(node.term)) : undefined,
+              experience,
               history: mobileHistoryRef.current.get(node.term)?.rows,
               historyError: mobileHistoryRef.current.get(node.term)?.error,
               historyRequestId: mobileHistoryRef.current.get(node.term)?.requestId,
               scheduled: timedSendsRef.current.has(node.term) ? { at: timedSendsRef.current.get(node.term)![0].at }
                 : scheduledSendsRef.current.has(node.term) ? { targetLabel: scheduledSendsRef.current.get(node.term)!.targetLabel } : null,
-              commands: mobileSlashCommands(session ? { ...session, model: session.nextModel ?? session.model, effort: session.nextEffort ?? session.effort } : null),
-              activity: mobileAgentActivity(session?.items ?? []),
+              // Only serialize full slash-command/model catalogs for the focused tab.
+              commands: isFocused
+                ? mobileSlashCommands(session ? { ...session, model: session.nextModel ?? session.model, effort: session.nextEffort ?? session.effort } : null)
+                : [],
+              activity: isFocused || !experience ? mobileAgentActivity(session?.items ?? [], isFocused ? 12 : 20) : [],
               conversation,
               permission: session?.permission
                 ? {
@@ -1279,13 +1340,47 @@ export default function App() {
           }),
         })),
       };
-      const boundedSnapshot = fitMobileWorkspaceSnapshot(snapshot);
+      const boundedSnapshot = fitMobileWorkspaceSnapshot(snapshot, snapshotBudget);
       const serialized = JSON.stringify(boundedSnapshot);
-      if (serialized === mobileWorkspaceSnapshotRef.current) return;
+      const sendMissingFocusedHistory = () => {
+        for (const [deviceId, focusedTermId] of mobileFocusedTerminalsRef.current) {
+          const entry = focusedExperienceByTerm.get(focusedTermId);
+          if (!entry) continue;
+          const startIndex = entry.experience.startIndex ?? 0;
+          if (startIndex <= 0) continue;
+          const historyKey = `${deviceId}:${focusedTermId}`;
+          const marker = `${entry.experience.conversationEpoch}:${startIndex}`;
+          if (mobileSentHistoryRef.current.get(historyKey) === marker) continue;
+          const olderItems = mobileExperienceOlderItems(entry.session, startIndex);
+          if (olderItems.length === 0) continue;
+          mobileSentHistoryRef.current.set(historyKey, marker);
+          void mobileSendExperienceHistory({
+            deviceId,
+            terminalId: focusedTermId,
+            sessionId: entry.session.sessionId,
+            conversationEpoch: entry.experience.conversationEpoch,
+            items: olderItems,
+          }).then((result) => {
+            if (result.failed > 0 && mobileSentHistoryRef.current.get(historyKey) === marker) {
+              mobileSentHistoryRef.current.delete(historyKey);
+            }
+          }).catch(() => {
+            if (mobileSentHistoryRef.current.get(historyKey) === marker) {
+              mobileSentHistoryRef.current.delete(historyKey);
+            }
+          });
+        }
+      };
+
+      if (serialized === mobileWorkspaceSnapshotRef.current) {
+        sendMissingFocusedHistory();
+        return;
+      }
       mobileWorkspaceSnapshotRef.current = serialized;
       publishing = true;
       void mobileSendWorkspace(boundedSnapshot).then((result) => {
         if (result.failed > 0) throw new Error(result.errors.join("; "));
+        sendMissingFocusedHistory();
       }).catch((error) => {
         if (mobileWorkspaceSnapshotRef.current === serialized) {
           mobileWorkspaceSnapshotRef.current = "";
@@ -1307,7 +1402,7 @@ export default function App() {
           const queuedUrgently = urgentPublishQueued;
           publishQueued = false;
           urgentPublishQueued = false;
-          publishDelay = 250;
+          publishDelay = 140;
           if (queuedUrgently) {
             queueMicrotask(() => publish(true));
           } else {
@@ -1317,7 +1412,7 @@ export default function App() {
       });
     };
 
-    const schedule = (delay = 250) => {
+    const schedule = (delay = 140) => {
       if (stopped || !hasPairedDevice) return;
       if (publishing) {
         publishQueued = true;
@@ -1336,32 +1431,50 @@ export default function App() {
         if (!stopped) console.error("mobile usage limits sync", error);
       });
     };
-    const offAgents = agentSessions.subscribeAll(() => schedule());
-    const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => schedule()));
+    const offAgents = agentSessions.subscribeAll(() => {
+      for (const termId of pendingMobileInputsRef.current.keys()) {
+        flushPendingMobileInputs(termId);
+      }
+      schedule(120);
+    });
+    const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => {
+      flushPendingMobileInputs(termId);
+      schedule(140);
+    }));
     const offTerminalOutput = termIds.map((termId) =>
       terminals.subscribeOutput(termId, () => {
-        // PTYs can repaint dozens of times per second. A short coalescing
-        // window stays live on a phone without flooding the encrypted relay.
-        schedule(600);
+        // PTYs can repaint dozens of times per second. Coalesce slightly tighter
+        // when the phone is actively viewing this terminal.
+        const focused = [...mobileFocusedTerminalsRef.current.values()].includes(termId);
+        schedule(focused ? 250 : 600);
       }),
     );
     const paired = () => {
       mobileWorkspaceSnapshotRef.current = "";
+      mobileHasPairedRef.current = true;
       hasPairedDevice = true;
       refreshUsageLimits();
-      schedule();
+      publish(true);
+    };
+    const workspaceRefreshed = () => {
+      mobileWorkspaceSnapshotRef.current = "";
+      mobileHasPairedRef.current = true;
+      hasPairedDevice = true;
+      publish(true);
     };
     const refreshed = () => {
       mobileWorkspaceSnapshotRef.current = "";
+      mobileHasPairedRef.current = true;
       hasPairedDevice = true;
       refreshUsageLimits(0);
-      schedule();
+      publish(true);
     };
     const retry = () => schedule(1_000);
     const read = () => publish(true);
     window.addEventListener("duckweed:mobile-read", read);
     window.addEventListener("duckweed:mobile-paired", paired);
     window.addEventListener("duckweed:mobile-refresh", refreshed);
+    window.addEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
     window.addEventListener("duckweed:mobile-sync-retry", retry);
     // Turn completion is a data synchronization boundary. Send the settled
     // state directly from the protocol event, even when browser timers and
@@ -1379,6 +1492,9 @@ export default function App() {
       if (payload) {
         if (!hasPairedDevice) paired();
       } else {
+        mobileHasPairedRef.current = false;
+        mobileAllGzipRef.current = false;
+        mobileSentHistoryRef.current.clear();
         hasPairedDevice = false;
         if (timer) window.clearTimeout(timer);
         timer = 0;
@@ -1394,19 +1510,22 @@ export default function App() {
     }, 60_000);
     void mobileStatus().then((status) => {
       if (stopped || status.devices.length === 0) return;
+      mobileHasPairedRef.current = true;
+      mobileAllGzipRef.current = status.devices.every((device) => Boolean(device.supportsGzip));
       hasPairedDevice = true;
       refreshUsageLimits();
-      schedule();
+      schedule(50);
     }).catch((error) => {
       if (!stopped) console.error("mobile usage limits status", error);
     });
-    schedule();
+    if (hasPairedDevice) publish(true);
     return () => {
       stopped = true;
       if (timer) window.clearTimeout(timer);
       window.clearInterval(usagePoll);
       window.removeEventListener("duckweed:mobile-paired", paired);
       window.removeEventListener("duckweed:mobile-refresh", refreshed);
+      window.removeEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
       window.removeEventListener("duckweed:mobile-sync-retry", retry);
       window.removeEventListener("duckweed:mobile-read", read);
       offTurnEnds();
@@ -1436,6 +1555,16 @@ export default function App() {
       polling = true;
       try {
         const commands = await mobilePollCommands();
+        if (commands.some((command) => command.supportsGzip) && !mobileAllGzipRef.current) {
+          void mobileStatus().then((status) => {
+            if (!stopped && status.devices.length > 0) {
+              mobileAllGzipRef.current = status.devices.every((device) => Boolean(device.supportsGzip));
+            }
+          }).catch(() => undefined);
+        }
+        const toAck: Array<{ deviceId: string; commandId: string; key: string }> = [];
+        let triggerWorkspaceRefresh = false;
+        let triggerFullRefresh = false;
         for (const command of commands) {
           const key = `${command.deviceId}:${command.commandId}`;
           if (handling.has(key)) continue;
@@ -1443,9 +1572,14 @@ export default function App() {
           try {
             if (!applied.has(key)) {
               if (command.kind === "refresh") {
-                if (command.terminalId) mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
-                else mobileFocusedTerminalsRef.current.delete(command.deviceId);
-                window.dispatchEvent(new Event("duckweed:mobile-refresh"));
+                if (command.terminalId) {
+                  mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
+                  mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
+                  triggerWorkspaceRefresh = true;
+                } else {
+                  mobileFocusedTerminalsRef.current.delete(command.deviceId);
+                  triggerFullRefresh = true;
+                }
               } else if (command.kind === "agent_control" && command.terminalId) {
                 const session = agentSessions.get(command.terminalId);
                 if (session) {
@@ -1465,7 +1599,10 @@ export default function App() {
                   } else if (action === "resume" && command.value && session.status === "idle") {
                     const rows = await mobileAgentHistory.list(session.agent, session.cwd);
                     const selected = rows.find(row => row.id === command.value);
-                    if (selected) await agentSessions.resume(command.terminalId, selected.id, selected.title);
+                    if (selected) {
+                      mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
+                      await agentSessions.resume(command.terminalId, selected.id, selected.title);
+                    }
                   } else if (action === "cancel_schedule") {
                     cancelSchedule(command.terminalId);
                     cancelTimedSend(command.terminalId);
@@ -1488,15 +1625,22 @@ export default function App() {
                     }
                   }
                 }
-                window.dispatchEvent(new Event("duckweed:mobile-refresh"));
+                triggerWorkspaceRefresh = true;
               } else if (command.kind === "create_terminal" && command.projectId) {
                 window.dispatchEvent(new CustomEvent("duckweed:mobile-create-terminal", {
-                  detail: { projectId: command.projectId, command: command.text ?? command.agent ?? "" },
+                  detail: {
+                    projectId: command.projectId,
+                    command: command.text ?? command.agent ?? "",
+                    terminalId: command.terminalId ?? null,
+                    deviceId: command.deviceId,
+                  },
                 }));
+                triggerWorkspaceRefresh = true;
               } else if (command.kind === "close_terminal" && command.terminalId) {
                 window.dispatchEvent(new CustomEvent("duckweed:mobile-close-terminal", {
                   detail: { terminalId: command.terminalId },
                 }));
+                triggerWorkspaceRefresh = true;
               } else if (command.kind === "read" && command.terminalId) {
                 acknowledgeTermFromMobile(command.terminalId, command.completionSeq);
               } else if (
@@ -1512,6 +1656,7 @@ export default function App() {
                   permission.options.some((option) => option.id === command.optionId)
                 ) {
                   agentSessions.respond(command.terminalId, command.permissionId, command.optionId);
+                  triggerWorkspaceRefresh = true;
                 }
               } else if (
                 command.kind === "question" &&
@@ -1527,6 +1672,7 @@ export default function App() {
                       command.permissionId,
                       reject?.id ?? "deny",
                     );
+                    triggerWorkspaceRefresh = true;
                   } else {
                     const asked = new Map(
                       (permission.questions ?? []).map((question) => [question.id, question]),
@@ -1544,6 +1690,7 @@ export default function App() {
                       });
                     if (valid) {
                       agentSessions.answer(command.terminalId, command.permissionId, command.answers);
+                      triggerWorkspaceRefresh = true;
                     }
                   }
                 }
@@ -1560,15 +1707,43 @@ export default function App() {
                   } else if (command.text) {
                     terminals.submitTerminalInput(command.terminalId, command.text);
                   }
+                  triggerWorkspaceRefresh = true;
+                } else if (
+                  spawnOpts.current.has(command.terminalId) ||
+                  tabsRef.current.some((tab) => leaves(tab.root).some((node) => node.term === command.terminalId))
+                ) {
+                  // A message sent right after opening a new terminal can arrive
+                  // before React mounts the new pane. Queue it until mount completes.
+                  const existing = pendingMobileInputsRef.current.get(command.terminalId) ?? [];
+                  existing.push({ text: command.text ?? "", images: command.images });
+                  pendingMobileInputsRef.current.set(command.terminalId, existing);
+                  triggerWorkspaceRefresh = true;
                 }
               }
               applied.add(key);
             }
-            await mobileAckCommand(command.deviceId, command.commandId);
-            applied.delete(key);
-          } finally {
+            toAck.push({ deviceId: command.deviceId, commandId: command.commandId, key });
+          } catch (error) {
             handling.delete(key);
+            throw error;
           }
+        }
+        if (triggerFullRefresh) {
+          window.dispatchEvent(new Event("duckweed:mobile-refresh"));
+        } else if (triggerWorkspaceRefresh) {
+          window.dispatchEvent(new Event("duckweed:mobile-workspace-refresh"));
+        }
+        if (toAck.length > 0) {
+          await Promise.allSettled(
+            toAck.map(async ({ deviceId, commandId, key }) => {
+              try {
+                await mobileAckCommand(deviceId, commandId);
+                applied.delete(key);
+              } finally {
+                handling.delete(key);
+              }
+            }),
+          );
         }
       } catch (error) {
         if (!stopped) console.error("mobile command sync", error);
@@ -2340,6 +2515,7 @@ export default function App() {
         tabId?: string;
         cwd?: string | null;
         command?: string | null;
+        termId?: string | null;
         immediate?: boolean;
         revealSplit?: boolean;
       } = {},
@@ -2354,7 +2530,7 @@ export default function App() {
       const cwd = options.cwd !== undefined
         ? options.cwd
         : targetMeta?.cwd || tab.project?.path || null;
-      const node = leaf(createTerm({ cwd, command: options.command ?? null }));
+      const node = leaf(createTerm({ cwd, command: options.command ?? null, termId: options.termId ?? null }));
       const nextRoot = insertBeside(tab.root, leafId, node, zone);
 
       // Fullscreen is a mode, not a one-off: splitting inside it opens the new
@@ -4197,7 +4373,12 @@ export default function App() {
 
   useEffect(() => {
     const create = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId: string; command: string }>).detail;
+      const detail = (event as CustomEvent<{
+        projectId: string;
+        command: string;
+        terminalId?: string | null;
+        deviceId?: string | null;
+      }>).detail;
       const openSplit = (attempt = 0) => {
         const source = tabsRef.current.find((tab) => tab.id === detail.projectId);
         if (!source?.project) return;
@@ -4205,6 +4386,7 @@ export default function App() {
           tabId: source.id,
           cwd: source.project.path,
           command: detail.command.trim() || null,
+          termId: detail.terminalId ?? null,
           immediate: true,
           // A phone asked for a visible split, so leave pane fullscreen mode.
           revealSplit: true,
@@ -4213,7 +4395,13 @@ export default function App() {
           window.setTimeout(() => openSplit(attempt + 1), PANE_MOTION_MS + 100);
           return;
         }
-        if (term) selectTab(source.id);
+        if (term) {
+          if (detail.deviceId) {
+            mobileFocusedTerminalsRef.current.set(detail.deviceId, term);
+          }
+          selectTab(source.id);
+          window.dispatchEvent(new Event("duckweed:mobile-workspace-refresh"));
+        }
       };
       openSplit();
     };

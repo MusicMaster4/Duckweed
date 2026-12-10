@@ -24,6 +24,7 @@ data class CompletionRecord(
     val soundCue: Int? = null,
     val workspace: WorkspaceSnapshot? = null,
     val promptTemplatesPart: PromptTemplatesPart? = null,
+    val experienceHistoryPart: ExperienceHistoryPart? = null,
     val readAt: Long? = null,
     val attachments: List<MobileImageAttachment> = emptyList(),
     val deliveryState: String? = null,
@@ -100,6 +101,11 @@ data class RemoteTerminal(
     val permission: RemotePermission? = null,
     val terminalOutput: String? = null,
     val experience: String? = null,
+    val experienceAgent: String? = null,
+    val experienceSessionId: String? = null,
+    val experienceEpoch: String? = null,
+    val experienceEffort: String? = null,
+    val experienceNextEffort: String? = null,
     val history: String? = null,
     val historyError: String? = null,
     val historyRequestId: String? = null,
@@ -197,6 +203,16 @@ data class RemoteQuestionAnswer(
     val questionId: String,
     val labels: List<String>,
     val custom: String?,
+)
+
+data class ExperienceHistoryPart(
+    val terminalId: String,
+    val sessionId: String?,
+    val conversationEpoch: String,
+    val revision: String,
+    val part: Int,
+    val parts: Int,
+    val itemsJson: String,
 )
 
 data class ConversationTarget(

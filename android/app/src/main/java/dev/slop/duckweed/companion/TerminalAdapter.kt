@@ -66,13 +66,15 @@ class TerminalAdapter(
         val pending = terminal.pendingAction
         val accent = MobileTabColorStyle.parse(target.projectColor)
         MobileTabColorStyle.apply(holder.itemView, accent, unread = target.unread)
-        holder.itemView.alpha = if (pending == null) 1f else PENDING_ALPHA
+        val canOpen = pending == null || pending.kind == PendingMobileAction.CREATE_TERMINAL
+        holder.itemView.alpha = if (pending == null || pending.kind == PendingMobileAction.CREATE_TERMINAL) 1f else PENDING_ALPHA
         holder.title.text = target.projectName
         holder.context.text = listOfNotNull(terminal.agent ?: terminal.title, terminal.model ?: terminal.shell)
             .distinct().joinToString(" · ")
         holder.model.text = terminal.conversation.lastOrNull { it.role == "assistant" }?.text
             ?.replace(Regex("\\s+"), " ")?.take(180)
-            ?: if (terminal.permission != null) "Review the request to continue" else "Open to continue on this device"
+            ?: if (pending?.kind == PendingMobileAction.CREATE_TERMINAL) "Tap to start typing while desktop opens"
+            else if (terminal.permission != null) "Review the request to continue" else "Open to continue on this device"
         holder.status.text = if (pending != null) {
             when (pending.kind) {
                 PendingMobileAction.CREATE_TERMINAL -> "Opening…"
@@ -109,7 +111,7 @@ class TerminalAdapter(
         holder.shimmer.visibility =
             if (pending == null && target.desktopOnline && terminal.status == "working" && terminal.agent != null) View.VISIBLE else View.GONE
         holder.itemView.setOnClickListener {
-            if (pending == null) onOpen(target) else onPending?.invoke()
+            if (canOpen) onOpen(target) else onPending?.invoke()
         }
         holder.itemView.setOnLongClickListener {
             if (pending == null) onClose?.invoke(target) else onPending?.invoke()

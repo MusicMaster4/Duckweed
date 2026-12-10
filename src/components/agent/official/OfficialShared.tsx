@@ -66,6 +66,42 @@ function activityStartedAtFor(clusterId: string, now: number): number {
   return now;
 }
 
+const MIN_REAL_TIMESTAMP_MS = Date.UTC(2000, 0, 1);
+
+/** Compact local 24-hour clock (`HH:MM`) for transcript timestamps, or null for synthetic/missing values. */
+export function formatMessageTime(at: number): string | null {
+  if (!Number.isFinite(at) || at < MIN_REAL_TIMESTAMP_MS) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+/** Discreet centered-timestamp rule terminating an interim assistant update. */
+export function InterimDivider({ at }: { at: number }) {
+  const time = formatMessageTime(at);
+  if (!time) {
+    return (
+      <div
+        className="official-interim-divider official-interim-divider--plain"
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <div className="official-interim-divider">
+      <time
+        className="official-interim-time"
+        dateTime={new Date(at).toISOString()}
+        aria-label={`Sent at ${time}`}
+      >
+        {time}
+      </time>
+    </div>
+  );
+}
+
 /** Compact, stable duration used by the live activity clock. */
 export function formatActivityElapsed(elapsedMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1_000));
@@ -510,6 +546,7 @@ export const MessageItem = memo(function MessageItem({
   }
   if (item.kind === "assistant") {
     const streaming = showStreaming ?? item.streaming;
+    const isInterim = Boolean(className?.split(/\s+/).includes("is-interim-update"));
     return (
       <article
         className={`official-answer official-answer--${variant}${
@@ -519,6 +556,7 @@ export const MessageItem = memo(function MessageItem({
       >
         <AssistantMarkdown text={item.text} />
         {streaming && <span className="official-stream-caret" aria-hidden="true" />}
+        {isInterim && <InterimDivider at={item.at} />}
       </article>
     );
   }

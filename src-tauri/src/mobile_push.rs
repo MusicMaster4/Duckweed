@@ -4,10 +4,11 @@
 //! the encryption secret on the phone through the QR code and keeps desktop
 //! credentials in the operating-system credential store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,8 @@ use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -32,12 +35,19 @@ const MAX_PREVIEW_CIPHERTEXT: usize = 3_000;
 // Keep the plaintext below the relay's 320,000-character base64url ciphertext
 // limit, with room for AES-GCM overhead and the JSON request envelope.
 const MAX_WORKSPACE_PLAINTEXT_BYTES: usize = 225_000;
+const MAX_EXPERIENCE_HISTORY_CHUNK_BYTES: usize = 190_000;
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(30);
+const ACTIVE_SYNC_TICK_MS: u64 = 300;
+const IDLE_SYNC_TICK_MS: u64 = 1_200;
+const ACTIVE_MOBILE_WINDOW_MS: i64 = 90_000;
 
 static PROMPT_SYNC_LOCK: OnceLock<Mutex<i64>> = OnceLock::new();
 static FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 static SCHEDULED_COMPLETIONS: OnceLock<Mutex<ScheduledCompletionRegistry>> = OnceLock::new();
+static SECRET_CACHE: OnceLock<Mutex<HashMap<String, DeviceSecret>>> = OnceLock::new();
+static DEVICE_GZIP_CAPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static LAST_MOBILE_ACTIVITY_MS: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +55,8 @@ pub struct MobileDevice {
     pub id: String,
     pub name: String,
     pub paired_at: i64,
+    #[serde(default)]
+    pub supports_gzip: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -409,6 +421,8 @@ struct PlainRemoteCommand {
     scheduled_at: Option<i64>,
     #[serde(default)]
     target_terminal_id: Option<String>,
+    #[serde(default)]
+    caps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -565,6 +579,17 @@ pub struct RemoteCommand {
     pub value: Option<String>,
     pub scheduled_at: Option<i64>,
     pub target_terminal_id: Option<String>,
+    pub supports_gzip: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExperienceHistoryBatch {
+    pub device_id: Option<String>,
+    pub terminal_id: String,
+    pub session_id: Option<String>,
+    pub conversation_epoch: String,
+    pub items: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -687,21 +712,81 @@ fn keyring_entry(id: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, id).map_err(|error| error.to_string())
 }
 
+fn secret_cache() -> &'static Mutex<HashMap<String, DeviceSecret>> {
+    SECRET_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn device_gzip_caps() -> &'static Mutex<HashSet<String>> {
+    DEVICE_GZIP_CAPS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn device_supports_gzip(device: &MobileDevice) -> bool {
+    device.supports_gzip
+        || device_gzip_caps()
+            .lock()
+            .map(|caps| caps.contains(&device.id))
+            .unwrap_or(false)
+}
+
+fn mark_mobile_activity() {
+    LAST_MOBILE_ACTIVITY_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+fn sync_tick_interval() -> Duration {
+    let last = LAST_MOBILE_ACTIVITY_MS.load(Ordering::Relaxed);
+    if last > 0 && now_ms().saturating_sub(last) < ACTIVE_MOBILE_WINDOW_MS {
+        Duration::from_millis(ACTIVE_SYNC_TICK_MS)
+    } else {
+        Duration::from_millis(IDLE_SYNC_TICK_MS)
+    }
+}
+
+fn compress_if_smaller(plain: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::with_capacity(plain.len() / 3), Compression::fast());
+    if encoder.write_all(plain).is_ok() {
+        if let Ok(compressed) = encoder.finish() {
+            if compressed.len() < plain.len() {
+                return compressed;
+            }
+        }
+    }
+    plain.to_vec()
+}
+
 fn save_secret(id: &str, secret: &DeviceSecret) -> Result<(), String> {
     let raw = serde_json::to_string(secret).map_err(|error| error.to_string())?;
     keyring_entry(id)?
         .set_password(&raw)
-        .map_err(|error| format!("could not store mobile credential: {error}"))
+        .map_err(|error| format!("could not store mobile credential: {error}"))?;
+    if let Ok(mut cache) = secret_cache().lock() {
+        cache.insert(id.to_string(), secret.clone());
+    }
+    Ok(())
 }
 
 fn load_secret(id: &str) -> Result<DeviceSecret, String> {
+    if let Ok(cache) = secret_cache().lock() {
+        if let Some(secret) = cache.get(id) {
+            return Ok(secret.clone());
+        }
+    }
     let raw = keyring_entry(id)?
         .get_password()
         .map_err(|error| format!("could not read mobile credential: {error}"))?;
-    serde_json::from_str(&raw).map_err(|error| error.to_string())
+    let secret: DeviceSecret = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    if let Ok(mut cache) = secret_cache().lock() {
+        cache.insert(id.to_string(), secret.clone());
+    }
+    Ok(secret)
 }
 
 fn remove_secret(id: &str) {
+    if let Ok(mut cache) = secret_cache().lock() {
+        cache.remove(id);
+    }
+    if let Ok(mut caps) = device_gzip_caps().lock() {
+        caps.remove(id);
+    }
     if let Ok(entry) = keyring_entry(id) {
         let _ = entry.delete_credential();
     }
@@ -984,9 +1069,19 @@ fn status_blocking(app: &AppHandle) -> Result<MobileStatus, String> {
     // destroy a pairing: credential stores, networks, and relay deployments
     // can all fail transiently. Only the explicit remove command may erase a
     // paired device and its credential.
+    let devices = state
+        .devices
+        .into_iter()
+        .map(|mut device| {
+            if device_supports_gzip(&device) {
+                device.supports_gzip = true;
+            }
+            device
+        })
+        .collect();
     Ok(MobileStatus {
         relay_url: relay_url(),
-        devices: state.devices,
+        devices,
         pending: state.pending,
     })
 }
@@ -1089,6 +1184,7 @@ fn pair_poll_blocking(app: &AppHandle) -> Result<MobileStatus, String> {
             id: pending.id,
             name: remote.name,
             paired_at: remote.paired_at,
+            supports_gzip: false,
         });
         state.pending = None;
         save_state(&path, &state)?;
@@ -1125,9 +1221,19 @@ fn remove_device_blocking(app: &AppHandle, id: &str) -> Result<MobileStatus, Str
     }
     remove_secret(id);
     save_state(&path, &state)?;
+    let devices = state
+        .devices
+        .into_iter()
+        .map(|mut device| {
+            if device_supports_gzip(&device) {
+                device.supports_gzip = true;
+            }
+            device
+        })
+        .collect();
     Ok(MobileStatus {
         relay_url: relay_url(),
-        devices: state.devices,
+        devices,
         pending: state.pending,
     })
 }
@@ -1247,10 +1353,15 @@ fn send_workspace_to_device(
         usage_limits: &snapshot.usage_limits,
     })
     .map_err(|error| error.to_string())?;
-    if full_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
+    let wire_plain = if device_supports_gzip(device) {
+        compress_if_smaller(&full_plain)
+    } else {
+        full_plain
+    };
+    if wire_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
         return Err(format!(
             "mobile workspace exceeds the encrypted payload limit ({} bytes)",
-            full_plain.len()
+            wire_plain.len()
         ));
     }
     let preview = encrypt(
@@ -1265,7 +1376,7 @@ fn send_workspace_to_device(
         &device.id,
         message_id,
         "payload",
-        &full_plain,
+        &wire_plain,
     )?;
     checked(
         send_request(
@@ -1422,6 +1533,214 @@ pub async fn mobile_send_prompt_templates(
     templates: Vec<MobilePromptTemplate>,
 ) -> Result<SendResult, String> {
     blocking(move || prompt_templates_blocking(&app, templates)).await
+}
+
+fn experience_history_chunks(
+    items: &[serde_json::Value],
+    supports_gzip: bool,
+) -> Result<Vec<Vec<serde_json::Value>>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Gzip typically achieves 4x-8x compression on agent JSON transcripts.
+    // Pack up to ~550KB raw JSON per chunk when compressed, then shrink if any
+    // low-entropy payload still compresses above the relay limit.
+    let target_raw_bytes = if supports_gzip { 550_000 } else { 170_000 };
+    let mut chunks: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut current: Vec<serde_json::Value> = Vec::new();
+    let mut current_bytes = 0usize;
+
+    for item in items {
+        let size = serde_json::to_vec(item)
+            .map_err(|error| error.to_string())?
+            .len()
+            + 1;
+        if !current.is_empty() && current_bytes + size > target_raw_bytes {
+            chunks.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current.push(item.clone());
+        current_bytes += size;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    if !supports_gzip {
+        return Ok(chunks);
+    }
+
+    // Verify compressed size of each chunk and split any incompressible chunk.
+    let mut verified: Vec<Vec<serde_json::Value>> = Vec::with_capacity(chunks.len());
+    let mut queue = std::collections::VecDeque::from(chunks);
+    while let Some(chunk) = queue.pop_front() {
+        let raw = serde_json::to_vec(&chunk).map_err(|error| error.to_string())?;
+        let wire = compress_if_smaller(&raw);
+        if wire.len() <= MAX_EXPERIENCE_HISTORY_CHUNK_BYTES || chunk.len() <= 1 {
+            if wire.len() <= MAX_EXPERIENCE_HISTORY_CHUNK_BYTES {
+                verified.push(chunk);
+            }
+        } else {
+            let mid = chunk.len() / 2;
+            let (left, right) = chunk.split_at(mid);
+            queue.push_front(right.to_vec());
+            queue.push_front(left.to_vec());
+        }
+    }
+    Ok(verified)
+}
+
+fn send_experience_history_to_device(
+    device: &MobileDevice,
+    batch: &ExperienceHistoryBatch,
+    sent_at: i64,
+    revision: &str,
+) -> Result<(), String> {
+    let gzip = device_supports_gzip(device);
+    let chunks = experience_history_chunks(&batch.items, gzip)?;
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let secret = load_secret(&device.id)?;
+    let total_chunks = chunks.len().min(200);
+    for (index, items) in chunks.into_iter().take(total_chunks).enumerate() {
+        let message_id = Uuid::new_v4().to_string();
+        let collapse_key = format!("experience-history:{}:{}", device.id, index);
+        let preview_plain = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "id": message_id,
+            "sentAt": sent_at,
+            "kind": "experience_history",
+        }))
+        .map_err(|error| error.to_string())?;
+        let full_plain = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "id": message_id,
+            "sentAt": sent_at,
+            "kind": "experience_history",
+            "terminalId": batch.terminal_id,
+            "sessionId": batch.session_id,
+            "conversationEpoch": batch.conversation_epoch,
+            "revision": revision,
+            "part": index,
+            "parts": total_chunks,
+            "items": items,
+        }))
+        .map_err(|error| error.to_string())?;
+        let wire_plain = if gzip {
+            compress_if_smaller(&full_plain)
+        } else {
+            full_plain
+        };
+        if wire_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
+            continue;
+        }
+        let preview = encrypt(
+            &secret.master_key,
+            &device.id,
+            &message_id,
+            "preview",
+            &preview_plain,
+        )?;
+        let payload = encrypt(
+            &secret.master_key,
+            &device.id,
+            &message_id,
+            "payload",
+            &wire_plain,
+        )?;
+        checked(
+            send_request(
+                client()?
+                    .post(format!(
+                        "{}/v1/pairings/{}/messages",
+                        relay_url(),
+                        device.id
+                    ))
+                    .bearer_auth(&secret.send_token)
+                    .json(&SendMessage {
+                        message_id: &message_id,
+                        sent_at,
+                        collapse_key: Some(&collapse_key),
+                        preview: &preview,
+                        payload: &payload,
+                    }),
+            )
+            .map_err(|error| request_error("could not send mobile conversation history", &error))?,
+        )?;
+    }
+    Ok(())
+}
+
+fn experience_history_blocking(
+    app: &AppHandle,
+    batch: ExperienceHistoryBatch,
+) -> Result<SendResult, String> {
+    if batch.terminal_id.trim().is_empty() || batch.items.is_empty() {
+        return Ok(SendResult {
+            sent: 0,
+            failed: 0,
+            errors: Vec::new(),
+        });
+    }
+    let state = {
+        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        read_state(&state_path(app)?)
+    };
+    let targets: Vec<&MobileDevice> = state
+        .devices
+        .iter()
+        .filter(|device| {
+            batch
+                .device_id
+                .as_deref()
+                .map_or(true, |target| device.id == target)
+        })
+        .collect();
+    let sent_at = now_ms();
+    let revision = Uuid::new_v4().to_string();
+    let mut result = SendResult {
+        sent: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = targets
+            .iter()
+            .map(|device| {
+                let batch = &batch;
+                let revision = &revision;
+                scope.spawn(move || {
+                    (
+                        device.name.clone(),
+                        send_experience_history_to_device(device, batch, sent_at, revision),
+                    )
+                })
+            })
+            .collect();
+        for job in jobs {
+            match job.join() {
+                Ok((_, Ok(()))) => result.sent += 1,
+                Ok((name, Err(error))) => {
+                    result.failed += 1;
+                    result.errors.push(format!("{name}: {error}"));
+                }
+                Err(_) => {
+                    result.failed += 1;
+                    result.errors.push("Mobile history worker stopped".into());
+                }
+            }
+        }
+    });
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn mobile_send_experience_history(
+    app: AppHandle,
+    batch: ExperienceHistoryBatch,
+) -> Result<SendResult, String> {
+    blocking(move || experience_history_blocking(&app, batch)).await
 }
 
 fn workspace_collapse_key(device_id: &str) -> String {
@@ -1661,17 +1980,21 @@ pub fn start_presence_monitor(app: AppHandle) -> std::io::Result<()> {
         .name("mobile-sync-tick".into())
         .spawn(move || {
             let mut paired = None;
+            let mut last_status_check = std::time::Instant::now() - Duration::from_secs(10);
             loop {
-                // Re-read the stored list to notice pairing from another window
-                // or process on the next tick, without querying credentials.
-                let current = state_path(&tick_app).ok().and_then(|path| {
-                    let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-                    stored_pairing_status(&path)
-                });
-                if let Some(current) = current {
-                    if paired != Some(current) {
-                        paired = Some(current);
-                        let _ = tick_app.emit("mobile:devices-changed", current);
+                // Check stored pairing status periodically instead of hitting
+                // disk every 300ms while actively streaming to a phone.
+                if paired.is_none() || last_status_check.elapsed() >= Duration::from_millis(1_200) {
+                    last_status_check = std::time::Instant::now();
+                    let current = state_path(&tick_app).ok().and_then(|path| {
+                        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+                        stored_pairing_status(&path)
+                    });
+                    if let Some(current) = current {
+                        if paired != Some(current) {
+                            paired = Some(current);
+                            let _ = tick_app.emit("mobile:devices-changed", current);
+                        }
                     }
                 }
                 // Native events keep input and queued workspace updates moving
@@ -1679,7 +2002,7 @@ pub fn start_presence_monitor(app: AppHandle) -> std::io::Result<()> {
                 if paired == Some(true) {
                     let _ = tick_app.emit("mobile:sync-tick", ());
                 }
-                std::thread::sleep(Duration::from_millis(1_200));
+                std::thread::sleep(sync_tick_interval());
             }
         })?;
     std::thread::Builder::new()
@@ -1697,30 +2020,55 @@ pub fn start_presence_monitor(app: AppHandle) -> std::io::Result<()> {
 }
 
 fn poll_commands_blocking(app: &AppHandle) -> Result<Vec<RemoteCommand>, String> {
+    let path = state_path(app)?;
     let state = {
         let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
+        read_state(&path)
     };
     let mut commands = Vec::new();
+    let mut newly_gzip_devices = Vec::new();
     std::thread::scope(|scope| {
         let jobs: Vec<_> = state
             .devices
             .iter()
-            .map(|device| scope.spawn(move || (device.name.clone(), poll_device_commands(device))))
+            .map(|device| scope.spawn(move || (device.id.clone(), device.name.clone(), device.supports_gzip, poll_device_commands(device))))
             .collect();
         for job in jobs {
             match job.join() {
-                Ok((_, Ok(found))) => commands.extend(found),
-                Ok((name, Err(error))) => eprintln!("mobile commands for {name}: {error}"),
+                Ok((id, _, already_gzip, Ok((found, saw_gzip)))) => {
+                    if saw_gzip && !already_gzip {
+                        newly_gzip_devices.push(id);
+                    }
+                    commands.extend(found);
+                }
+                Ok((_, name, _, Err(error))) => eprintln!("mobile commands for {name}: {error}"),
                 Err(_) => eprintln!("mobile command worker stopped"),
             }
         }
     });
+    if !commands.is_empty() {
+        mark_mobile_activity();
+    }
+    if !newly_gzip_devices.is_empty() {
+        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let mut stored = read_state(&path);
+        let mut changed = false;
+        for device in &mut stored.devices {
+            if newly_gzip_devices.iter().any(|id| id == &device.id) && !device.supports_gzip {
+                device.supports_gzip = true;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = save_state(&path, &stored);
+        }
+    }
     Ok(commands)
 }
 
-fn poll_device_commands(device: &MobileDevice) -> Result<Vec<RemoteCommand>, String> {
+fn poll_device_commands(device: &MobileDevice) -> Result<(Vec<RemoteCommand>, bool), String> {
     let mut commands = Vec::new();
+    let mut saw_gzip = false;
     // A temporary keyring failure must not turn into an implicit unpair.
     // Sending and polling can recover as soon as the credential store does.
     let secret = load_secret(&device.id)?;
@@ -1738,7 +2086,7 @@ fn poll_device_commands(device: &MobileDevice) -> Result<Vec<RemoteCommand>, Str
         // The phone may have removed the relay row, or the relay may be
         // between deployments. Keep the local credential until the user
         // explicitly removes the device from Settings.
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let list: RemoteCommandList = checked(response)?
         .json()
@@ -1759,6 +2107,13 @@ fn poll_device_commands(device: &MobileDevice) -> Result<Vec<RemoteCommand>, Str
         if !command.is_valid() {
             continue;
         }
+        let supports_gzip = command.caps.iter().any(|cap| cap == "gzip");
+        if supports_gzip {
+            saw_gzip = true;
+            if let Ok(mut caps) = device_gzip_caps().lock() {
+                caps.insert(device.id.clone());
+            }
+        }
         commands.push(RemoteCommand {
             device_id: device.id.clone(),
             command_id: remote.command_id,
@@ -1776,9 +2131,10 @@ fn poll_device_commands(device: &MobileDevice) -> Result<Vec<RemoteCommand>, Str
             value: command.value,
             scheduled_at: command.scheduled_at,
             target_terminal_id: command.target_terminal_id,
+            supports_gzip: supports_gzip || device_supports_gzip(device),
         });
     }
-    Ok(commands)
+    Ok((commands, saw_gzip))
 }
 
 fn ack_command_blocking(device_id: &str, command_id: &str) -> Result<(), String> {
@@ -2356,6 +2712,47 @@ mod tests {
             workspace_collapse_key("phone-one"),
             workspace_collapse_key("phone-two")
         );
+    }
+
+    #[test]
+    fn gzip_compression_shrinks_transcripts_and_round_trips() {
+        use std::io::Read as _;
+        let payload = serde_json::json!({
+            "version": 1,
+            "kind": "workspace",
+            "text": "Repeated assistant response line for mobile sync.\n".repeat(400),
+        });
+        let raw = serde_json::to_vec(&payload).unwrap();
+        let compressed = super::compress_if_smaller(&raw);
+        assert!(compressed.len() < raw.len() / 5);
+        assert_eq!(&compressed[..2], &[0x1f, 0x8b]);
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(compressed.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, raw);
+    }
+
+    #[test]
+    fn experience_history_chunks_keep_every_item_under_budget() {
+        let items: Vec<serde_json::Value> = (0..120)
+            .map(|index| {
+                serde_json::json!({
+                    "kind": "assistant",
+                    "id": format!("item-{index}"),
+                    "at": index,
+                    "text": format!("Message {index}: {}", "detailed explanation ".repeat(120)),
+                })
+            })
+            .collect();
+        let chunks = super::experience_history_chunks(&items, true).unwrap();
+        assert!(!chunks.is_empty());
+        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), items.len());
+        for chunk in &chunks {
+            let raw = serde_json::to_vec(chunk).unwrap();
+            let wire = super::compress_if_smaller(&raw);
+            assert!(wire.len() <= super::MAX_EXPERIENCE_HISTORY_CHUNK_BYTES);
+        }
     }
 }
 

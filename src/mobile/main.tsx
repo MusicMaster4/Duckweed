@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentTimeline } from "../components/agent/AgentTimeline";
 import { AppErrorBoundary } from "../components/AppErrorBoundary";
@@ -15,72 +15,258 @@ import "../styles.css";
 import "../components/agent/subagents/subagents.css";
 import "./mobile.css";
 
-interface Update { key: string; experience: MobileAgentExperience; online: boolean; outgoing?: MobileOutgoingMessage[] }
-declare global { interface Window { duckweedUpdate: (value: Update) => void; duckweedPause: () => void } }
+interface Update {
+  key: string;
+  terminalKey?: string;
+  experience: MobileAgentExperience;
+  online: boolean;
+  outgoing?: MobileOutgoingMessage[];
+  historyItems?: AgentItem[];
+}
+
+interface DuckweedBridge {
+  onReady?: () => void;
+}
+
+declare global {
+  interface Window {
+    duckweedUpdate: (value: Update) => void;
+    duckweedSetOnline: (online: boolean) => void;
+    duckweedMergeHistory: (terminalKey: string, epoch: string, olderItems: AgentItem[]) => void;
+    duckweedPause: () => void;
+    duckweedBridge?: DuckweedBridge;
+  }
+}
+
+const INITIAL_WINDOW = 48;
+const WINDOW_STEP = 48;
+const MAX_CACHED_CONVERSATIONS = 12;
+const MAX_STORED_ITEMS = 5_000;
+
+function mergeItems(existing: AgentItem[], incoming: AgentItem[]): AgentItem[] {
+  if (incoming.length === 0) return existing;
+  if (existing.length === 0) return incoming.slice(-MAX_STORED_ITEMS);
+  const order = new Map<string, number>();
+  const merged = new Map<string, AgentItem>();
+  let seq = 0;
+  for (const item of existing) {
+    order.set(item.id, seq++);
+    merged.set(item.id, item);
+  }
+  for (const item of incoming) {
+    if (!order.has(item.id)) order.set(item.id, seq++);
+    merged.set(item.id, item);
+  }
+  const values = [...merged.values()];
+  values.sort((a, b) => a.at - b.at || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  return values.length > MAX_STORED_ITEMS ? values.slice(-MAX_STORED_ITEMS) : values;
+}
+
+const MemoAgentTimeline = memo(AgentTimeline);
 
 function Conversation() {
   const [update, setUpdate] = useState<Update | null>(null);
+  const [online, setOnline] = useState(true);
   const [paused, setPaused] = useState(false);
   const [focused, setFocused] = useState<string | null>(null);
   const [jump, setJump] = useState(false);
-  const scroll = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  const keyRef = useRef("");
-  const previousItems = useRef<AgentItem[]>([]);
   const [items, setItems] = useState<AgentItem[]>([]);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_WINDOW);
+
+  const scroll = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const activeTerminalKeyRef = useRef("");
+  const activeEpochRef = useRef("");
+  const scrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const followFrameRef = useRef(0);
+  const conversationCacheRef = useRef(new Map<string, { epoch: string; items: AgentItem[] }>());
+
+  const saveCache = useCallback((terminalKey: string, epoch: string, nextItems: AgentItem[]) => {
+    const cache = conversationCacheRef.current;
+    cache.delete(terminalKey);
+    cache.set(terminalKey, { epoch, items: nextItems });
+    while (cache.size > MAX_CACHED_CONVERSATIONS) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+      else break;
+    }
+  }, []);
+
+  const scheduleFollow = useCallback(() => {
+    if (!pinned.current || followFrameRef.current) return;
+    followFrameRef.current = requestAnimationFrame(() => {
+      followFrameRef.current = 0;
+      const surface = scroll.current;
+      if (surface && pinned.current) surface.scrollTop = surface.scrollHeight;
+    });
+  }, []);
+
   useEffect(() => {
     window.duckweedPause = () => setPaused(true);
+    window.duckweedSetOnline = (nextOnline: boolean) => setOnline(nextOnline);
+    window.duckweedMergeHistory = (terminalKey: string, epoch: string, olderItems: AgentItem[]) => {
+      if (!olderItems || olderItems.length === 0) return;
+      const cache = conversationCacheRef.current;
+      const existing = cache.get(terminalKey);
+      const sameEpoch = !existing || existing.epoch === "empty" || epoch === "empty" || existing.epoch === epoch;
+      const base = sameEpoch ? (existing?.items ?? []) : [];
+      const merged = mergeItems(olderItems, base);
+      const nextEpoch = epoch !== "empty" ? epoch : (existing?.epoch ?? "empty");
+      saveCache(terminalKey, nextEpoch, merged);
+      if (activeTerminalKeyRef.current === terminalKey) {
+        const surface = scroll.current;
+        if (surface && !pinned.current) {
+          scrollAnchorRef.current = { height: surface.scrollHeight, top: surface.scrollTop };
+        }
+        activeEpochRef.current = nextEpoch;
+        setItems(merged);
+      }
+    };
     window.duckweedUpdate = value => {
       setPaused(false);
-      if (keyRef.current !== value.key) {
-        keyRef.current = value.key;
-        previousItems.current = [];
+      setOnline(value.online);
+      const terminalKey = value.terminalKey || value.key.split(":").slice(0, 2).join(":");
+      const incomingEpoch = value.experience.conversationEpoch || "empty";
+      const switchingTerminal = activeTerminalKeyRef.current !== terminalKey;
+      const cached = conversationCacheRef.current.get(terminalKey);
+      const epochReset = Boolean(
+        cached &&
+        cached.epoch !== "empty" &&
+        incomingEpoch !== "empty" &&
+        cached.epoch !== incomingEpoch,
+      );
+      if (switchingTerminal || epochReset) {
+        activeTerminalKeyRef.current = terminalKey;
         pinned.current = true;
+        setJump(false);
         setFocused(null);
+        setVisibleCount(INITIAL_WINDOW);
       }
-      // Keep already received rich history as the relay's bounded tail rolls forward.
-      const merged = new Map(previousItems.current.map(item => [item.id, item]));
-      for (const item of value.experience.items) merged.set(item.id, item);
-      previousItems.current = [...merged.values()].sort((a, b) => a.at - b.at).slice(-1_200);
-      setItems(previousItems.current);
+      const nextEpoch = incomingEpoch !== "empty"
+        ? incomingEpoch
+        : (epochReset ? "empty" : (cached?.epoch ?? "empty"));
+      activeEpochRef.current = nextEpoch;
+
+      let base = epochReset ? [] : (cached?.items ?? []);
+      if (value.historyItems && value.historyItems.length > 0) {
+        base = mergeItems(value.historyItems, base);
+      }
+      const nextItems = mergeItems(base, value.experience.items ?? []);
+      saveCache(terminalKey, nextEpoch, nextItems);
+      setItems(nextItems);
       setUpdate(value);
     };
-    return () => { window.duckweedUpdate = () => {}; window.duckweedPause = () => {}; };
-  }, []);
+    window.duckweedBridge?.onReady?.();
+    return () => {
+      if (followFrameRef.current) cancelAnimationFrame(followFrameRef.current);
+      window.duckweedUpdate = () => {};
+      window.duckweedSetOnline = () => {};
+      window.duckweedMergeHistory = () => {};
+      window.duckweedPause = () => {};
+    };
+  }, [saveCache]);
+
+  // Persistent single ResizeObserver keeps follow-scroll smooth without recreating
+  // observers on every streaming token.
+  useEffect(() => {
+    const target = contentRef.current;
+    if (!target) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) scheduleFollow();
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [scheduleFollow, update !== null]);
+
   useLayoutEffect(() => {
     const surface = scroll.current;
     if (!surface) return;
-    const follow = () => { if (pinned.current) surface.scrollTop = surface.scrollHeight; };
-    follow();
-    const observer = new ResizeObserver(follow);
-    for (const child of surface.children) observer.observe(child);
-    return () => observer.disconnect();
-  }, [items, focused]);
+    const anchor = scrollAnchorRef.current;
+    if (anchor) {
+      scrollAnchorRef.current = null;
+      const delta = surface.scrollHeight - anchor.height;
+      if (delta > 0) surface.scrollTop = anchor.top + delta;
+      return;
+    }
+    if (pinned.current) {
+      surface.scrollTop = surface.scrollHeight;
+    }
+  }, [items, focused, visibleCount]);
+
+  const { visibleItems, outgoing } = useMemo(
+    () => mobileConversationTimeline(items, update?.outgoing ?? []),
+    [items, update?.outgoing],
+  );
+  const plan = useMemo(() => latestWorkflow(items), [items]);
+  const rosters = useMemo(() => subagentRosters(items), [items]);
+  const child = useMemo(() => (focused ? subagentForCallId(items, focused) : null), [items, focused]);
+  const timelineSource = useMemo(
+    () => (plan ? visibleItems.filter(item => item.kind !== "plan") : visibleItems),
+    [plan, visibleItems],
+  );
+  const hiddenCount = Math.max(0, timelineSource.length - visibleCount);
+  const windowedItems = useMemo(
+    () => (hiddenCount > 0 ? timelineSource.slice(-visibleCount) : timelineSource),
+    [timelineSource, hiddenCount, visibleCount],
+  );
+
+  const revealEarlier = useCallback((step = WINDOW_STEP) => {
+    const surface = scroll.current;
+    if (surface) {
+      scrollAnchorRef.current = { height: surface.scrollHeight, top: surface.scrollTop };
+    }
+    pinned.current = false;
+    setVisibleCount(current => Math.min(timelineSource.length, current + step));
+  }, [timelineSource.length]);
+
+  const handleScroll = useCallback(() => {
+    const surface = scroll.current;
+    if (!surface) return;
+    const nearBottom = surface.scrollHeight - surface.scrollTop - surface.clientHeight < 56;
+    pinned.current = nearBottom;
+    setJump(!nearBottom);
+    if (hiddenCount > 0 && surface.scrollTop < 320) {
+      revealEarlier(WINDOW_STEP);
+    }
+  }, [hiddenCount, revealEarlier]);
+
   if (!update) return <div className="mobile-loading" role="status">Opening conversation...</div>;
   const experience = update.experience;
-  const session: AgentSessionState = { models: [], commands: [], pending: [], permission: null,
-    ...experience, status: update.online && !paused ? experience.status : "idle", items,
+  const session: AgentSessionState = {
+    models: [], commands: [], pending: [], permission: null,
+    ...experience,
+    status: online && !paused ? experience.status : "idle",
+    items,
     usage: experience.usage ?? emptyUsage(),
   };
-  const { visibleItems, outgoing } = mobileConversationTimeline(items, update.outgoing ?? []);
-  const plan = latestWorkflow(items);
-  const child = focused ? subagentForCallId(items, focused) : null;
   const variant = session.agent === "codex" ? "chatgpt" : session.agent;
-  return <SubagentUiProvider agent={session.agent} now={Date.now()} rosters={subagentRosters(items)}
+  const remoteOlderRemaining = Math.max(0, (experience.totalItems ?? items.length) - items.length);
+
+  return <SubagentUiProvider agent={session.agent} now={Date.now()} rosters={rosters}
     focusedCallId={focused} peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
     onClosePeek={() => setFocused(null)} onLeaveFocus={() => setFocused(null)}>
     <main data-agent={session.agent} className="mobile-conversation" style={{ "--agent-accent": session.accent } as React.CSSProperties}>
-      <div ref={scroll} className="agent-scroll mobile-scroll" onScroll={() => {
-        const surface = scroll.current!;
-        pinned.current = surface.scrollHeight - surface.scrollTop - surface.clientHeight < 56;
-        setJump(!pinned.current);
-      }}>
-        {session.goal && <AgentGoalIndicator goal={session.goal} />}
-        {child ? <><button className="mobile-back" onClick={() => setFocused(null)}>Back to conversation</button>
-          <SubagentFocus subagent={child} agent={session.agent} parentLabel={session.label} parentWorking={session.status === "working"} now={Date.now()} onBack={() => setFocused(null)} showBack={false} />
-        </> : <AgentTimeline session={session} items={plan ? visibleItems.filter(item => item.kind !== "plan") : visibleItems}
-          termId={session.termId} agent={session.agent} status={session.status} started={session.started}
-          label={session.label} mark={session.mark} program={session.program} cwd={session.cwd} />}
+      <div ref={scroll} className="agent-scroll mobile-scroll" onScroll={handleScroll}>
+        <div ref={contentRef} className="mobile-scroll-content">
+          {session.goal && <AgentGoalIndicator goal={session.goal} />}
+          {!child && hiddenCount > 0 && (
+            <button type="button" className="mobile-history-pill" onClick={() => revealEarlier(WINDOW_STEP * 2)}>
+              Show earlier messages ({hiddenCount})
+            </button>
+          )}
+          {!child && hiddenCount === 0 && remoteOlderRemaining > 0 && (
+            <div className="mobile-history-loading" role="status">
+              Loading full history ({remoteOlderRemaining} earlier)...
+            </div>
+          )}
+          {child ? <>
+            <button className="mobile-back" onClick={() => setFocused(null)}>Back to conversation</button>
+            <SubagentFocus subagent={child} agent={session.agent} parentLabel={session.label} parentWorking={session.status === "working"} now={Date.now()} onBack={() => setFocused(null)} showBack={false} />
+          </> : <MemoAgentTimeline session={session} items={windowedItems}
+            termId={session.termId} agent={session.agent} status={session.status} started={session.started}
+            label={session.label} mark={session.mark} program={session.program} cwd={session.cwd} />}
+        </div>
       </div>
       {outgoing.length > 0 && <div className="mobile-delivery" role="status">{outgoing.at(-1)?.state === "failed" ? "Message could not be sent. Open conversation actions to retry." : "Sending to desktop..."}</div>}
       {jump && <button className="mobile-jump" onClick={() => {

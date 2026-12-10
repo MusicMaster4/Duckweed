@@ -32,22 +32,23 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
-    fun newTerminalStaysPendingLongEnoughToShowItsTransition() {
+    fun newTerminalConfirmsImmediatelyOnceDesktopReportsIt() {
         val action = action(
             id = "create-1",
             kind = PendingMobileAction.CREATE_TERMINAL,
             projectId = "project-1",
+            terminalId = "m_requested1",
             baselineTerminalIds = setOf("terminal-1"),
         )
 
         val result = PendingMobileActionPolicy.reconcile(
             listOf(action),
-            listOf(snapshot("terminal-1", "terminal-2")),
-            now = action.createdAt + PendingMobileActionPolicy.MIN_CREATE_PENDING_MS - 1,
+            listOf(snapshot("terminal-1", "m_requested1")),
+            now = action.createdAt,
         )
 
-        assertEquals(listOf(action), result.pending)
-        assertTrue(result.completedIds.isEmpty())
+        assertTrue(result.pending.isEmpty())
+        assertEquals(setOf("create-1"), result.completedIds)
     }
 
     @Test

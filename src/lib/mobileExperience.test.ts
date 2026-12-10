@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mobileAgentExperience } from "./mobileExperience";
+import { mobileAgentExperience, mobileExperienceOlderItems } from "./mobileExperience";
 import { fitMobileWorkspaceSnapshot, MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES, utf8ByteLength } from "./mobileWorkspace";
 import { emptyUsage, type AgentSessionState } from "./agents/types";
 import type { MobileWorkspaceSnapshot } from "./ipc";
@@ -46,5 +46,24 @@ describe("mobile desktop experience", () => {
     fitMobileWorkspaceSnapshot(snapshot);
     expect(utf8ByteLength(JSON.stringify(snapshot))).toBeLessThanOrEqual(MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES);
     for (const terminal of snapshot.projects[0].terminals) expect(terminal.experience?.items.at(-1)?.id).toEndWith("-19");
+  });
+  test("exports all earlier items for background history sync and keeps earlier turns past large tools", () => {
+    const items = [
+      { kind: "user" as const, id: "u0", at: 1, text: "Opening prompt" },
+      { kind: "assistant" as const, id: "a0", at: 2, text: "First reply" },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        kind: "tool" as const, id: `tool-${i}`, at: 10 + i, callId: `c-${i}`, name: "shell", tool: "execute" as const,
+        title: `Run step ${i}`, status: "done" as const, command: "cmd", output: "o".repeat(5_000), changes: [],
+      })),
+      { kind: "assistant" as const, id: "latest", at: 99, text: "Done!" },
+    ];
+    const focused = mobileAgentExperience({ ...session, items }, true, 12_000);
+    expect(focused.totalItems).toBe(items.length);
+    expect(focused.startIndex).toBeGreaterThan(0);
+    const older = mobileExperienceOlderItems({ ...session, items }, focused.startIndex!);
+    expect(older.length).toBe(focused.startIndex);
+    expect(older[0]?.id).toBe("u0");
+    expect(older[1]?.id).toBe("a0");
+    expect(older.length + focused.items.length).toBe(items.length);
   });
 });

@@ -1572,9 +1572,14 @@ async function start(session: Session, opts: TerminalStartOptions) {
   session.unlisten.push(offExit);
 
   try {
-    await spawnShell(session, opts, dataChannel);
     const startupCommand = opts.command?.trim();
-    if (startupCommand) submitCommand(id, startupCommand);
+    // Start custom agent UIs immediately in parallel with shell startup when the
+    // working directory is already known, avoiding ConPTY/PowerShell boot lag.
+    const startedAgent = Boolean(
+      startupCommand && session.cwd && startAgentUi(session, startupCommand, session.ran),
+    );
+    await spawnShell(session, opts, dataChannel);
+    if (startupCommand && !startedAgent) submitCommand(id, startupCommand);
   } catch (error) {
     session.exited = true;
     session.term.write(`\r\n\x1b[31mfailed to start shell: ${String(error)}\x1b[0m\r\n`);

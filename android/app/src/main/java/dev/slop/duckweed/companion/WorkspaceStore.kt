@@ -3,26 +3,36 @@ package dev.slop.duckweed.companion
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class WorkspaceStore(private val context: Context) {
     private val preferences = context.getSharedPreferences("duckweed-workspaces", Context.MODE_PRIVATE)
     private val presence = context.getSharedPreferences("duckweed-workspace-presence", Context.MODE_PRIVATE)
+    private val metadata = context.getSharedPreferences("duckweed-workspace-meta", Context.MODE_PRIVATE)
 
     fun put(snapshot: WorkspaceSnapshot, receivedAt: Long = System.currentTimeMillis()): Boolean =
         synchronized(STORE_LOCK) { putLocked(snapshot, receivedAt) }
 
     private fun putLocked(snapshot: WorkspaceSnapshot, receivedAt: Long): Boolean {
-        val currentState = preferences.getString(snapshot.pairId, null)?.let { stored ->
-            runCatching {
-                val json = JSONObject(String(SecretStore.decryptLocal(stored), Charsets.UTF_8))
-                val updatedAt = json.optLong("updatedAt")
-                val presenceAt = if (json.has("presenceAt") && !json.isNull("presenceAt")) {
-                    json.optLong("presenceAt")
-                } else {
-                    updatedAt
-                }
-                Pair(updatedAt, presenceAt)
-            }.getOrNull()
+        val cached = CACHE[snapshot.pairId]?.second
+        val currentState = when {
+            metadata.contains(snapshot.pairId) -> Pair(
+                metadata.getLong(snapshot.pairId, 0L),
+                maxOf(cached?.presenceAt ?: 0L, presence.getLong(snapshot.pairId, 0L)),
+            )
+            cached != null -> Pair(cached.updatedAt, maxOf(cached.presenceAt ?: 0L, presence.getLong(snapshot.pairId, 0L)))
+            else -> preferences.getString(snapshot.pairId, null)?.let { stored ->
+                runCatching {
+                    val json = JSONObject(String(SecretStore.decryptLocal(stored), Charsets.UTF_8))
+                    val updatedAt = json.optLong("updatedAt")
+                    val presenceAt = if (json.has("presenceAt") && !json.isNull("presenceAt")) {
+                        json.optLong("presenceAt")
+                    } else {
+                        updatedAt
+                    }
+                    Pair(updatedAt, presenceAt)
+                }.getOrNull()
+            }
         }
         val currentUpdatedAt = currentState?.first ?: 0L
         if (currentUpdatedAt > snapshot.updatedAt) return false
@@ -185,11 +195,42 @@ class WorkspaceStore(private val context: Context) {
             .put("usageLimits", usageLimits)
             .toString()
             .toByteArray(Charsets.UTF_8)
-        preferences.edit().putString(snapshot.pairId, SecretStore.encryptLocal(raw)).apply()
+        val encrypted = SecretStore.encryptLocal(raw)
+        val normalized = snapshot.copy(
+            presenceAt = presenceAt,
+            projects = snapshot.projects.map { project ->
+                project.copy(
+                    terminals = project.terminals.map { terminal ->
+                        val exp = terminal.experience
+                        if (exp == null || terminal.experienceAgent != null) {
+                            terminal
+                        } else {
+                            runCatching {
+                                val json = JSONObject(exp)
+                                terminal.copy(
+                                    experienceAgent = json.optString("agent").takeIf { it.isNotBlank() && it != "null" },
+                                    experienceSessionId = json.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
+                                    experienceEpoch = json.optString("conversationEpoch").takeIf { it.isNotBlank() && it != "null" },
+                                    experienceEffort = json.optString("effort").takeIf { it.isNotBlank() && it != "null" },
+                                    experienceNextEffort = json.optString("nextEffort").takeIf { it.isNotBlank() && it != "null" },
+                                )
+                            }.getOrDefault(terminal)
+                        }
+                    },
+                )
+            },
+        )
+        CACHE[snapshot.pairId] = Pair(encrypted, normalized)
+        metadata.edit().putLong(snapshot.pairId, snapshot.updatedAt).apply()
+        preferences.edit().putString(snapshot.pairId, encrypted).apply()
         return true
     }
 
-    private fun decode(stored: String): WorkspaceSnapshot? = runCatching {
+    private fun decode(pairId: String?, stored: String): WorkspaceSnapshot? {
+        if (pairId != null) {
+            CACHE[pairId]?.takeIf { it.first == stored }?.let { return it.second }
+        }
+        val decoded = runCatching {
             val json = JSONObject(String(SecretStore.decryptLocal(stored), Charsets.UTF_8))
             val projectsJson = json.optJSONArray("projects") ?: JSONArray()
             WorkspaceSnapshot(
@@ -210,6 +251,7 @@ class WorkspaceStore(private val context: Context) {
                             val commandsJson = terminal.optJSONArray("commands") ?: JSONArray()
                             val activityJson = terminal.optJSONArray("activity") ?: JSONArray()
                             val permissionJson = terminal.optJSONObject("permission")
+                            val experienceJson = terminal.optJSONObject("experience")
                             val agent = if (terminal.isNull("agent")) null else {
                                 terminal.optString("agent").takeIf { it.isNotBlank() }
                             }
@@ -258,7 +300,12 @@ class WorkspaceStore(private val context: Context) {
                                 },
                                 permission = parseRemotePermission(permissionJson),
                                 terminalOutput = terminalOutput,
-                                experience = terminal.optJSONObject("experience")?.toString(),
+                                experience = experienceJson?.toString(),
+                                experienceAgent = experienceJson?.optString("agent")?.takeIf { it.isNotBlank() && it != "null" },
+                                experienceSessionId = experienceJson?.optString("sessionId")?.takeIf { it.isNotBlank() && it != "null" },
+                                experienceEpoch = experienceJson?.optString("conversationEpoch")?.takeIf { it.isNotBlank() && it != "null" },
+                                experienceEffort = experienceJson?.optString("effort")?.takeIf { it.isNotBlank() && it != "null" },
+                                experienceNextEffort = experienceJson?.optString("nextEffort")?.takeIf { it.isNotBlank() && it != "null" },
                                 history = terminal.optJSONArray("history")?.toString(),
                                 historyError = terminal.optString("historyError").takeIf { it.isNotBlank() && it != "null" },
                                 historyRequestId = terminal.optString("historyRequestId").takeIf { it.isNotBlank() && it != "null" },
@@ -275,15 +322,18 @@ class WorkspaceStore(private val context: Context) {
                 },
             )
         }.getOrNull()
+        if (decoded != null) CACHE[decoded.pairId] = Pair(stored, decoded)
+        return decoded
+    }
 
     private fun withPresence(snapshot: WorkspaceSnapshot): WorkspaceSnapshot =
         snapshot.copy(presenceAt = maxOf(snapshot.lastSeenAt, presence.getLong(snapshot.pairId, 0L)))
 
     fun get(pairId: String): WorkspaceSnapshot? =
-        preferences.getString(pairId, null)?.let(::decode)?.let(::withPresence)
+        preferences.getString(pairId, null)?.let { decode(pairId, it) }?.let(::withPresence)
 
-    fun all(): List<WorkspaceSnapshot> = preferences.all.values.asSequence()
-        .mapNotNull { stored -> (stored as? String)?.let(::decode) }
+    fun all(): List<WorkspaceSnapshot> = preferences.all.entries.asSequence()
+        .mapNotNull { (key, stored) -> (stored as? String)?.let { decode(key, it) } }
         .map(::withPresence)
         .sortedByDescending { it.updatedAt }
         .toList()
@@ -303,8 +353,11 @@ class WorkspaceStore(private val context: Context) {
 
     fun remove(pairId: String) {
         synchronized(STORE_LOCK) {
+            CACHE.remove(pairId)
+            metadata.edit().remove(pairId).apply()
             preferences.edit().remove(pairId).apply()
             PromptTemplateStore(context).remove(pairId)
+            ExperienceStore(context).removePair(pairId)
             synchronized(PRESENCE_LOCK) { presence.edit().remove(pairId).apply() }
         }
     }
@@ -315,5 +368,6 @@ class WorkspaceStore(private val context: Context) {
         // an older snapshot cannot win a race against a fresh heartbeat.
         private val STORE_LOCK = Any()
         private val PRESENCE_LOCK = Any()
+        private val CACHE = ConcurrentHashMap<String, Pair<String, WorkspaceSnapshot>>()
     }
 }

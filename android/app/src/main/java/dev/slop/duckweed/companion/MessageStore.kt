@@ -7,8 +7,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messages.db", null, 7) {
+    override fun onConfigure(database: SQLiteDatabase) {
+        super.onConfigure(database)
+        database.enableWriteAheadLogging()
+        runCatching { database.rawQuery("PRAGMA synchronous = NORMAL", null).use { } }
+    }
     override fun onCreate(database: SQLiteDatabase) {
         database.execSQL(
             """
@@ -68,6 +74,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         try {
             if (!previewOnly || !recordExists(database, message.id)) putLocked(message)
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -175,6 +182,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             "id = ?",
             arrayOf(messageId),
         )
+        GENERATION.incrementAndGet()
     }
 
     fun markConversationRead(
@@ -205,6 +213,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -311,20 +320,69 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         openTerminals: Set<Pair<String, String>>,
         limit: Int = 50,
     ): List<CompletionRecord> {
-        val responses = latest()
-        val visible = if (openTerminals.isEmpty()) {
-            responses
-        } else {
-            responses.filter { message ->
-                val pairId = message.pairId
-                val terminalId = message.terminalId
-                pairId != null && terminalId != null && Pair(pairId, terminalId) in openTerminals
+        val boundedLimit = limit.coerceIn(1, 50)
+        // Resolve the newest matching message ID per open agent from unencrypted
+        // routing columns first so we only decrypt the <=50 visible cards instead
+        // of decrypting all 500 stored messages on every refresh.
+        val candidateIds = mutableListOf<String>()
+        val seenKeys = mutableSetOf<String>()
+        var hasLegacyNullRouting = false
+        readableDatabase.query(
+            "messages",
+            arrayOf("id", "pair_id", "terminal_id", "kind"),
+            "kind IN (?, ?) OR kind IS NULL",
+            arrayOf("completed", "attention"),
+            null,
+            null,
+            "sent_at DESC",
+            "500",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val pairId = if (cursor.isNull(1)) null else cursor.getString(1)
+                val terminalId = if (cursor.isNull(2)) null else cursor.getString(2)
+                val kind = if (cursor.isNull(3)) null else cursor.getString(3)
+                if (kind == null || (openTerminals.isEmpty() && terminalId == null)) {
+                    hasLegacyNullRouting = true
+                    break
+                }
+                if (openTerminals.isNotEmpty()) {
+                    if (pairId == null || terminalId == null || Pair(pairId, terminalId) !in openTerminals) {
+                        continue
+                    }
+                }
+                val dedupeKey = "${pairId.orEmpty()}:${terminalId ?: id}"
+                if (seenKeys.add(dedupeKey)) {
+                    candidateIds += id
+                    if (candidateIds.size >= boundedLimit) break
+                }
             }
         }
-        return visible.distinctBy { message ->
-            message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
-                ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
-        }.take(limit.coerceIn(1, 50))
+        if (hasLegacyNullRouting) {
+            val responses = latest()
+            val visible = if (openTerminals.isEmpty()) {
+                responses
+            } else {
+                responses.filter { message ->
+                    val pairId = message.pairId
+                    val terminalId = message.terminalId
+                    pairId != null && terminalId != null && Pair(pairId, terminalId) in openTerminals
+                }
+            }
+            return visible.distinctBy { message ->
+                message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
+                    ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
+            }.take(limit.coerceIn(1, 50))
+        }
+        if (candidateIds.isEmpty()) return emptyList()
+        return read(
+            "id IN (${candidateIds.joinToString(",") { "?" }})",
+            candidateIds.toTypedArray(),
+        ).filter { it.kind == "completed" || it.kind == "attention" }
+            .distinctBy { message ->
+                message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
+                    ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
+            }.take(limit.coerceIn(1, 50))
     }
 
     fun response(messageId: String): CompletionRecord? =
@@ -333,13 +391,19 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
     fun message(messageId: String): CompletionRecord? =
         read("id = ?", arrayOf(messageId)).firstOrNull()
 
-    fun conversation(pairId: String, terminalId: String): List<CompletionRecord> =
-        read(
-            "(pair_id = ? AND terminal_id = ?) OR pair_id IS NULL",
-            arrayOf(pairId, terminalId),
-        )
+    fun conversation(pairId: String, terminalId: String): List<CompletionRecord> {
+        val hasNullPair = readableDatabase.query(
+            "messages", arrayOf("1"), "pair_id IS NULL", null, null, null, null, "1",
+        ).use { it.moveToFirst() }
+        val selection = if (hasNullPair) {
+            "(pair_id = ? AND terminal_id = ?) OR pair_id IS NULL"
+        } else {
+            "pair_id = ? AND terminal_id = ?"
+        }
+        return read(selection, arrayOf(pairId, terminalId))
             .filter { it.pairId == pairId && it.terminalId == terminalId }
             .sortedBy { it.sentAt }
+    }
 
     fun putOutgoing(
         target: ConversationTarget,
@@ -401,7 +465,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
     }
 
     fun recoverInterruptedSends() {
-        read(null)
+        read("kind = ? OR kind IS NULL", arrayOf("user"))
             .filter { it.kind == "user" && it.deliveryState == "sending" }
             .forEach {
                 put(
@@ -503,6 +567,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             }
             prune(database)
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -757,5 +822,9 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                 )
             }
         }
+    }
+
+    companion object {
+        val GENERATION = AtomicLong(0L)
     }
 }

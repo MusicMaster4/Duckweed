@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -18,23 +19,30 @@ object SecretStore {
     private const val VALUE = "credentials"
     private var cachedValue: String? = null
     private var cachedCredentials: List<PairCredentials> = emptyList()
+    @Volatile
+    private var cachedKey: SecretKey? = null
 
-    @Synchronized
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(
-                    ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build(),
-            )
-            generateKey()
+    private fun key(forceReload: Boolean = false): SecretKey {
+        if (!forceReload) cachedKey?.let { return it }
+        return synchronized(this) {
+            if (!forceReload) cachedKey?.let { return it }
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val loaded = (store.getKey(ALIAS, null) as? SecretKey)
+                ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                    init(
+                        KeyGenParameterSpec.Builder(
+                            ALIAS,
+                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                        )
+                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .setKeySize(256)
+                            .build(),
+                    )
+                    generateKey()
+                }
+            cachedKey = loaded
+            loaded
         }
     }
 
@@ -47,12 +55,12 @@ object SecretStore {
     }
 
     private fun toJson(credentials: PairCredentials): JSONObject = JSONObject()
-            .put("pairId", credentials.pairId)
-            .put("relayUrl", credentials.relayUrl)
-            .put("masterKey", credentials.masterKey)
-            .put("receiveToken", credentials.receiveToken)
-            .put("deviceId", credentials.deviceId)
-            .put("deviceName", credentials.deviceName)
+        .put("pairId", credentials.pairId)
+        .put("relayUrl", credentials.relayUrl)
+        .put("masterKey", credentials.masterKey)
+        .put("receiveToken", credentials.receiveToken)
+        .put("deviceId", credentials.deviceId)
+        .put("deviceName", credentials.deviceName)
 
     private fun fromJson(json: JSONObject) = PairCredentials(
         pairId = json.getString("pairId"),
@@ -66,9 +74,12 @@ object SecretStore {
     private fun write(context: Context, credentials: List<PairCredentials>) {
         val plain = JSONArray()
         credentials.forEach { plain.put(toJson(it)) }
+        val encrypted = encryptLocal(plain.toString().toByteArray(Charsets.UTF_8))
+        cachedValue = encrypted
+        cachedCredentials = credentials
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit()
-            .putString(VALUE, encryptLocal(plain.toString().toByteArray(Charsets.UTF_8)))
+            .putString(VALUE, encrypted)
             .apply()
     }
 
@@ -115,22 +126,34 @@ object SecretStore {
     }
 
     fun encryptLocal(plain: ByteArray): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        return JSONObject()
-            .put("nonce", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("ciphertext", Base64.encodeToString(cipher.doFinal(plain), Base64.NO_WRAP))
-            .toString()
+        fun run(forceReload: Boolean): String {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key(forceReload))
+            return JSONObject()
+                .put("nonce", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .put("ciphertext", Base64.encodeToString(cipher.doFinal(plain), Base64.NO_WRAP))
+                .toString()
+        }
+        return try {
+            run(false)
+        } catch (_: GeneralSecurityException) {
+            run(true)
+        }
     }
 
     fun decryptLocal(stored: String): ByteArray {
         val wrapper = JSONObject(stored)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            key(),
-            GCMParameterSpec(128, Base64.decode(wrapper.getString("nonce"), Base64.NO_WRAP)),
-        )
-        return cipher.doFinal(Base64.decode(wrapper.getString("ciphertext"), Base64.NO_WRAP))
+        val iv = Base64.decode(wrapper.getString("nonce"), Base64.NO_WRAP)
+        val ciphertext = Base64.decode(wrapper.getString("ciphertext"), Base64.NO_WRAP)
+        fun run(forceReload: Boolean): ByteArray {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(forceReload), GCMParameterSpec(128, iv))
+            return cipher.doFinal(ciphertext)
+        }
+        return try {
+            run(false)
+        } catch (_: GeneralSecurityException) {
+            run(true)
+        }
     }
 }

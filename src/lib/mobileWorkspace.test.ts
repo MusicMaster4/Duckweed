@@ -195,6 +195,94 @@ describe("mobile workspace payload bounds", () => {
       expect(terminal.permission?.questions[0].options[0].label).toBe("Option 1");
     }
   });
+
+  test("trims unfocused activity and commands before dropping focused conversation history", () => {
+    const snapshot: MobileWorkspaceSnapshot = {
+      projects: [{
+        id: "project",
+        name: "Project",
+        path: "C:/project",
+        branch: null,
+        terminals: [
+          {
+            id: "bg",
+            title: "Background",
+            shell: "PowerShell",
+            agent: "Codex",
+            model: "gpt",
+            status: "idle",
+            mode: "conversation",
+            unreadOnDesktop: false,
+            completionSeq: 0,
+            commands: Array.from({ length: 40 }, (_, i) => ({
+              name: `/cmd-${i}`,
+              description: "Long command description ".repeat(20),
+            })),
+            activity: Array.from({ length: 40 }, (_, i) => ({
+              id: `act-${i}`,
+              at: i,
+              kind: "tool" as const,
+              title: "Verbose background tool",
+              detail: "x".repeat(5_500),
+              command: null,
+              changes: [],
+              status: "done" as const,
+            })),
+            conversation: [],
+            permission: null,
+          },
+          {
+            id: "focused",
+            title: "Focused",
+            shell: "PowerShell",
+            agent: "Codex",
+            model: "gpt",
+            status: "idle",
+            mode: "conversation",
+            unreadOnDesktop: false,
+            completionSeq: 0,
+            commands: [],
+            activity: [],
+            conversation: [],
+            permission: null,
+            experience: {
+              termId: "focused",
+              agent: "codex",
+              program: "codex",
+              label: "Codex",
+              mark: "CX",
+              accent: "#10a37f",
+              status: "idle",
+              workStartedAt: null,
+              lastWorkedForMs: null,
+              cwd: "C:/project",
+              model: "gpt",
+              effort: null,
+              sessionId: "s1",
+              goal: null,
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextUsed: 0, contextWindow: 0 },
+              started: true,
+              error: null,
+              focused: true,
+              conversationEpoch: "f0",
+              items: Array.from({ length: 10 }, (_, i) => ({
+                kind: "assistant" as const,
+                id: `f${i}`,
+                at: i,
+                text: "Focused turn ".repeat(120),
+                streaming: false,
+              })),
+            },
+          },
+        ],
+      }],
+    };
+
+    const bounded = fitMobileWorkspaceSnapshot(snapshot);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES);
+    expect(bounded.projects[0].terminals[0].activity).toHaveLength(0);
+    expect(bounded.projects[0].terminals[1].experience?.items).toHaveLength(10);
+  });
 });
 
 describe("mobile usage limits", () => {

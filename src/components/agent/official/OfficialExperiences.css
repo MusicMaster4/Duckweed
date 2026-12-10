@@ -127,9 +127,47 @@
 }
 
 .official-answer.is-interim-update {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.official-interim-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+  margin-bottom: 0;
+  white-space: normal;
+  user-select: none;
+}
+
+.official-interim-divider::before,
+.official-interim-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.official-interim-divider--plain {
+  gap: 0;
+  margin-top: 13px;
   margin-bottom: 2px;
-  padding-bottom: 13px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.official-interim-divider--plain::after {
+  display: none;
+}
+
+.official-interim-time {
+  flex: none;
+  color: color-mix(in srgb, var(--text-faint) 62%, transparent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .claude-experience .official-answer.is-compact-update {
