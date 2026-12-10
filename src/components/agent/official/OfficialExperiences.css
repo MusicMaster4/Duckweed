@@ -146,7 +146,7 @@
   content: "";
   height: 1px;
   flex: 1;
-  background: rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.1125);
 }
 
 .official-interim-divider--plain {
@@ -161,7 +161,7 @@
 
 .official-interim-time {
   flex: none;
-  color: color-mix(in srgb, var(--text-faint) 62%, transparent);
+  color: color-mix(in srgb, var(--text-faint) 93%, transparent);
   font-family: var(--font-mono);
   font-size: 9.5px;
   line-height: 1;
