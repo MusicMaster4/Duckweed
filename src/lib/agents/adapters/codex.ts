@@ -57,6 +57,7 @@ interface CodexModel {
   id: string;
   displayName: string;
   efforts: string[];
+  defaultEffort: string | null;
   serviceTiers: string[];
   hidden: boolean;
   isDefault: boolean;
@@ -2330,6 +2331,15 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     }
   }
 
+  // A saved or staged Persistent choice must not follow a model switch.
+  function reconcilePersistentEffort() {
+    if (currentEffort !== "persistent") return {};
+    const active = models.find(model => model.id === currentModel || model.displayName === currentModel);
+    if (!active || active.efforts.includes("persistent")) return {};
+    currentEffort = active.defaultEffort ?? null;
+    return { effort: currentEffort };
+  }
+
   function refreshModels(ctx: AdapterContext): Promise<void> {
     const generation = accountGeneration;
     return request(ctx, "model/list", {})
@@ -2351,6 +2361,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           .map((model) => ({
             id: asString(model.model) ?? asString(model.id) ?? "",
             displayName: asString(model.displayName) ?? asString(model.id) ?? "",
+            defaultEffort: asString(model.defaultReasoningEffort),
             efforts: asArray(model.supportedReasoningEfforts)
               .map((raw) => asRecord(raw))
               .filter((effort): effort is Record<string, unknown> => effort !== null)
@@ -2372,6 +2383,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // Other custom endpoints may intentionally serve their own model names.
         models = advertisedModels.filter((model) => !model.hidden &&
           (modelProvider?.toLowerCase() !== "cliproxy" || /^(?:openai\/)?(?:gpt-|o\d(?:-|$)|codex(?:-|$))/i.test(model.id)));
+        // CLIProxy's catalog currently stops at Ultra for GPT-6.3 Astra.
+        // The native OpenAI catalog also offers Persistent on this exact model.
+        if (modelProvider?.toLowerCase() === "cliproxy") {
+          for (const model of models) {
+            if (/^(?:openai\/)?gpt-6\.3-astra$/i.test(model.id) &&
+                model.efforts.includes("ultra") && !model.efforts.includes("persistent")) {
+              model.efforts.push("persistent");
+            }
+          }
+        }
         const hiddenCurrent = advertisedModels.some(
           (model) =>
             model.hidden &&
@@ -2385,6 +2406,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         ctx.emit({
           type: "session",
           ...(repairedModel ? { model: repairedModel } : {}),
+          ...reconcilePersistentEffort(),
           models: models.map((model) => ({
             id: model.id,
             label: model.displayName || model.id,
@@ -3385,6 +3407,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             type: "session",
             ...(model ? { model } : {}),
             ...(applyEffort ? { effort } : {}),
+            ...reconcilePersistentEffort(),
             ...(hasServiceTier ? { serviceTier: currentServiceTier } : {}),
           });
         }
@@ -4100,7 +4123,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         return "handled";
       }
       currentModel = (known ?? { id: arg }).id;
-      ctx.emit({ type: "session", model: currentModel });
+      ctx.emit({ type: "session", model: currentModel, ...reconcilePersistentEffort() });
       ctx.emit({ type: "notice", tone: "info", text: `Model set to ${currentModel}.` });
       return "handled";
     }
@@ -4119,7 +4142,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         return "handled";
       }
       const level = arg.toLowerCase();
-      if (options.length && !options.includes(level)) {
+      if ((options.length || (active && level === "persistent")) && !options.includes(level)) {
         ctx.emit({
           type: "notice",
           tone: "error",

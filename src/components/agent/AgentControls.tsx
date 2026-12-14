@@ -49,8 +49,11 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
 
   const models = session.models;
   const selectedModel = session.nextModel ?? session.model;
-  const selectedEffort = session.nextEffort ?? session.effort;
   const efforts = effortsFor({ model: selectedModel, models });
+  const requestedEffort = session.nextEffort ?? session.effort;
+  const selectedEffort = requestedEffort === "persistent" && models.length && !efforts.includes("persistent")
+    ? null
+    : requestedEffort;
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
   const canPickEffort = efforts.length > 0;
@@ -230,8 +233,8 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
           title={
             session.nextEffort
               ? `Reasoning for next message: ${session.nextEffort}`
-              : session.effort
-                ? `Effort: ${session.effort}`
+              : selectedEffort
+                ? `Effort: ${selectedEffort}`
                 : "Choose reasoning effort"
           }
           open={menu === "effort"}

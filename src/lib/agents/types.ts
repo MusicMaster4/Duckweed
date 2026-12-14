@@ -640,7 +640,7 @@ export function effortsFor(state: Pick<AgentSessionState, "model" | "models">): 
   const efforts: string[] = [];
   for (const model of state.models) {
     for (const effort of model.efforts) {
-      if (seen.has(effort)) continue;
+      if (effort === "persistent" || seen.has(effort)) continue;
       seen.add(effort);
       efforts.push(effort);
     }

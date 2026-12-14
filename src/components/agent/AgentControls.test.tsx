@@ -33,6 +33,20 @@ function session(agent: AgentSessionState["agent"]): AgentSessionState {
 }
 
 describe("agent access control", () => {
+  test("shows Persistent only while the selected Codex model supports it", () => {
+    const state = session("codex");
+    state.model = "gpt-6.3-astra";
+    state.effort = "persistent";
+    state.models = [
+      { id: "gpt-6.3-astra", label: "Astra 6.3", efforts: ["ultra", "persistent"] },
+      { id: "gpt-6.2-astra", label: "Astra 6.2", efforts: ["ultra"] },
+    ];
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} />);
+    expect(render()).toContain("Persistent");
+    state.nextModel = "gpt-6.2-astra";
+    expect(render().toLowerCase()).not.toContain("persistent");
+  });
+
   test("shows inherited permissions as the default for Codex", () => {
     const html = renderToStaticMarkup(
       <AgentControls session={session("codex")} onSelect={() => {}} />,

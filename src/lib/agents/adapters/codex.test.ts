@@ -427,6 +427,47 @@ describe("codex adapter", () => {
     expect(models[0].label).toBe("GPT-5.6-Sol");
   });
 
+  test("fills the CLIProxy Persistent gap only for Astra 6.3 and sends the selected effort", async () => {
+    const h = harness();
+    await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
+    const request = h.sent.find(message => message.method === "model/list")!;
+    const row = (id: string, levels = ["medium", "ultra"]) => ({
+      id, defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: levels.map(reasoningEffort => ({ reasoningEffort })),
+    });
+    h.feed({ id: request.id, result: { data: [
+      row("gpt-6.3-astra"), row("gpt-6.2-astra"),
+      row("openai/gpt-6.3-astra", ["ultra", "persistent"]),
+      row("gpt-future", ["persistent"]),
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models.map(model => model.efforts)).toEqual([
+      ["medium", "ultra", "persistent"], ["medium", "ultra"],
+      ["ultra", "persistent"], ["persistent"],
+    ]);
+    h.adapter.command?.("/effort persistent", h.ctx);
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "turn/start", params: { model: "gpt-6.3-astra", effort: "persistent" },
+    });
+    h.adapter.command?.("/model gpt-6.2-astra", h.ctx);
+    expect(h.state().effort).toBe("medium");
+    h.adapter.command?.("/effort persistent", h.ctx);
+    expect(h.state().effort).toBe("medium");
+  });
+
+  test("respects other providers and clears an unsupported saved Persistent choice", async () => {
+    const h = harness({ effort: "persistent" });
+    await h.handshake({ modelProvider: "custom-server", model: "gpt-6.3-astra" });
+    const request = h.sent.find(message => message.method === "model/list")!;
+    h.feed({ id: request.id, result: { data: [
+      { id: "gpt-6.3-astra", supportedReasoningEfforts: [{ reasoningEffort: "ultra" }] },
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models[0].efforts).toEqual(["ultra"]);
+    expect(h.state().effort).toBeNull();
+  });
+
   test("scopes the mixed CLIProxy catalog to Codex models without changing other providers", async () => {
     for (const modelProvider of ["cliproxy", "custom-server"]) {
       const h = harness();
