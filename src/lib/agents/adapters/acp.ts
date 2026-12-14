@@ -12,6 +12,7 @@ import {
 import { goalAfterCommand, goalAfterProviderText } from "../goal";
 import type { AgentLaunch } from "../launch";
 import { promptTextWithLocalSkills } from "../localSkills";
+import { effortLevels, matchEffort } from "../modelCatalog";
 import {
   makeChange,
   toolKind,
@@ -82,8 +83,6 @@ const ANTIGRAVITY_ACTIVE_POLL_MS = 750;
 const ANTIGRAVITY_IDLE_POLL_MS = 2_000;
 const ANTIGRAVITY_STATUS_GRACE_MS = 12_000;
 
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
-
 function asNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -98,25 +97,59 @@ function readCommandInput(input: Record<string, unknown> | null): string | null 
   return asString(input.command) ?? asString(input.CommandLine);
 }
 
-/** Extract per-model efforts from flattened variant ids like `gemini-4-neon-xhigh`. */
-function effortsFromModelVariants(baseId: string, variantIds: readonly string[]): string[] {
-  const prefix = `${baseId.toLowerCase()}-`;
-  const found = new Set<string>();
-  for (const variant of variantIds) {
-    const lower = variant.toLowerCase();
-    if (!lower.startsWith(prefix)) continue;
-    const suffix = lower.slice(prefix.length);
-    if ((EFFORT_ORDER as readonly string[]).includes(suffix)) found.add(suffix);
-  }
-  return EFFORT_ORDER.filter((level) => found.has(level));
+/** ACP select rows may be grouped by provider, with the same wire IDs as flat rows. */
+function selectRows(raw: unknown): unknown[] {
+  return asArray(raw).flatMap((entry) => {
+    const group = asRecord(entry);
+    if (group?.disabled === true || group?.hidden === true) return [];
+    return Array.isArray(group?.options) ? group.options : [entry];
+  });
 }
 
-function splitAntigravityModelEffort(
-  value: string,
-): { model: string; effort: string } | null {
-  const match = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(value);
-  if (!match) return null;
-  return { model: match[1], effort: match[2].toLowerCase() };
+/** Keep explicit per-model metadata distinct from a missing catalog. */
+function modelEfforts(row: Record<string, unknown>): string[] | undefined {
+  const meta = asRecord(row._meta);
+  if (meta?.supportsReasoningEffort === false) return [];
+  const raw = meta?.reasoningEfforts ?? row.reasoningEfforts ?? row.efforts;
+  return Array.isArray(raw) ? effortLevels(raw) : undefined;
+}
+
+/**
+ * Antigravity reports base IDs in the model selector and flattened IDs in
+ * session.models. A suffix belongs only to the longest advertised base.
+ * An exact ID such as gpt-oss-120b-medium is itself a model.
+ */
+function variantEfforts(baseIds: string[], variants: string[], levels: string[]) {
+  const bases = new Map(baseIds.map((id) => [id.toLowerCase(), id]));
+  const perModel = new Map<string, Set<string>>();
+  for (const variant of variants) {
+    const lower = variant.toLowerCase();
+    if (bases.has(lower)) continue;
+    for (let i = lower.lastIndexOf("-"); i > 0; i = lower.lastIndexOf("-", i - 1)) {
+      const base = bases.get(lower.slice(0, i));
+      if (!base) continue;
+      const token = variant.slice(i + 1);
+      if (!token) break;
+      const values = perModel.get(base) ?? new Set<string>();
+      values.add(matchEffort(levels, token) ?? token);
+      perModel.set(base, values);
+      break;
+    }
+  }
+  // Prefer the order in the thought-level selector. Retain levels available
+  // only on other models in the order the provider advertised them.
+  return new Map([...perModel].map(([id, values]) => [
+    id, [...new Set([...levels.filter((level) => values.has(level)), ...values])],
+  ]));
+}
+
+function splitAntigravityModelEffort(value: string, models: AcpModel[]) {
+  const lower = value.toLowerCase();
+  const base = models.filter((model) => lower.startsWith(model.id.toLowerCase() + "-"))
+    .sort((a, b) => b.id.length - a.id.length)[0];
+  if (!base) return null;
+  const effort = matchEffort(base.efforts, value.slice(base.id.length + 1));
+  return effort ? { base, effort } : null;
 }
 
 function accessModeFromAcpMode(modeId: string): AgentAccessMode | null {
@@ -148,11 +181,6 @@ function acpModeFromAccessMode(mode: AgentAccessMode): string {
   }
 }
 
-/** Canonical effort token: Grok catalog rows use `value`, older ACP rows use `id`. */
-function effortToken(entry: Record<string, unknown>): string {
-  return asString(entry.value) ?? asString(entry.id) ?? "";
-}
-
 function isEffortConfigOption(entry: Record<string, unknown>): boolean {
   const id = (asString(entry.id) ?? "").toLowerCase();
   const category = (asString(entry.category) ?? "").toLowerCase();
@@ -160,7 +188,9 @@ function isEffortConfigOption(entry: Record<string, unknown>): boolean {
     category === "thought_level" ||
     id === "effort" ||
     id === "reasoning" ||
-    id === "reasoning_effort"
+    id === "reasoning_effort" ||
+    id === "thought_level" ||
+    id === "thinking_level"
   );
 }
 
@@ -518,6 +548,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
    * (effort levels depend on model). Older Grok still uses `session/set_mode`.
    */
   let usesConfigOptions = false;
+  let modelConfigId: string | null = null;
   /** `configId` for the thought-level option, when the agent publishes one. */
   let effortConfigId: string | null = null;
   /** `configId` for the execution mode option, when the agent publishes one. */
@@ -778,10 +809,6 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     return commands;
   }
 
-  /**
-   * Grok's `modelState` (and the standard `models` field on `session/new`):
-   * current model, switchable models, and each one's reasoning efforts.
-   */
   /** Map the adapter's internal model list onto the session event shape. */
   function modelsForUi() {
     return availableModels.map((model) => ({
@@ -791,6 +818,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     }));
   }
 
+  /** Grok's modelState and the session.models catalog share a shape. */
   function readModelState(
     raw: unknown,
     opts: { sessionEffort?: boolean } = {},
@@ -802,30 +830,38 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     const applyEffort = opts.sessionEffort !== false;
     const state = asRecord(raw);
     if (!state) return {};
-    const current = asString(state.currentModelId);
-    const entries = asArray(state.availableModels)
-      .map((entry) => asRecord(entry))
-      .filter((model): model is Record<string, unknown> => model !== null);
-    const models = entries
-      .map((model) => {
-        const meta = asRecord(model._meta);
-        return {
-          id: asString(model.modelId) ?? "",
-          name: asString(model.name) ?? asString(model.modelId) ?? "",
-          efforts: asArray(meta?.reasoningEfforts)
-            .map((entry) => asRecord(entry))
-            .filter((effort): effort is Record<string, unknown> => effort !== null)
-            .map((effort) => effortToken(effort))
-            .filter(Boolean),
-        };
-      })
-      .filter((model) => model.id);
-    if (models.length) {
-      rawModelVariantIds = models.map((model) => model.id);
-      availableModels = models;
+    const current = applyEffort || !currentModelId ? asString(state.currentModelId) : null;
+    const entries = selectRows(state.availableModels)
+      .map(asRecord)
+      .filter((row): row is Record<string, unknown> => row !== null);
+    const known = new Map(availableModels.map((model) => [model.id, model]));
+    const models = new Map<string, AcpModel>();
+    for (const row of entries) {
+      const id = asString(row.modelId)?.trim();
+      if (!id || row.disabled === true || row.hidden === true) continue;
+      models.set(id, {
+        id,
+        name: asString(row.name) || id,
+        efforts: modelEfforts(row) ?? known.get(id)?.efforts ?? [],
+      });
+    }
+    if (models.size) {
+      rawModelVariantIds = [...models.keys()];
+      if (agent === "antigravity" && modelConfigId && !applyEffort) {
+        // A variants-only refresh cannot replace IDs accepted by the model
+        // selector. New base IDs arrive through its config_option_update.
+        const levels = known.get(currentModelId ?? "")?.efforts ?? [];
+        const variants = variantEfforts([...known.keys()], rawModelVariantIds, levels);
+        availableModels = availableModels.map((model) => ({
+          ...model,
+          efforts: variants.get(model.id) ?? models.get(model.id)?.efforts ?? model.efforts,
+        }));
+      } else {
+        availableModels = [...models.values()];
+      }
     }
     if (current) currentModelId = current;
-    const active = entries.find((model) => asString(model.modelId) === currentModelId);
+    const active = entries.find((row) => row.modelId === currentModelId);
     const effort = applyEffort ? asString(asRecord(active?._meta)?.reasoningEffort) : null;
     if (effort) currentEffort = effort;
     return {
@@ -860,89 +896,52 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     const effortOption = options.find(isEffortConfigOption);
     const modeOption = options.find(isModeConfigOption);
     if (effortOption) {
-      effortConfigId = asString(effortOption.id) ?? effortConfigId ?? "effort";
+      effortConfigId = asString(effortOption.id) || effortConfigId || "effort";
+    } else if (modelOption) {
+      effortConfigId = null;
     }
     if (modeOption) {
       modeConfigId = asString(modeOption.id) ?? modeConfigId ?? "mode";
     }
 
-    const efforts = effortOption
-      ? asArray(effortOption.options)
-          .map((entry) => asRecord(entry))
-          .filter((entry): entry is Record<string, unknown> => entry !== null)
-          .map((entry) => effortToken(entry))
-          .filter(Boolean)
-      : [];
-
+    const efforts = effortLevels(selectRows(effortOption?.options));
     if (modelOption) {
+      modelConfigId = asString(modelOption.id) || "model";
       const current = asString(modelOption.currentValue);
-      const listed = asArray(modelOption.options)
-        .map((entry) => asRecord(entry))
-        .filter((model): model is Record<string, unknown> => model !== null)
-        .map((model) => ({
-          id: asString(model.value) ?? "",
-          name: asString(model.name) ?? asString(model.value) ?? "",
-        }))
-        .filter((model) => model.id);
       if (current) currentModelId = current;
-      if (listed.length) {
+      const listed = new Map<string, Record<string, unknown>>();
+      for (const entry of selectRows(modelOption.options)) {
+        const row = asRecord(entry);
+        if (!row || row.disabled === true || row.hidden === true) continue;
+        const id = (asString(row.value) ?? asString(row.id))?.trim();
+        if (id) listed.set(id, row);
+      }
+      if (listed.size) {
         const known = new Map(availableModels.map((model) => [model.id, model]));
-        if (agent === "antigravity" && rawModelVariantIds.length) {
-          // Antigravity publishes flattened `<model>-<effort>` variants in
-          // `session.models` alongside clean base ids in `configOptions`.
-          // Derive each base model's exact effort list upfront so pickers
-          // reflect per-model thinking support before switching.
-          availableModels = listed.map((model) => {
-            const variantEfforts = effortsFromModelVariants(model.id, rawModelVariantIds);
-            const existing = known.get(model.id);
-            const resolvedEfforts = variantEfforts.length
-              ? variantEfforts
-              : existing
-                ? existing.efforts
-                : [];
-            return { ...model, efforts: [...resolvedEfforts] };
-          });
-        } else if (availableModels.length) {
-          // Grok already sent per-model effort lists on modelState. Keep those
-          // (grok-4.6 has xhigh, grok-4.5 does not) and only refresh names.
-          availableModels = listed.map((model) => {
-            const existing = known.get(model.id);
-            return existing
-              ? { ...existing, name: model.name || existing.name }
-              : { ...model, efforts: [...efforts] };
-          });
-        } else {
-          // OpenCode: effort levels are per active model on the wire, but the
-          // picker needs them on the current row; attach the live list to every
-          // entry so switching model keeps the effort chip usable until the
-          // next configOptions refresh replaces it.
-          availableModels = listed.map((model) => ({ ...model, efforts: [...efforts] }));
-        }
+        const variants = agent === "antigravity"
+          ? variantEfforts([...listed.keys()], rawModelVariantIds, efforts)
+          : null;
+        availableModels = [...listed].map(([id, row]) => ({
+          id,
+          name: asString(row.name) || known.get(id)?.name || id,
+          // OpenCode only supplies levels for the active model. Preserve each
+          // other model's own last report until it is selected again.
+          efforts: modelEfforts(row) ?? variants?.get(id) ?? known.get(id)?.efforts ?? [],
+        }));
       }
-      if (currentModelId) {
-        if (efforts.length) {
-          availableModels = availableModels.map((model) =>
-            model.id === currentModelId ? { ...model, efforts: [...efforts] } : model,
-          );
-        } else if (!effortOption) {
-          availableModels = availableModels.map((model) =>
-            model.id === currentModelId ? { ...model, efforts: [] } : model,
-          );
-        }
-      }
-    } else if (efforts.length && currentModelId) {
-      // Only effort changed; stamp the new list onto the active model.
+    }
+    if (currentModelId && (modelOption || effortOption)) {
       availableModels = availableModels.map((model) =>
-        model.id === currentModelId ? { ...model, efforts: [...efforts] } : model,
+        model.id === currentModelId ? { ...model, efforts } : model,
       );
     }
 
     let effort: string | null | undefined;
     if (effortOption) {
       const value = asString(effortOption.currentValue);
-      if (value) {
-        currentEffort = value;
-        effort = value;
+      if (value || !efforts.length || (currentEffort && !efforts.includes(currentEffort))) {
+        currentEffort = value || null;
+        effort = currentEffort;
       }
     } else if (modelOption) {
       // Model config refreshed without an effort option: this model has none.
@@ -965,50 +964,45 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     };
   }
 
-  /** Apply a set_config_option result that may carry a refreshed option list. */
+  // Updates and RPC results may refresh both the model catalog and the
+  // current selectors. Read the latter last so their live values take priority.
+  function readCatalog(result: Record<string, unknown>, sessionEffort = true) {
+    const state = result.models ?? result.modelState ?? asRecord(result._meta)?.modelState ??
+      (result.availableModels ? result : undefined);
+    return {
+      ...readModelState(Array.isArray(state) ? { availableModels: state } : state, { sessionEffort }),
+      ...readConfigOptions(result.configOptions),
+    };
+  }
+
   function applyConfigResult(result: Record<string, unknown>, ctx: AdapterContext) {
-    const update = readConfigOptions(result.configOptions);
+    const update = readCatalog(result, false);
     if (Object.keys(update).length) ctx.emit({ type: "session", ...update });
   }
 
   async function setModel(modelId: string, ctx: AdapterContext): Promise<void> {
     if (!sessionId) return;
-    if (usesConfigOptions) {
-      const result = await request(ctx, "session/set_config_option", {
-        sessionId,
-        configId: "model",
-        value: modelId,
-      });
-      currentModelId = modelId;
-      applyConfigResult(result, ctx);
-      if (!result.configOptions) {
-        ctx.emit({ type: "session", model: modelId });
-      }
-      return;
-    }
-    await request(ctx, "session/set_model", { sessionId, modelId });
+    const result = modelConfigId
+      ? await request(ctx, "session/set_config_option", { sessionId, configId: modelConfigId, value: modelId })
+      : await request(ctx, "session/set_model", { sessionId, modelId });
+    const changed = currentModelId !== modelId;
     currentModelId = modelId;
-    ctx.emit({ type: "session", model: modelId });
+    if (changed) currentEffort = null;
+    ctx.emit({
+      type: "session",
+      model: modelId,
+      ...(changed ? { effort: null } : {}),
+      ...readCatalog(result),
+    });
   }
 
   async function setEffort(level: string, ctx: AdapterContext): Promise<void> {
     if (!sessionId) return;
-    if (usesConfigOptions) {
-      const result = await request(ctx, "session/set_config_option", {
-        sessionId,
-        configId: effortConfigId ?? "effort",
-        value: level,
-      });
-      currentEffort = level;
-      applyConfigResult(result, ctx);
-      if (!result.configOptions) {
-        ctx.emit({ type: "session", effort: level });
-      }
-      return;
-    }
-    await request(ctx, "session/set_mode", { sessionId, modeId: level });
+    const result = effortConfigId
+      ? await request(ctx, "session/set_config_option", { sessionId, configId: effortConfigId, value: level })
+      : await request(ctx, "session/set_mode", { sessionId, modeId: level });
     currentEffort = level;
-    ctx.emit({ type: "session", effort: level });
+    ctx.emit({ type: "session", effort: level, ...readCatalog(result, false) });
   }
 
   function resolveAntigravityAccessMode(modeId: string): AgentAccessMode | null {
@@ -1205,10 +1199,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         fail(ctx, "The agent did not return a session id.");
         return;
       }
-      const fromSession = {
-        ...readModelState(session.models),
-        ...readConfigOptions(session.configOptions),
-      };
+      const fromSession = readCatalog(session);
       const launchModeOverride =
         agent === "antigravity" &&
         ctx.launch.accessMode !== undefined &&
@@ -1243,15 +1234,10 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       if (exact) {
         requestedModel = exact.id;
       } else {
-        const split = splitAntigravityModelEffort(requestedModel);
+        const split = splitAntigravityModelEffort(requestedModel, availableModels);
         if (split) {
-          const base = availableModels.find(
-            (model) => model.id.toLowerCase() === split.model.toLowerCase(),
-          );
-          if (base) {
-            requestedModel = base.id;
-            requestedEffort = requestedEffort ?? split.effort;
-          }
+          requestedModel = split.base.id;
+          requestedEffort ??= split.effort;
         }
       }
     }
@@ -1268,9 +1254,9 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       });
     }
     if (requestedEffort) {
-      const effort = requestedEffort.toLowerCase();
       const efforts = availableModels.find((model) => model.id === currentModelId)?.efforts ?? [];
-      if (!efforts.length && !usesConfigOptions) {
+      const effort = matchEffort(efforts, requestedEffort) ?? requestedEffort;
+      if (!efforts.length && !effortConfigId) {
         ctx.emit({
           type: "notice",
           tone: "error",
@@ -1346,7 +1332,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
   function handleSessionUpdate(params: Record<string, unknown>, ctx: AdapterContext) {
     const update = asRecord(params.update);
     if (!update) return;
-    if (antigravitySubagents) {
+    if (antigravitySubagents || update.sessionUpdate === "config_option_update" ||
+        update.sessionUpdate === "available_models_update" || update.sessionUpdate === "model_changed") {
       const expectedSessionId = resumeSessionId ?? sessionId;
       const updateSessionId = asString(params.sessionId);
       if (expectedSessionId && updateSessionId && expectedSessionId !== updateSessionId) return;
@@ -1865,24 +1852,26 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         const model = asString(update.model_id) ?? asString(update.modelId);
         const effort =
           asString(update.reasoning_effort) ?? asString(update.reasoningEffort);
+        const changed = model && model !== currentModelId;
         if (model) currentModelId = model;
-        if (effort) currentEffort = effort;
-        if (model || effort) {
+        if (changed || effort) currentEffort = effort;
+        const catalog = readCatalog(update, false);
+        if (model || effort || Object.keys(catalog).length) {
           ctx.emit({
             type: "session",
             ...(model ? { model } : {}),
-            ...(effort ? { effort } : {}),
+            ...(changed || effort ? { effort } : {}),
+            ...catalog,
           });
         }
         return;
       }
-      case "config_option_update": {
-        applyConfigResult(
-          {
-            configOptions: update.configOptions ?? params.configOptions ?? update.options,
-          },
-          ctx,
-        );
+      case "config_option_update":
+      case "available_models_update": {
+        applyConfigResult({
+          ...update,
+          configOptions: update.configOptions ?? params.configOptions ?? update.options,
+        }, ctx);
         return;
       }
       default:
@@ -2028,13 +2017,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     if (partial.length === 1) return partial[0];
     if (partial.length > 1 || suffix.length > 1) return "ambiguous";
     if (agent === "antigravity") {
-      const split = splitAntigravityModelEffort(arg);
-      if (split) {
-        const base = availableModels.find(
-          (model) => model.id.toLowerCase() === split.model.toLowerCase(),
-        );
-        if (base) return base;
-      }
+      const split = splitAntigravityModelEffort(arg, availableModels);
+      if (split) return split.base;
     }
     return null;
   }
@@ -2129,8 +2113,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         });
         return "handled";
       }
-      const level = arg.toLowerCase();
-      if (!efforts.includes(level)) {
+      const level = matchEffort(efforts, arg);
+      if (!level) {
         ctx.emit({
           type: "notice",
           tone: "error",
@@ -2402,8 +2386,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       if (method === "_x.ai/models/update") {
         // Catalog refresh. `_meta.reasoningEffort` here is the model's default,
         // not the live session effort — keep the current chip as the user set it.
-        const update = readModelState(params, { sessionEffort: false });
-        if (Object.keys(update).length) ctx.emit({ type: "session", ...update });
+        const id = asString(params.sessionId);
+        if (!id || id === (resumeSessionId ?? sessionId)) applyConfigResult(params, ctx);
         return;
       }
       if (method === "_x.ai/mcp/servers_updated") {
@@ -2460,8 +2444,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       }
 
       const efforts = availableModels.find((model) => model.id === currentModelId)?.efforts ?? [];
-      const level = value.toLowerCase();
-      if (efforts.length && !efforts.includes(level)) {
+      const level = matchEffort(efforts, value);
+      if (!level) {
         throw new Error(`${currentModelId ?? "This model"} does not take "${value}" effort.`);
       }
       await setEffort(level, ctx);
@@ -2510,10 +2494,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
             beginReplay(ctx);
           }
           flushReplayedUser(ctx);
-          const identity = {
-            ...readModelState(result.models),
-            ...readConfigOptions(result.configOptions),
-          };
+          const identity = readCatalog(result);
           ctx.emit({ type: "session", sessionId: id, ...identity });
           ctx.emit({ type: "turn-end", historyReplay: true });
           return true;

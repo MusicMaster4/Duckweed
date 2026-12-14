@@ -635,23 +635,26 @@ export interface AgentSessionState {
 export function findModelChoice(current: string | null, models: AgentModelChoice[]): AgentModelChoice | undefined {
   if (!current) return undefined;
   const normalized = current.toLowerCase();
-  const exact = models.find(model => model.id.toLowerCase() === normalized || model.label.toLowerCase() === normalized);
+  const exact = models.find(model => model.id === current) ??
+    models.find(model => model.id.toLowerCase() === normalized);
   if (exact) return exact;
   const resolved = models.filter(model => model.resolvedModel?.toLowerCase() === normalized);
   if (resolved.length) return resolved.find(model => model.id !== "default") ?? resolved[0];
+  const byLabel = models.find(model => model.label.toLowerCase() === normalized);
+  if (byLabel) return byLabel;
   return models.find(model => {
     if (model.id.endsWith(`/${current}`) || current.endsWith(`/${model.id}`)) return true;
     if (model.resolvedModel) return false;
     // Older CLI catalogs expose only aliases. Do not compare two versioned IDs.
-    const alias = /^(opus|sonnet|haiku|fable)(\[1m\])?$/i.exec(model.id);
-    return !!alias && normalized.startsWith(`claude-${alias[1].toLowerCase()}-`) && normalized.includes("[1m]") === !!alias[2];
+    const version = /^claude-([a-z]+(?:-[a-z]+)*)-\d/.exec(normalized);
+    return !!version && model.id.toLowerCase() === version[1] + (normalized.includes("[1m]") ? "[1m]" : "");
   });
 }
 
 /** Effort levels advertised for the selected model. */
 export function effortsFor(state: Pick<AgentSessionState, "model" | "models">): string[] {
   if (!state.models.length) return [];
-  const active = findModelChoice(state.model, state.models);
+  const active = findModelChoice(state.model ?? "default", state.models);
   if (active) return active.efforts;
   // Fall back to the union so a session that only knows efforts on a sibling
   // model still offers something useful in the picker.
@@ -680,11 +683,14 @@ export function shortModelLabel(model: string): string {
   const base = slash >= 0 ? model.slice(slash + 1) : model;
   // Claude-style ids: `claude-opus-5[1m]` / `opus[1m]` → readable short form.
   const lower = base.toLowerCase();
-  const versioned = /^claude-(fable|opus|sonnet|haiku)-(\d+(?:[.-]\d+)?)(?=-|\[|$)/.exec(lower);
+  const versioned = /^claude-([a-z]+(?:-[a-z]+)*)-(\d+(?:[.-]\d{1,3})?)(?:-\d{8})?(?:\[1m\])?$/.exec(lower);
   if (versioned) {
-    const name = versioned[1][0].toUpperCase() + versioned[1].slice(1);
+    const name = versioned[1].split("-").map(word => word[0].toUpperCase() + word.slice(1)).join(" ");
     return `${name} ${versioned[2].replace("-", ".")}${lower.includes("[1m]") ? " (1M)" : ""}`;
   }
+  // Retain provider qualifiers such as "preview" instead of dropping the
+  // model version and aliasing a distinct variant to its family.
+  if (/^claude-.*-\d/.test(lower)) return base;
   if (lower.includes("fable")) return lower.includes("1m") ? "Fable (1M)" : "Fable";
   if (lower.includes("opus") && !lower.includes("plan")) {
     return lower.includes("1m") ? "Opus (1M)" : "Opus";

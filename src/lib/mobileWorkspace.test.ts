@@ -14,6 +14,46 @@ import {
 import type { MobileWorkspaceSnapshot } from "./ipc";
 
 describe("mobile command catalog", () => {
+  test("recognizes resolved aliases and exposes new effort tokens on the staged model", () => {
+    const commands = mobileSlashCommands({
+      commands: [{ name: "/model", description: "Choose model" }],
+      models: [
+        { id: "old", label: "Old", efforts: ["low"] },
+        { id: "next", label: "Next", resolvedModel: "provider-next-v3", efforts: ["turboSpeed", "Deep+"] },
+      ],
+      model: "old", effort: "low", nextModel: "provider-next-v3", nextEffort: "Deep+",
+    });
+    expect(commands[0].options?.filter(row => row.current)).toEqual([
+      { value: "next", label: "Next", description: "provider-next-v3", current: true },
+    ]);
+    expect(commands[1].name).toBe("/effort");
+    expect(commands[1].options?.map(item => [item.value, item.current])).toEqual([
+      ["turboSpeed", false], ["Deep+", true],
+    ]);
+  });
+
+  test("allows large provider catalogs and protects the chosen model if the relay budget shrinks", () => {
+    const commands = mobileSlashCommands({
+      commands: [{ name: "/model", description: "Choose model" }],
+      models: Array.from({ length: 150 }, (_, i) => ({ id: "model-" + i, label: "Model " + i, efforts: [] })),
+      model: "model-149", effort: null,
+    });
+    expect(commands[0].options).toHaveLength(150);
+    const snapshot: MobileWorkspaceSnapshot = {
+      projects: [{
+        id: "project", name: "Project", path: "C:/project", branch: null,
+        terminals: [{
+          id: "terminal", title: "Terminal", shell: "PowerShell", agent: "Codex",
+          model: "model-149", status: "idle", mode: "conversation", unreadOnDesktop: false,
+          completionSeq: 0, commands, activity: [], conversation: [], permission: null,
+        }],
+      }],
+    };
+    const bounded = fitMobileWorkspaceSnapshot(snapshot, 2500);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(2500);
+    expect(bounded.projects[0].terminals[0].commands[0].options?.find(row => row.current)?.value).toBe("model-149");
+  });
+
   test("shares provider model and effort choices with the current selection", () => {
     const commands = mobileSlashCommands({
       commands: [

@@ -47,7 +47,7 @@ const FALLBACKS: Record<AgentId, { name: string; description: string }[]> = {
   claude: [
     { name: "/resume", description: "Continue a past Claude Code session in this folder" },
     { name: "/model", description: "Change the model for this session" },
-    { name: "/effort", description: "Set effort: low, medium, high, xhigh, max, auto" },
+    { name: "/effort", description: "Set thinking effort for the current model" },
     { name: "/compact", description: "Compact the conversation to free context" },
     { name: "/clear", description: "Clear the conversation" },
     { name: "/context", description: "Show context window usage" },
@@ -80,7 +80,7 @@ const FALLBACKS: Record<AgentId, { name: string; description: string }[]> = {
   grok: [
     { name: "/resume", description: "Continue a past Grok Build session in this folder" },
     { name: "/model", description: "Change the model for this session" },
-    { name: "/effort", description: "Set reasoning effort: low, medium, high" },
+    { name: "/effort", description: "Set reasoning effort for the current model" },
     { name: "/compact", description: "Compress conversation history" },
     { name: "/context", description: "Show context window usage and session stats" },
     { name: "/session-info", description: "Show session details" },
@@ -95,7 +95,7 @@ const FALLBACKS: Record<AgentId, { name: string; description: string }[]> = {
   antigravity: [
     { name: "/resume", description: "Continue a past Antigravity session in this folder" },
     { name: "/model", description: "Change the model for this session" },
-    { name: "/effort", description: "Set thinking level: low, medium, high, xhigh" },
+    { name: "/effort", description: "Set thinking level for the current model" },
     { name: "/compact", description: "Compact the conversation to free context" },
     { name: "/plan", description: "Plan carefully before executing a task" },
     { name: "/goal", description: "Run until the specified goal is completely finished" },
@@ -130,11 +130,10 @@ const CLAUDE_MODELS: AgentModelChoice[] = [
 
 /** Update both alias labels when Claude reports a versioned model in init. */
 export function refreshClaudeModelLabels(models: AgentModelChoice[], id: string): AgentModelChoice[] {
-  const match = /^claude-(opus|sonnet|fable|haiku)-(\d+(?:[.-]\d+)?)(?=-|\[|$)/i.exec(id);
+  const match = /^claude-([a-z]+(?:-[a-z]+)*)-\d/i.exec(id);
   if (!match) return models;
   const family = match[1].toLowerCase();
-  const version = match[2].replace("-", ".");
-  const name = `${family[0].toUpperCase()}${family.slice(1)} ${version}`;
+  const name = shortModelLabel(id).replace(" (1M)", "");
   return models.map((model) => {
     if (model.resolvedModel || (model.id !== family && model.id !== `${family}[1m]`)) return model;
     return { ...model, label: `${name}${model.id.endsWith("[1m]") ? " (1M context)" : ""}` };
@@ -163,7 +162,7 @@ export function claudeModelLabel(id: string): string {
   const claudex = CLAUDEX_MODELS.find((model) => model.id.toLowerCase() === lower);
   if (claudex) return claudex.label;
   // Full ids from system/init carry the real version, unlike their aliases.
-  if (/^claude-(?:fable|opus|sonnet|haiku)-\d/.test(lower)) {
+  if (/^claude-[a-z]+(?:-[a-z]+)*-\d/.test(lower)) {
     return shortModelLabel(id).replace(" (1M)", " (1M context)");
   }
   if (lower === "gpt-5.6-sol" || lower === "gpt-5.6") return "GPT-5.6 Sol";
@@ -177,6 +176,8 @@ export function claudeModelAlias(id: string): string {
   const lower = id.toLowerCase();
   if (lower === "default" || lower === "best" || lower === "opusplan") return lower;
   const oneM = lower.includes("[1m]") || lower.includes("1m");
+  const version = /^claude-([a-z]+(?:-[a-z]+)*)-\d/.exec(lower);
+  if (version) return version[1] + (oneM ? "[1m]" : "");
   if (lower.includes("fable")) return oneM ? "fable[1m]" : "fable";
   if (lower.includes("opus") && lower.includes("plan")) return "opusplan";
   if (lower.includes("opus")) return oneM ? "opus[1m]" : "opus";

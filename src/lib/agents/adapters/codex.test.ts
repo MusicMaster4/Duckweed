@@ -428,6 +428,57 @@ describe("codex adapter", () => {
     expect(models[0].label).toBe("GPT-5.6-Sol");
   });
 
+  test("refreshes Codex choices without prompting and uses a new effort token verbatim", async () => {
+    const h = harness();
+    await h.handshake();
+    await h.loadModels();
+    h.adapter.refreshModels?.(h.ctx);
+    h.adapter.refreshModels?.(h.ctx);
+    const requests = h.sent.filter(message => message.method === "model/list");
+    expect(requests).toHaveLength(2);
+    h.feed({ id: requests.at(-1)?.id, result: { data: [
+      { id: "gpt-5.6-sol", supportedReasoningEfforts: ["low", "high"] },
+      { model: "novel-id", displayName: "Novel", supportedReasoningEfforts: [
+        "high", " high ", { reasoningEffort: "Deep-2" }, { reasoningEffort: "hidden", hidden: true },
+      ] },
+      { id: "novel-id", displayName: "Duplicate" },
+      { id: "retired", disabled: true },
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models).toEqual([
+      { id: "gpt-5.6-sol", label: "gpt-5.6-sol", efforts: ["low", "high"] },
+      { id: "novel-id", label: "Novel", efforts: ["high", "Deep-2"] },
+    ]);
+    expect(h.state().items).toEqual([]);
+    expect(h.sent.some(message => message.method === "turn/start")).toBe(false);
+    h.adapter.command?.("/model novel-id", h.ctx);
+    expect(h.state().effort).toBe("high");
+    h.adapter.command?.("/effort deep-2", h.ctx);
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { model: "novel-id", effort: "Deep-2" } });
+  });
+
+  test("retains the last successful Codex catalog on empty, incomplete and failed reads", async () => {
+    const h = harness();
+    await h.handshake();
+    await h.loadModels();
+    const previous = h.state().models;
+    for (const reply of [{ result: { data: [] } }, { result: { data: [{ id: " " }] } },
+      { error: { code: -32601, message: "Unavailable" } }]) {
+      h.adapter.refreshModels?.(h.ctx);
+      h.feed({ id: h.sent.at(-1)?.id, ...reply });
+      await Promise.resolve();
+      expect(h.state().models).toEqual(previous);
+    }
+    h.notify("model/list/updated", {});
+    for (let index = 0; index < 2; index++) {
+      h.feed({ id: h.sent.at(-1)?.id, result: { data: [{ id: "partial" }], nextCursor: "loop" } });
+      await Promise.resolve();
+    }
+    expect(h.state().models).toEqual(previous);
+    expect(h.sent.filter(message => message.method === "model/list")).toHaveLength(6);
+  });
+
   test("fills the CLIProxy Persistent gap only for Astra 6.3 and sends the selected effort", async () => {
     const h = harness();
     await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
@@ -738,7 +789,7 @@ describe("codex adapter", () => {
     });
   });
 
-  test("switches model with /model and carries it on later turns", async () => {
+  test("switches model with /model and replaces the old unsupported effort with its default", async () => {
     const h = harness();
     await h.handshake();
     await h.loadModels();
@@ -749,7 +800,7 @@ describe("codex adapter", () => {
     h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
     expect(h.sent.at(-1)).toMatchObject({
       method: "turn/start",
-      params: { model: "gpt-5.5", effort: "high" },
+      params: { model: "gpt-5.5", effort: "medium" },
     });
   });
 

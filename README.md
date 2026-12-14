@@ -419,6 +419,13 @@ the thread's project. Some providers report delivery without message text or
 only expose a final result. Android shows the map for the current thread with
 the history available on the device.
 
+The model picker reads the active CLI's catalog. Opening the model or effort
+menu, using the corresponding slash commands, or returning to the app lets
+Duckweed refresh Claude Code and Codex choices. ACP agents such as Antigravity,
+Grok, Cursor, and OpenCode update when the provider sends a new catalog or
+configuration. Some providers only do this on session start or resume.
+Android uses the focused desktop thread's choices.
+
 ### Commands, skills, apps, and provider features
 
 The agent composer uses different prefixes for different kinds of input:

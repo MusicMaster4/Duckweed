@@ -1154,6 +1154,133 @@ describe("acp adapter", () => {
     expect(state.models.find((model) => model.id === "grok-4.5")?.efforts).toContain("high");
   });
 
+  test("accepts grouped Cursor catalog updates and sends opaque selector IDs unchanged", async () => {
+    const h = harness({ agent: "cursor" });
+    await h.handshake();
+    const choices = [
+      {
+        id: "engine", category: "model", currentValue: "lab/current",
+        options: [{ group: "lab", name: "Lab", options: [
+          { value: "lab/current", name: "Current" },
+          { value: "lab/next", name: "Next", _meta: { reasoningEfforts: ["JustInTime"] } },
+          { value: "lab/next", name: "Next", _meta: { reasoningEfforts: ["JustInTime"] } },
+          { value: "lab/unavailable", disabled: true },
+        ] }],
+      },
+      {
+        id: "inference", category: "thought_level", currentValue: "Auto",
+        options: [{ group: "normal", options: [
+          { value: "Auto" }, { value: "Deep-V2" }, { value: "hidden", hidden: true },
+        ] }],
+      },
+    ];
+    h.update({ sessionUpdate: "config_option_update", configOptions: choices }, "other");
+    expect(h.state().models).toEqual([]);
+    h.update({ sessionUpdate: "config_option_update", configOptions: choices });
+    expect(h.state().models).toEqual([
+      { id: "lab/current", label: "Current", efforts: ["Auto", "Deep-V2"] },
+      { id: "lab/next", label: "Next", efforts: ["JustInTime"] },
+    ]);
+    expect(h.adapter.command?.("/effort deep-v2", h.ctx)).toBe("handled");
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "session/set_config_option", params: { configId: "inference", value: "Deep-V2" },
+    });
+    h.feed({ jsonrpc: "2.0", id: 3, result: {} });
+    await Promise.resolve();
+    expect(h.state().effort).toBe("Deep-V2");
+    const selected = h.adapter.configure?.("model", "lab/next", h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "session/set_config_option", params: { configId: "engine", value: "lab/next" },
+    });
+    h.feed({ jsonrpc: "2.0", id: 4, result: { configOptions: [
+      { ...choices[0], currentValue: "lab/next" },
+      { id: "thinking_level", currentValue: "JustInTime", options: ["JustInTime", "Deep-V3"] },
+    ] } });
+    await selected;
+    expect(h.state().effort).toBe("JustInTime");
+    const changed = h.adapter.configure?.("effort", "Deep-V3", h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "session/set_config_option", params: { configId: "thinking_level", value: "Deep-V3" },
+    });
+    h.feed({ jsonrpc: "2.0", id: 5, result: {} });
+    await changed;
+    expect(h.state().effort).toBe("Deep-V3");
+    expect(h.sent.some((call) => call.method === "session/prompt")).toBe(false);
+  });
+
+  test("refreshes only the selected OpenCode model's levels and rejects stale selections", async () => {
+    const h = harness({ agent: "opencode" });
+    const option = { id: "model", currentValue: "a", options: [{ value: "a" }, { value: "b" }] };
+    await h.handshake({}, { configOptions: [
+      option, { id: "effort", currentValue: "fast", options: [{ value: "fast" }] },
+    ] });
+    expect(h.state().models.map((m) => m.efforts)).toEqual([["fast"], []]);
+    h.update({ sessionUpdate: "config_option_update", configOptions: [
+      { ...option, currentValue: "b" },
+      { id: "effort", currentValue: "new", options: [{ value: "new" }, { value: "new" }] },
+    ] });
+    expect(h.state().models.map((m) => m.efforts)).toEqual([["fast"], ["new"]]);
+    h.update({ sessionUpdate: "config_option_update", configOptions: [{ ...option, currentValue: "b" }] });
+    expect(h.state().effort).toBeNull();
+    expect(h.state().models.map((m) => m.efforts)).toEqual([["fast"], []]);
+    await expect(h.adapter.configure?.("effort", "new", h.ctx)).rejects.toThrow("does not take");
+    expect(h.sent).toHaveLength(2);
+  });
+
+  test("refreshes Grok metadata without replacing live settings with catalog defaults", async () => {
+    const h = harness();
+    await h.handshake({ _meta: { modelState: GROK_MODEL_STATE } });
+    const modelState = {
+      currentModelId: "new-model",
+      availableModels: [...GROK_MODEL_STATE.availableModels, {
+        modelId: "new-model", name: "New",
+        _meta: { reasoningEffort: "MaxFuture", reasoningEfforts: ["Auto", { value: "MaxFuture" }] },
+      }],
+    };
+    h.feed({ jsonrpc: "2.0", method: "_x.ai/models/update", params: { modelState } });
+    expect(h.state().model).toBe("grok-4.5");
+    expect(h.state().effort).toBe("high");
+    expect(h.state().models.at(-1)).toEqual({ id: "new-model", label: "New", efforts: ["Auto", "MaxFuture"] });
+    h.update({ sessionUpdate: "model_changed", modelId: "new-model", reasoningEffort: "Auto" });
+    expect(h.state().effort).toBe("Auto");
+    h.update({ sessionUpdate: "model_changed", modelId: "grok-4.5" });
+    expect(h.state().effort).toBeNull();
+  });
+
+  test("Antigravity resolves future hyphenated effort IDs against the longest declared base", async () => {
+    const h = harness({ agent: "antigravity", model: "gem-next-pro-deep-mode" });
+    await h.handshake({}, {
+      models: {
+        currentModelId: "gem-next-auto",
+        availableModels: ["gem-next-auto", "gem-next-pro-Deep-Mode", "gem-next-pro-lite", "gem-next-pro-lite-fast"]
+          .map((modelId) => ({ modelId })),
+      },
+      configOptions: [
+        { id: "model", currentValue: "gem-next", options: [
+          { value: "gem-next" }, { value: "gem-next-pro" }, { value: "gem-next-pro-lite" },
+        ] },
+        { id: "thought_level", currentValue: "auto", options: [{ value: "auto" }] },
+      ],
+    });
+    expect(h.state().models.map((m) => m.efforts)).toEqual([["auto"], ["Deep-Mode"], ["fast"]]);
+    expect(h.sent[2]).toMatchObject({ params: { configId: "model", value: "gem-next-pro" } });
+    h.feed({ jsonrpc: "2.0", id: 3, result: {} });
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(h.sent[3]).toMatchObject({ params: { configId: "thought_level", value: "Deep-Mode" } });
+    h.feed({ jsonrpc: "2.0", id: 4, result: {} });
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(h.state().model).toBe("gem-next-pro");
+    expect(h.state().effort).toBe("Deep-Mode");
+    h.update({
+      sessionUpdate: "available_models_update",
+      models: ["gem-next-auto", "gem-next-pro-Deep-Mode", "gem-next-pro-New", "gem-next-pro-lite-fast"]
+        .map((modelId) => ({ modelId })),
+    });
+    expect(h.state().models.map((m) => m.id)).toEqual(["gem-next", "gem-next-pro", "gem-next-pro-lite"]);
+    expect(h.state().models[1]?.efforts).toEqual(["Deep-Mode", "New"]);
+    expect(h.state().effort).toBe("Deep-Mode");
+  });
+
   test("reads the model out of opencode-style configOptions", async () => {
     const h = harness();
     await h.handshake(

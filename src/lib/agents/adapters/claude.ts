@@ -18,8 +18,11 @@ import type { AgentLaunch } from "../launch";
 import { promptTextWithLocalSkills } from "../localSkills";
 import { fallbackModels } from "../slashCatalog";
 import { readSubagentMessage } from "../subagentInteractions";
-import { shortModelLabel } from "../types";
+import { effortLevels, matchEffort } from "../modelCatalog";
 import {
+  effortsFor,
+  findModelChoice,
+  shortModelLabel,
   makeChange,
   toolKind,
   type AgentAccessMode,
@@ -619,6 +622,9 @@ export function createClaudeAdapter(): AgentAdapter {
   let settledMessageSeq = 0;
   let controlSeq = 0;
   let initializeRequestId: string | null = null;
+  let initializedAt = 0;
+  let catalog: AgentModelChoice[] = [];
+  let activeModel: string | null = null;
   let catalogRequest: { id: string; sentAt: number } | null = null;
   /** Claude's own session id, which names its on-disk agent records. */
   let claudeSessionId: string | null = null;
@@ -834,8 +840,17 @@ export function createClaudeAdapter(): AgentAdapter {
     }
   }
 
+  function availableEfforts(ctx: AdapterContext): string[] {
+    if (!catalog.length) return fallbackModels("claude", ctx.launch.program)[0]?.efforts ?? [];
+    return effortsFor({ models: catalog, model: ctx.modelSelection?.().model ?? activeModel ?? ctx.launch.model });
+  }
+
   function refreshModels(ctx: AdapterContext): void {
-    if (ctx.launch.program === "claudex" || initializeRequestId) return;
+    if (disposed || ctx.launch.program === "claudex") return;
+    // Older CLIs can drop initialize. Ignore a late reply once a newer
+    // catalog query owns discovery, even after reattaching to the process.
+    if (initializeRequestId && Date.now() - initializedAt < 10_000) return;
+    initializeRequestId = null;
     // Coalesce picker opens while a request is in flight. A lost reply must
     // not prevent discovery the next time the user opens the picker.
     if (catalogRequest && Date.now() - catalogRequest.sentAt < 10_000) return;
@@ -1328,9 +1343,10 @@ export function createClaudeAdapter(): AgentAdapter {
         }
         // Keep the header in sync when the CLI confirms an effort change
         // (or refuses ultracode / a bad level).
-        const setEffort = /Set effort level to (\w+)/i.exec(text);
+        const setEffort = /Set effort level to ([^\r\n]+?)(?:\s+\(|[.!]?$)/im.exec(text);
         if (setEffort) {
-          const effort = setEffort[1].toLowerCase();
+          const confirmed = setEffort[1].trim();
+          const effort = matchEffort(availableEfforts(ctx), confirmed) ?? confirmed;
           ctx.emit({ type: "session", effort });
           ctx.emit({ type: "notice", tone: "info", text: `Effort set to ${effort}.` });
           return;
@@ -1954,13 +1970,12 @@ export function createClaudeAdapter(): AgentAdapter {
       const models: AgentModelChoice[] = [];
       for (const raw of asArray(payload?.models)) {
         const row = asRecord(raw);
-        const id = asString(row?.value)?.trim();
-        if (!id || row?.disabled === true || models.some((model) => model.id === id)) continue;
+        const id = (asString(row?.value) ?? asString(row?.id))?.trim();
+        if (!id || row?.disabled === true || row?.hidden === true || models.some((model) => model.id === id)) continue;
+        const levels = row?.supportedEffortLevels ?? row?.supportedReasoningEfforts;
         const efforts = row?.supportsEffort === false ? []
-          : Array.isArray(row?.supportedEffortLevels)
-            ? asArray(row.supportedEffortLevels)
-              .map(asString).filter((value): value is string => !!value)
-            : row?.supportsEffort === true ? [...fallbackEfforts] : [];
+          : Array.isArray(levels) ? effortLevels(levels)
+          : row?.supportsEffort === true ? [...fallbackEfforts] : [];
         const resolved = asString(row?.resolvedModel)?.trim();
         const resolvedModel = resolved && id.toLowerCase().includes("[1m]") && !resolved.toLowerCase().includes("[1m]") ? `${resolved}[1m]` : resolved;
         const label = asString(row?.displayName)?.trim() || id;
@@ -1971,7 +1986,8 @@ export function createClaudeAdapter(): AgentAdapter {
           efforts,
         });
       }
-      // Empty/error responses from older CLIs leave the fallback usable.
+      // Keep the last successful catalog for validation if a refresh fails.
+      if (models.length) catalog = models;
       const commands = asArray(payload?.commands).flatMap(raw => {
         const command = asRecord(raw);
         const name = asString(command?.name)?.trim();
@@ -2010,7 +2026,14 @@ export function createClaudeAdapter(): AgentAdapter {
     if (modelChange !== undefined) {
       pendingModelChanges.delete(requestId);
       if (asString(response?.subtype) === "success") {
-        ctx.emit({ type: "session", model: modelChange.model });
+        activeModel = modelChange.model;
+        const selected = findModelChoice(activeModel, catalog);
+        const effort = ctx.modelSelection?.().effort ?? ctx.launch.effort;
+        ctx.emit({
+          type: "session",
+          model: activeModel,
+          ...(selected && effort && !matchEffort(selected.efforts, effort) ? { effort: null } : {}),
+        });
         if (modelChange.announce) {
           ctx.emit({
             type: "notice",
@@ -2054,13 +2077,6 @@ export function createClaudeAdapter(): AgentAdapter {
       text: asString(response?.error) ?? "Claude refused the requested access level.",
     });
   }
-
-  /**
-   * Effort levels `/effort` accepts. The CLI usage line lists
-   * low|medium|high|xhigh|max|auto; `ultracode` is plan/workflow-gated and
-   * returns a clear refusal when unavailable (verified against claude 2.1.220).
-   */
-  const EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max", "auto", "ultracode"]);
 
   function setAccessMode(
     mode: AgentAccessMode,
@@ -2174,13 +2190,16 @@ export function createClaudeAdapter(): AgentAdapter {
     }
 
     if (name === "/effort" && arg) {
-      const level = arg.toLowerCase();
-      if (!EFFORT_LEVELS.has(level)) {
+      // Claude also accepts two slash-only controls which do not appear
+      // among the model's reasoning levels. The CLI checks their availability.
+      const levels = [...new Set([...availableEfforts(ctx), "auto", "ultracode"])];
+      const level = matchEffort(levels, arg);
+      if (!level) {
         ctx.emit({ type: "user", text });
         ctx.emit({
           type: "notice",
           tone: "error",
-          text: `Unknown effort "${arg}". Pick low, medium, high, xhigh, max, auto, or ultracode.`,
+          text: `Unknown effort "${arg}". Pick ${levels.slice(0, -1).join(", ")}, or ${levels.at(-1)}.`,
         });
         return "handled";
       }
@@ -2287,6 +2306,7 @@ export function createClaudeAdapter(): AgentAdapter {
             source: asString(plugin.path) ?? "Claude Code",
           }));
         claudeSessionId = asString(frame.session_id) ?? claudeSessionId;
+        activeModel = asString(frame.model) ?? activeModel;
         extensions = [...skillRows, ...mcpRows, ...pluginRows];
         ctx.emit({ type: "extensions", extensions, loading: false, error: null });
         // Prefer the raw model id from init (`claude-opus-5[1m]`); the
@@ -2384,7 +2404,7 @@ export function createClaudeAdapter(): AgentAdapter {
       workflowsByCallId: [...workflowsByCallId], workflowCallByTaskId: [...workflowCallByTaskId],
       backgroundAgentCallByTaskId: [...backgroundAgentCallByTaskId], backgroundAgents: [...backgroundAgents],
       latestWorkflowCallId, goalToolUndo: [...goalToolUndo], turnResultPending, interruptRequested,
-      messageSeq, settledMessageSeq, controlSeq, initializeRequestId, catalogRequest,
+      messageSeq, settledMessageSeq, controlSeq, initializeRequestId, initializedAt, catalogRequest, catalog, activeModel,
       pendingPermissions: [...pendingPermissions],
       pendingModelChanges: [...pendingModelChanges].map(([id, entry]) => [id, { model: entry.model, announce: entry.announce }] as const),
       pendingAccessChanges: [...pendingAccessChanges], pendingSideQuestions: [...pendingSideQuestions],
@@ -2416,6 +2436,9 @@ export function createClaudeAdapter(): AgentAdapter {
       ({ latestWorkflowCallId, turnResultPending, interruptRequested, messageSeq, settledMessageSeq,
         controlSeq, initializeRequestId, catalogRequest, activeSideQuestionRequestId,
         currentGoal, extensions, goalBeforeCommand, goalResponsePending } = saved);
+      initializedAt = saved.initializedAt ?? 0;
+      catalog = saved.catalog ?? [];
+      activeModel = saved.activeModel ?? null;
       sideConversation = saved.sideConversation ?? null;
       // Older checkpoints predate disk reconciliation.
       claudeSessionId = saved.claudeSessionId ?? null;
@@ -2469,6 +2492,7 @@ export function createClaudeAdapter(): AgentAdapter {
       const accessMode = ctx.launch.accessMode ?? "default";
       if (accessMode !== "default") setAccessMode(accessMode, ctx, false);
       if (ctx.launch.program !== "claudex") {
+        initializedAt = Date.now();
         initializeRequestId = `dw-initialize-${++controlSeq}`;
         ctx.send({
           type: "control_request",
@@ -2515,6 +2539,8 @@ export function createClaudeAdapter(): AgentAdapter {
     },
 
     reattached: (ctx, items) => {
+      if (catalog.length) ctx.emit({ type: "session", models: catalog });
+      refreshModels(ctx);
       // This process never tracked these running agents, so an earlier
       // process, now gone, left them. Nothing will ever report on them.
       for (const item of items) {
@@ -2577,6 +2603,11 @@ export function createClaudeAdapter(): AgentAdapter {
 
     configure: (kind, value, ctx) => {
       if (kind !== "model") return false;
+      // A picker selection can outlive its catalog while a turn is running.
+      // Explicit /model commands still go to Claude, including custom IDs.
+      if (catalog.length && !catalog.some(model => model.id === value || model.resolvedModel === value)) {
+        throw new Error(`Claude no longer offers "${value}". Choose a model before retrying.`);
+      }
       return new Promise<boolean>((resolve, reject) => {
         controlSeq += 1;
         const requestId = `dw-model-${controlSeq}`;

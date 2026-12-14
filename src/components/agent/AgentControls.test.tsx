@@ -131,6 +131,26 @@ describe("Grok effort picker", () => {
 });
 
 describe("next-message agent controls", () => {
+  test("uses new model capabilities without carrying an incompatible effort to the next send", () => {
+    const state = session("cursor");
+    state.model = "current";
+    state.effort = "very-high";
+    state.nextModel = "next";
+    state.models = [
+      { id: "current", label: "Existing model", efforts: ["very-high"] },
+      { id: "next", label: "New model", efforts: ["turboSpeed", "Deep+"] },
+    ];
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} />);
+    const staged = render();
+    expect(staged).toContain("New model");
+    expect(staged).toContain("Choose reasoning effort");
+    expect(staged).not.toContain("very-high");
+    state.nextEffort = "turboSpeed";
+    expect(render()).toContain("Reasoning for next message: turboSpeed");
+    state.models[1].efforts = [];
+    expect(render()).not.toContain("is-effort");
+  });
+
   test("shows the resolved CLI version and hides effort on a model that does not support it", () => {
     const claude = session("claude");
     claude.model = "claude-haiku-5-1";
@@ -143,6 +163,14 @@ describe("next-message agent controls", () => {
     expect(html).toContain("Haiku 5.1");
     expect(html).not.toContain('is-effort');
     expect(html).not.toContain('>High</span>');
+  });
+
+  test("preserves a provider's label for a newly advertised versioned model", () => {
+    const claude = session("claude");
+    claude.model = "claude-future-8-2";
+    claude.models = [{ id: claude.model, label: "Future 8.2 (Preview)", efforts: ["Deep+"] }];
+    const html = renderToStaticMarkup(<AgentControls session={claude} onSelect={() => {}} />);
+    expect(html).toContain("Future 8.2 (Preview)");
   });
 
   test("shows the 1M Claude model rather than matching the ordinary Opus alias first", () => {

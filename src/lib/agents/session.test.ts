@@ -641,6 +641,64 @@ describe("Custom agent UI sessions", () => {
       .toMatchObject({ draft: "draft-99", images: [image] });
   });
 
+  test("new Claude effort tokens survive staging, confirmation and a sibling launch", async () => {
+    const term = "future-claude";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude", model: "default", effort: "high" },
+      "H:/project", undefined, { exactSettings: true });
+    await flush();
+    const reply = (response: unknown) => feed({ type: "control_response", response: {
+      request_id: sent.map(rpc).at(-1)?.request_id, subtype: "success", response,
+    } });
+    reply({ models: [{ value: "default", supportedEffortLevels: ["high"] },
+      { value: "sable", resolvedModel: "claude-sable-7-5", supportedEffortLevels: ["Deep-2"] }] });
+    await flush();
+    reply({ models: [] });
+    session.configure(term, "model", "sable");
+    expect(session.freshLaunch(term)).toMatchObject({ model: "sable", effort: null });
+    session.configure(term, "effort", "Deep-2");
+    expect(session.freshLaunch(term)).toMatchObject({ model: "sable", effort: "Deep-2" });
+    session.submit(term, "Continue with my task");
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ request: { subtype: "set_model", model: "sable" } });
+    reply({});
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "/effort Deep-2" }] } });
+    feed({ type: "assistant", message: { model: "<synthetic>", content: [
+      { type: "text", text: "Set effort level to Deep-2 (this session only)" },
+    ] } });
+    feed({ type: "result", is_error: false });
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Continue with my task" }] } });
+    expect(session.get(term)).toMatchObject({ effort: "Deep-2", model: "sable", nextEffort: null, pending: [] });
+  });
+
+  test("a retired choice holds the message and never retries on a background catalog read", async () => {
+    const term = "retired-claude";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude", model: "default" },
+      "H:/project", undefined, { exactSettings: true });
+    await flush();
+    const reply = (ids: string[]) => feed({ type: "control_response", response: {
+      request_id: sent.map(rpc).at(-1)?.request_id, subtype: "success",
+      response: { models: ids.map(value => ({ value })) },
+    } });
+    reply(["default", "retired"]);
+    await flush();
+    session.configure(term, "model", "retired");
+    reply(["default"]);
+    expect(session.submit(term, "Keep my request")).toBe(true);
+    await flush();
+    session.refreshModels(term);
+    await flush();
+    reply(["default", "new"]);
+    await flush();
+    session.refreshModels(term);
+    await flush();
+    expect(sent.map(rpc).filter(message => message.type === "user")).toHaveLength(0);
+    expect(sent.map(rpc).filter(message => (message.request as { subtype?: string })?.subtype === "list_models")).toHaveLength(2);
+    expect(session.get(term)).toMatchObject({ nextModel: "retired", pending: [{ text: "Keep my request" }] });
+    expect(workspaceRecovery.get(term)?.agent?.queuePaused).toBe(true);
+  });
+
   test("keeps a submitted prompt while a model change is still being negotiated", async () => {
     const termId = "recover-configuring";
     await session.start(termId, { ...grokLaunch, agent: "claude", program: "claudex", model: "old-model" }, "H:/project");

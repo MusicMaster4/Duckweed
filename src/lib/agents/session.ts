@@ -75,6 +75,7 @@ import {
 import { discoverLocalSkills } from "./localSkills";
 import {
   emptyUsage,
+  findModelChoice,
   type AgentAccessMode,
   type AgentId,
   type AgentFollowupMode,
@@ -119,6 +120,8 @@ interface Session {
   frameFailureReported: boolean;
   state: AgentSessionState;
   adapter: AgentAdapter;
+  /** Picker, slash menu and focus events may all occur on the same click. */
+  lastModelRequest?: number;
   context: AdapterContext;
   launch: AgentLaunch;
   /** Diagnostics kept only to explain a start that never got anywhere. */
@@ -207,6 +210,15 @@ const MAX_RECONNECT_ATTEMPTS = 3;
 const RECONNECT_WINDOW_MS = 60_000;
 const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+/** Exclude an incompatible inherited level from sibling and recovery commands. */
+function launchSelection({ state, preparing }: Session) {
+  const stagedModel = state.nextModel ?? preparing?.model;
+  const model = stagedModel ?? state.model;
+  const choice = stagedModel && findModelChoice(stagedModel, state.models);
+  const inherited = choice && state.effort && !choice.efforts.includes(state.effort) ? null : state.effort;
+  return { model, effort: state.nextEffort ?? preparing?.effort ?? inherited };
+}
+
 function checkpoint(session: Session): void {
   if (session.handlingFrame) { scheduleCheckpoint(session); return; }
   // The protocol cursor and adapter state must describe the same painted data.
@@ -235,8 +247,7 @@ function checkpoint(session: Session): void {
       ...session.launch,
       prompt: null,
       resume: false,
-      model: session.state.nextModel ?? session.preparing?.model ?? session.state.model,
-      effort: session.state.nextEffort ?? session.preparing?.effort ?? session.state.effort,
+      ...launchSelection(session),
       accessMode: session.state.accessMode,
     },
     cwd: session.state.cwd,
@@ -887,6 +898,9 @@ function dispatch(session: Session, prompt: AgentPrompt, echoUser = true): void 
       return;
     }
     if (failedKind) {
+      // Queue events and background catalog refreshes are also idle events.
+      // Never retry a rejected configuration in a loop without user input.
+      session.queuePaused = true;
       // Preserve both the message and every setting that was not applied. A
       // native config command may have updated the header optimistically, so
       // restore the last confirmed value as well as restaging the requested one.
@@ -1555,13 +1569,11 @@ function handleExit(session: Session, code: number | null, reconnectRequested: b
 export function freshLaunch(termId: string): AgentLaunch | null {
   const session = sessions.get(termId);
   if (!session) return null;
-  const { state, preparing } = session;
   return freshAgentLaunch({
     ...session.launch,
-    model: state.nextModel ?? preparing?.model ?? state.model,
-    effort: state.nextEffort ?? preparing?.effort ?? state.effort,
-    accessMode: state.accessMode,
-    serviceTier: state.serviceTier,
+    ...launchSelection(session),
+    accessMode: session.state.accessMode,
+    serviceTier: session.state.serviceTier,
   });
 }
 
@@ -1734,6 +1746,7 @@ export async function start(
     context: {
       cwd,
       launch,
+      modelSelection: () => ({ model: session.state.model, effort: session.state.effort }),
       send: (message) => protocolWriter.send(message),
       cancelPendingSend: (id) => protocolWriter.cancel(id),
       acknowledgeSend: (id) => protocolWriter.acknowledge(id),
@@ -2155,8 +2168,14 @@ export function canPromptSubagent(termId: string): boolean {
 /** Refresh model choices in place, including while a turn is running. */
 export function refreshModels(termId: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed || session.state.status === "exited" || session.state.status === "error") return;
-  session.adapter.refreshModels?.(session.context);
+  if (!session?.adapter.refreshModels || session.disposed || session.reconnecting ||
+      session.state.authenticationRequired || session.state.status === "starting" ||
+      session.state.status === "exited" || session.state.status === "error") return;
+  const now = Date.now();
+  if (session.lastModelRequest !== undefined && now >= session.lastModelRequest &&
+      now - session.lastModelRequest < 15_000) return;
+  session.lastModelRequest = now;
+  session.adapter.refreshModels(session.context);
 }
 
 /** Ask the live provider for its current extension inventory. */
@@ -2389,17 +2408,18 @@ export function configure(
   // to this live process is staged until the next turn. Persist at selection
   // time so closing the app, including an automatic shutdown after the current
   // turn, cannot bring the previous choice back.
-  rememberConfigurationChoice(session.launch, kind, clean);
   if (kind === "model") {
     session.state = {
       ...session.state,
       nextModel: clean === session.state.model ? null : clean,
       nextEffort: null,
     };
+    rememberPreferences(session.launch, { model: clean, effort: launchSelection(session).effort });
   } else {
+    rememberConfigurationChoice(session.launch, kind, clean);
     session.state = {
       ...session.state,
-      nextEffort: clean === session.state.effort ? null : clean,
+      nextEffort: !session.state.nextModel && clean === session.state.effort ? null : clean,
     };
   }
   notify(session);

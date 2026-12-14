@@ -169,6 +169,74 @@ describe("claude adapter", () => {
     expect(h.sent.every((message) => (message as { type: string }).type === "control_request")).toBe(true);
   });
 
+  test("validates new effort IDs against the selected Claude model and preserves their wire spelling", async () => {
+    const h = harness();
+    h.adapter.start(h.ctx);
+    const ack = (response: unknown) => h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id, response,
+    } });
+    ack({ models: [
+      { value: "default", supportedEffortLevels: ["low"] },
+      { value: "novel", resolvedModel: "claude-novel-8-2", supportedEffortLevels: [
+        { value: "Deep-2" }, "Deep-2", "", { value: "hidden", disabled: true },
+      ] },
+    ] });
+    expect(h.adapter.command?.("/effort Deep-2", h.ctx)).toBe("handled");
+    expect(h.state().effort).toBeNull();
+    const change = h.adapter.configure?.("model", "novel", h.ctx);
+    ack({});
+    await change;
+    expect(h.state().models[1]).toEqual({
+      id: "novel", label: "Novel 8.2", resolvedModel: "claude-novel-8-2", efforts: ["Deep-2"],
+    });
+    expect(h.adapter.command?.("/effort Deep-2", h.ctx)).toBe("prompt");
+    h.feed({ type: "assistant", message: { model: "<synthetic>", content: [
+      { type: "text", text: "Set effort level to deep-2 (this session only)" },
+    ] } });
+    expect(h.state().effort).toBe("Deep-2");
+    expect(h.adapter.command?.("/effort low", h.ctx)).toBe("handled");
+    expect(h.state().effort).toBe("Deep-2");
+  });
+
+  test("uses the settings selection before the first prompt and clears an incompatible effort on switch", async () => {
+    const h = harness();
+    h.ctx.modelSelection = () => ({ model: "sable", effort: "new" });
+    h.adapter.start(h.ctx);
+    h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent[0] as { request_id: string }).request_id,
+      response: { models: [
+        { value: "default", supportedEffortLevels: ["low"] },
+        { value: "sable", supportedEffortLevels: ["new"] },
+      ] },
+    } });
+    expect(h.adapter.command?.("/effort new", h.ctx)).toBe("prompt");
+    const change = h.adapter.configure?.("model", "default", h.ctx);
+    h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id,
+    } });
+    await change;
+    expect(h.state().effort).toBeNull();
+  });
+
+  test("recovers after a missing initialize and ignores its stale catalog", () => {
+    const h = harness();
+    const now = jest.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(1_000);
+      h.adapter.start(h.ctx);
+      now.mockReturnValue(11_500);
+      h.adapter.refreshModels?.(h.ctx);
+      expect(h.sent).toHaveLength(2);
+      for (const i of [1, 0]) {
+        h.feed({ type: "control_response", response: {
+          subtype: "success", request_id: (h.sent[i] as { request_id: string }).request_id,
+          response: { models: [{ value: i ? "updated" : "obsolete" }] },
+        } });
+      }
+      expect(h.state().models.map(row => row.id)).toEqual(["updated"]);
+    } finally { now.mockRestore(); }
+  });
+
   test("retains the discovered catalog on refresh errors and allows another refresh", () => {
     for (const reply of [
       { subtype: "error", error: "Unsupported request" },

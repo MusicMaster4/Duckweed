@@ -2,12 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   accessChoicesFor,
-  effortsFor,
-  findModelChoice,
   shortModelLabel,
   type AgentModelChoice,
   type AgentSessionState,
 } from "../../lib/agents/types";
+import { agentModelMenu } from "../../lib/agentModelMenu";
 import { AgentProviderIcon } from "./AgentProviderIcon";
 import { ProviderChoices } from "./ProviderPicker";
 
@@ -48,30 +47,25 @@ export function AgentControls({
   placement = "composer",
 }: Props) {
   const [menu, setMenu] = useState<MenuKind>(null);
-  const [highlighted, setHighlighted] = useState(0);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const models = session.models;
-  const selectedModel = session.nextModel ?? session.model;
-  const efforts = effortsFor({ model: selectedModel, models });
-  const requestedEffort = session.nextEffort ?? session.effort;
-  const selectedEffort = requestedEffort === "persistent" && models.length && !efforts.includes("persistent")
-    ? null
-    : requestedEffort;
+  const { model: selectedModel, effort: selectedEffort, efforts, choice } = agentModelMenu(session);
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
   const canPickEffort = efforts.length > 0;
   const canPickAccess = accessChoices.length > 0;
   const ended = session.status === "exited" || session.status === "error";
-  const showSearch = menu === "model" && models.length > SEARCH_THRESHOLD;
+  const showSearch = menu === "model" && (models.length > SEARCH_THRESHOLD || !!query);
   const withProviders = menu === "model" && allowProviderChange;
   const optionsRef = useRef<HTMLDivElement>(null);
 
   const allItems: MenuItem[] = useMemo(() => {
     if (menu === "model") {
-      const currentId = findModelChoice(selectedModel, models)?.id;
+      const currentId = choice?.id;
       return models.map((model) => {
         const label = model.label || shortModelLabel(model.id);
         const detail = model.resolvedModel ?? model.id;
@@ -106,7 +100,7 @@ export function AgentControls({
     models,
     efforts,
     accessChoices,
-    selectedModel,
+    choice,
     selectedEffort,
     session.accessMode,
   ]);
@@ -122,25 +116,26 @@ export function AgentControls({
     );
   }, [allItems, query, menu]);
 
-  useEffect(() => {
-    if (!menu) {
-      setQuery("");
-      return;
-    }
-    const currentIndex = items.findIndex((item) => item.current);
-    setHighlighted(currentIndex >= 0 ? currentIndex : 0);
-    if (showSearch) {
-      // Next frame so the input is mounted.
-      requestAnimationFrame(() => searchRef.current?.focus());
-    }
-  }, [menu, showSearch]);
+  // A background refresh may reorder choices while the user navigates.
+  // A removed highlight must never select a different model on Enter.
+  const highlighted = highlightedId !== null
+    ? items.findIndex(item => item.id === highlightedId)
+    : query ? 0 : Math.max(0, items.findIndex(item => item.current));
 
   useEffect(() => {
-    setHighlighted(0);
-  }, [query]);
+    setQuery("");
+    setHighlightedId(null);
+    if (menu !== "model" || !searchRef.current) return;
+    const frame = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [menu]);
 
   useEffect(() => {
-    if (!menu) return;
+    if (menu === "effort" && !canPickEffort) setMenu(null);
+  }, [menu, canPickEffort]);
+
+  useEffect(() => {
+    if (!menu || highlighted < 0) return;
     optionsRef.current?.children[highlighted]?.scrollIntoView({ block: "nearest" });
   }, [highlighted, menu, query]);
 
@@ -187,7 +182,9 @@ export function AgentControls({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlighted((current) => (current + step + items.length) % items.length);
+      const index = highlighted < 0 ? (step > 0 ? 0 : items.length - 1)
+        : (highlighted + step + items.length) % items.length;
+      setHighlightedId(items[index].id);
       return;
     }
     if (event.key === "Enter") {
@@ -198,13 +195,13 @@ export function AgentControls({
   };
 
   const modelLabel = selectedModel
-    ? displayModelLabel(selectedModel, models)
+    ? displayModelLabel(selectedModel, choice)
     : allowProviderChange
       ? session.label
       : canPickModel
         ? "Model"
         : null;
-  const modelWithoutEffort = findModelChoice(selectedModel, models)?.efforts.length === 0;
+  const modelWithoutEffort = choice?.efforts.length === 0;
   const effortLabel = modelWithoutEffort ? null : selectedEffort
     ? formatEffortLabel(selectedEffort)
     : canPickEffort
@@ -267,7 +264,10 @@ export function AgentControls({
           open={menu === "effort"}
           interactive={canPickEffort && !ended}
           pending={Boolean(session.nextEffort)}
-          onToggle={() => setMenu((current) => (current === "effort" ? null : "effort"))}
+          onToggle={() => {
+            if (menu !== "effort") onRefreshModels?.();
+            setMenu(current => current === "effort" ? null : "effort");
+          }}
         />
       )}
       {canPickAccess && (
@@ -301,7 +301,10 @@ export function AgentControls({
                 spellCheck={false}
                 placeholder="Search models…"
                 aria-label="Search models"
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setHighlightedId(null);
+                }}
               />
             </div>
           )}
@@ -323,7 +326,7 @@ export function AgentControls({
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    onMouseEnter={() => setHighlighted(index)}
+                    onMouseEnter={() => setHighlightedId(item.id)}
                     onMouseDown={event => event.preventDefault()}
                     onClick={() => pick(menu, item.id)}
                   >
@@ -404,11 +407,10 @@ function ControlTrigger({
   );
 }
 
-function displayModelLabel(current: string, models: AgentModelChoice[]): string {
-  const match = findModelChoice(current, models);
+function displayModelLabel(current: string, match: AgentModelChoice | undefined): string {
   // A fallback alias has no authoritative version. Preserve the explicit
   // model reported by the process until discovery resolves that alias.
-  if (match?.label && (match.resolvedModel || !/^claude-.*-\d/i.test(current))) return match.label;
+  if (match?.label && (match.id === current || match.resolvedModel || !/^claude-.*-\d/i.test(current))) return match.label;
   return shortModelLabel(current);
 }
 

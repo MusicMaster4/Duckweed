@@ -190,7 +190,7 @@ describe("mobile pairing continuity", () => {
     expect(desktop).toContain('item.kind === "assistant"');
     expect(desktop).toContain("streaming: item.streaming");
     expect(desktop).toContain("mobileAgentActivity(");
-    expect(desktop).toContain("mobileSlashCommands(session ?");
+    expect(desktop).toMatch(/commands:\s*isFocused\s*\?\s*mobileSlashCommands\(session\)\s*:\s*\[\]/);
     expect(worker).toContain("putSyncedConversation(message.workspace)");
     expect(store).toContain("fun putSyncedConversation(snapshot: WorkspaceSnapshot)");
   });

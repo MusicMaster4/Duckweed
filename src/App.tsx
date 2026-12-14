@@ -1354,7 +1354,7 @@ export default function App() {
                 : scheduledSendsRef.current.has(node.term) ? { targetLabel: scheduledSendsRef.current.get(node.term)!.targetLabel } : null,
               // Only serialize full slash-command/model catalogs for the focused tab.
               commands: isFocused
-                ? mobileSlashCommands(session ? { ...session, model: session.nextModel ?? session.model, effort: session.nextEffort ?? session.effort } : null)
+                ? mobileSlashCommands(session)
                 : [],
               activity: isFocused || !experience ? mobileAgentActivity(session?.items ?? [], isFocused ? 12 : 20) : [],
               conversation,
@@ -1633,6 +1633,7 @@ export default function App() {
               if (command.kind === "refresh") {
                 if (command.terminalId) {
                   mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
+                  agentSessions.refreshModels(command.terminalId);
                   mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
                   triggerWorkspaceRefresh = true;
                 } else {
@@ -1642,13 +1643,17 @@ export default function App() {
               } else if (command.kind === "agent_control" && command.terminalId) {
                 const session = agentSessions.get(command.terminalId);
                 if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
+                if (!session && (command.action === "model" || command.action === "effort")) {
+                  reject("The agent is unavailable. Reopen the thread before changing its settings.");
+                }
                 if (session) {
                   const action = command.action;
                   if (action === "interrupt") agentSessions.interrupt(command.terminalId);
                   else if (action === "new_chat" && session.status === "idle") await agentSessions.newChat(command.terminalId);
                   else if (action === "model" || action === "effort") {
-                    const choices = mobileSlashCommands({ ...session, model: session.nextModel ?? session.model }).find(row => row.name === `/${action}`)?.options ?? [];
+                    const choices = mobileSlashCommands(session).find(row => row.name === `/${action}`)?.options ?? [];
                     if (choices.some(choice => choice.value === command.value)) agentSessions.configure(command.terminalId, action, command.value!);
+                    else reject("That choice is no longer available. Reopen the picker and choose again.");
                   } else if (action === "history") {
                     try {
                       const rows = await mobileAgentHistory.list(session.agent, session.cwd);
