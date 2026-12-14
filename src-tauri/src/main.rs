@@ -20,6 +20,9 @@ mod ports;
 mod power;
 mod process_tree;
 mod project;
+mod project_catalog;
+mod project_describe;
+mod project_embeddings;
 mod pty;
 mod shell_integration;
 mod shells;
@@ -154,7 +157,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 11] = [
+const DURABLE_SETTING_KEYS: [&str; 13] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:usage:v1",
@@ -168,6 +171,8 @@ const DURABLE_SETTING_KEYS: [&str; 11] = [
     "duckweed:wellbeing:v1",
     // 70% pool cooldown history (greetings, ASCII, preparing, pulse patterns).
     "duckweed:cooldown-pools:v1",
+    "duckweed:project-settings:v1",
+    "duckweed:project-providers:v1",
     COMMAND_HISTORY_KEY,
 ];
 
@@ -491,6 +496,11 @@ async fn write_workspace_file(
 #[tauri::command]
 async fn git_branches(path: String) -> Result<Branches, String> {
     blocking(move || git::branches(&path)).await
+}
+
+#[tauri::command]
+async fn git_create_worktree(path: String, name: String) -> Result<ProjectInfo, String> {
+    blocking(move || git::create_worktree(&path, &name)).await
 }
 
 #[tauri::command]
@@ -1489,6 +1499,14 @@ fn main() {
             list_shells,
             home_dir,
             project_info,
+            project_catalog::project_availability,
+            project_catalog::project_digest,
+            project_describe::project_describe,
+            project_describe::project_describe_cancel,
+            project_embeddings::project_embedding_key_set,
+            project_embeddings::project_embedding_key_present,
+            project_embeddings::project_embed,
+            usage::project_usage,
             list_dir,
             workspace_paths,
             project_search,
@@ -1500,6 +1518,7 @@ fn main() {
             write_workspace_file,
             git_branches,
             git_checkout,
+            git_create_worktree,
             git_discard_all,
             git_diff_stats,
             git_diff,
@@ -1573,6 +1592,7 @@ fn main() {
         .on_window_event(|window, event| {
             // Make sure we never leave orphaned shells behind.
             if let tauri::WindowEvent::Destroyed = event {
+                project_describe::cancel_all();
                 if let Some(manager) = window.app_handle().try_state::<PtyManager>() {
                     manager.kill_all();
                 }

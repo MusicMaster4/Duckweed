@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseAgentLaunch, tokenize } from "./launch";
+import { freshAgentLaunch, parseAgentLaunch, tokenize } from "./launch";
 
 describe("tokenize", () => {
   test("keeps a quoted prompt as one word", () => {
@@ -245,5 +245,32 @@ describe("parseAgentLaunch", () => {
 
   test("refuses a second positional, which means a subcommand took an argument", () => {
     expect(parseAgentLaunch("claude something else")).toBeNull();
+  });
+});
+
+describe("new thread with the same settings", () => {
+  test("copies profile, wrapper and settings without conversation inputs or identity", () => {
+    const source = parseAgentLaunch("claude --profile team --model sonnet --effort high --resume 12345")!;
+    const forwardArgs = ["--profile", "team", "--session-id", "x", "--prompt=old", "--file", "input", "--fork-session"];
+    const launch = freshAgentLaunch({
+      ...source, prompt: "old", accessMode: "workspace", resume: true, resumeId: "12345",
+      env: { CLAUDE_CONFIG_DIR: "config" }, wrapperArgs: ["--openai"], forwardArgs,
+    });
+    expect(launch).toMatchObject({
+      agent: "claude", model: "sonnet", program: "claude", effort: "high", accessMode: "workspace",
+      args: [], forwardArgs: ["--profile", "team"], wrapperArgs: ["--openai"],
+      env: { CLAUDE_CONFIG_DIR: "config" }, prompt: null, resume: false, resumeId: null,
+    });
+    expect(forwardArgs).toHaveLength(8);
+  });
+
+  test("clears resume even for a launch using a wrapper or a provider conversation flag", () => {
+    for (const command of ["agy --conversation id", "codex --resume abc", "opencode --session prior", "claudex --continue"]) {
+      const next = freshAgentLaunch(parseAgentLaunch(command)!);
+      expect(next.resumeId).toBeNull();
+      expect(next.resume).toBeFalse();
+      expect(next.args).toEqual([]);
+      expect(next.forwardArgs).not.toContain("prior");
+    }
   });
 });

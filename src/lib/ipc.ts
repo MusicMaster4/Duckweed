@@ -16,6 +16,8 @@ import type {
 
 export const listShells = () => invoke<ShellInfo[]>("list_shells");
 export const homeDir = () => invoke<string>("home_dir");
+export const createWorktree = (path: string, name: string) =>
+  invoke<ProjectInfo>("git_create_worktree", { path, name });
 export const projectInfo = (path: string) => invoke<ProjectInfo>("project_info", { path });
 export const watchProject = (path: string | null) => invoke<void>("watch_project", { path });
 export const frontendReady = () => invoke<void>("frontend_ready");

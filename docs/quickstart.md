@@ -1,6 +1,6 @@
 # Duckweed quick start
 
-This is the shortest path from download to a useful multi-pane workspace.
+Start a project and run multiple threads in one window.
 
 ## Before you open Duckweed
 
@@ -30,21 +30,36 @@ is for trying changes earlier and may be rougher.
 
 ## Make a first workspace
 
-1. Open Duckweed and choose your project folder.
-2. Leave the first pane as a normal shell.
-3. Press `Ctrl+Shift+D` to split right, or `Ctrl+Shift+E` to split down.
-4. Start your coding agent in the new pane.
-5. Add another pane for tests, logs, or a second agent when the task needs it.
-6. Press `Ctrl+Shift+G` to review the complete uncommitted Git diff.
+1. Click or drop a folder on **Projects** to start a terminal.
+2. Run a command or choose your coding agent from **Terminal** below the input.
+3. Send a message. Duckweed returns to Projects while the agent works.
+4. Press `Ctrl+Shift+D` for a fresh conversation with the last settings or
+   `Ctrl+Shift+E` for a terminal in that folder.
+5. Open a red thread to read its result. Use `Ctrl+Shift+J` to search open
+   threads, `Ctrl+Shift+G` to review changes or `Ctrl+Shift+N` to return to Projects.
 
-You can drag panes, resize them, swap them, or zoom the focused pane. Open
-`Ctrl+Shift+P` for projects, shells, panes, settings, and updates. Layouts and
-settings are saved locally so the next session starts where you left off.
+Use **Inbox** to work through results. New arrivals leave your current thread
+open. A read result stays for 30 minutes after you leave. Reply to move to
+the next item right away.
+
+To find a folder again, search **Projects** by name or purpose. Right-click
+a folder to see its description and local usage. **Settings > Projects**
+controls background descriptions, which use your agent quota by default.
+Optional multilingual semantic search uses an OpenRouter key and may incur
+charges. [See what data is sent](../README.md#project-search-and-privacy).
+
+To change agents, click the model name in the composer. The original thread
+stays available. Review or remove the attached context before sending the
+next message.
+
+Click a folder icon in the sidebar to choose its color. Use the clock in the
+title bar to schedule a message or send a draft when another agent finishes.
+Open **Power watch** to sleep or shut down the computer when work is done.
 
 ## Agent interface
 
 Duckweed can show a native interface for supported local launches, including
-Claude Code, Codex CLI, Cursor Agent, Grok CLI, and OpenCode. The original CLI
+Claude Code, Codex CLI, Antigravity, Cursor Agent, Grok CLI, and OpenCode. The original CLI
 still runs on your computer and keeps its own authentication and provider
 configuration.
 

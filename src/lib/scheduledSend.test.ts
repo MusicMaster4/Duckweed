@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deliverDueSends, deliverDueMessageQueues } from "./scheduledSend";
+import { deliverDueSends, deliverDueMessageQueues, matchesRepeatDestination, validRepeat } from "./scheduledSend";
 
 describe("recovered timed messages", () => {
   test("sends an overdue message after restart and keeps future messages", () => {
@@ -52,5 +52,37 @@ describe("independent scheduled messages", () => {
     expect(remaining.get("blocked")).toHaveLength(2);
     expect(remaining.has("ready")).toBe(false);
     expect(deliverDueMessageQueues(remaining, 5000, () => true).size).toBe(0);
+  });
+});
+
+describe("recurring agent messages", () => {
+  const repeat = { agent: "claude", sessionId: "original", remaining: 2, minutes: 60 };
+  const send = { id: "r", at: 20, text: "Continue", repeat };
+  test("one delivery after sleep, then a full interval and a finite stop", () => {
+    const now = 28_800_000;
+    const first = deliverDueMessageQueues(new Map([["p", [send]]]), now, () => true);
+    expect(first.get("p")).toEqual([{ ...send, at: now + 3_600_000, repeat: { ...repeat, remaining: 1 } }]);
+    expect(deliverDueMessageQueues(first, now + 1, () => true)).toEqual(first);
+    expect(deliverDueMessageQueues(first, now + 3_600_000, () => true).size).toBe(0);
+    expect(repeat.remaining).toBe(2);
+  });
+
+  test("a series cannot reach a shell, another agent or a different conversation", () => {
+    expect(matchesRepeatDestination(send, null)).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "codex", sessionId: "original" })).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "claude", sessionId: "other" })).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "claude", sessionId: "original" })).toBeTrue();
+    expect(matchesRepeatDestination({ at: 1 }, null)).toBeTrue();
+    const queues = new Map([["p", [send, { at: 40, text: "Next" }]]]);
+    expect(deliverDueMessageQueues(queues, 60, (_, entry) =>
+      matchesRepeatDestination(entry, null) ? true : "paused").get("p")).toEqual([send]);
+  });
+
+  test("rejects unbounded, empty and malformed schedules", () => {
+    expect(validRepeat({ ...send, text: " " })).toBeFalse();
+    for (const invalid of [{ remaining: 25 }, { remaining: 0 }, { remaining: 1.5 },
+      { minutes: 1 }, { minutes: Infinity }, { sessionId: "" }]) {
+      expect(validRepeat({ ...send, repeat: { ...repeat, ...invalid } })).toBeFalse();
+    }
   });
 });

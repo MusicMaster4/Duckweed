@@ -21,6 +21,7 @@
 //! need and keeps the index small enough to rewrite cheaply.
 
 pub mod pricing;
+mod projects;
 pub mod quota;
 pub mod sources;
 
@@ -105,6 +106,9 @@ struct Row {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct FileIndex {
+    /// Lazy so normal usage scans never pay to open old transcript headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<projects::Origin>,
     mtime: i64,
     size: u64,
     /// Bytes already consumed; always 0 for rewritten formats.
@@ -286,26 +290,29 @@ struct Job {
     size: u64,
 }
 
-/// Bring the index up to date and summarize it.
-///
-/// `emit` is called with `(files_done, files_total)` as parsing progresses so
-/// the first scan — which really does read every byte of every transcript —
-/// can show progress instead of appearing hung.
-pub fn scan(
+/// Shared local pass for both the usage dashboard and project previews.
+/// In particular, a project preview must never trigger quota/network calls.
+struct LocalScan<'a> {
+    guard: std::sync::MutexGuard<'a, Option<Index>>,
+    jobs: Vec<Job>,
+    per_agent_files: HashMap<&'static str, u32>,
+    latest_codex: Option<(i64, PathBuf)>,
+    stats: ScanStats,
+    index_dirty: bool,
+}
+
+fn scan_local<'a>(
     home: &Path,
     index_path: &Path,
-    overrides: &Overrides,
-    state: &UsageState,
-    query: &Query,
+    state: &'a UsageState,
+    refresh: bool,
+    recent_cutoff: i64,
     emit: &(dyn Fn(u32, u32) + Sync),
-) -> Result<Snapshot, String> {
-    let started = Instant::now();
-    let now = now_ms();
-    let recent_cutoff = now - RECENT_DAYS * DAY_MS;
+) -> Result<LocalScan<'a>, String> {
     let mut index_dirty = !index_path.is_file();
 
     let mut guard = state.inner.lock().map_err(|_| "usage index poisoned")?;
-    if guard.is_none() || query.refresh {
+    if guard.is_none() || refresh {
         let loaded = load_index(index_path);
         *guard = Some(loaded);
     }
@@ -429,9 +436,13 @@ pub fn scan(
         let entry = index.files.entry(job.key.clone()).or_default();
         if matches!(job.plan, Plan::Full) {
             // Replacing the file wholesale: drop what it previously claimed.
+            entry.origin = None;
             entry.rows.clear();
             entry.ids.clear();
             entry.last_at = 0;
+        } else if entry.origin.as_ref().is_some_and(|o| o.path.is_empty()) {
+            // A previously empty session may now have a complete header.
+            entry.origin = None;
         }
         entry.mtime = job.mtime;
         entry.size = job.size;
@@ -474,6 +485,67 @@ pub fn scan(
         }
         entry.rows.extend(fresh.into_values());
     }
+
+    Ok(LocalScan {
+        guard,
+        jobs,
+        per_agent_files,
+        latest_codex,
+        stats,
+        index_dirty,
+    })
+}
+
+fn persist(
+    index_path: &Path,
+    index: &mut Index,
+    mut index_dirty: bool,
+    recent_cutoff: i64,
+    now: i64,
+) {
+    index_dirty |= compact(index, recent_cutoff, now);
+    if index_dirty {
+        if let Err(error) = save_index(index_path, index) {
+            // A cache we could not write only costs time on the next scan.
+            eprintln!("duckweed: could not save usage index: {error}");
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn project_usage(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UsageState>,
+) -> Result<Vec<projects::ProjectRow>, String> {
+    let (index_path, _) = crate::usage_paths(&app);
+    let state = state.inner().clone();
+    crate::blocking(move || projects::scan(&crate::home_path(), &index_path, &state)).await
+}
+
+/// Bring the index up to date and summarize it.
+///
+/// `emit` is called with `(files_done, files_total)` as parsing progresses so
+/// the first scan can report progress while reading every transcript.
+pub fn scan(
+    home: &Path,
+    index_path: &Path,
+    overrides: &Overrides,
+    state: &UsageState,
+    query: &Query,
+    emit: &(dyn Fn(u32, u32) + Sync),
+) -> Result<Snapshot, String> {
+    let started = Instant::now();
+    let now = now_ms();
+    let recent_cutoff = now - RECENT_DAYS * DAY_MS;
+    let LocalScan {
+        mut guard,
+        jobs,
+        per_agent_files,
+        latest_codex,
+        mut stats,
+        index_dirty,
+    } = scan_local(home, index_path, state, query.refresh, recent_cutoff, emit)?;
+    let index = guard.as_mut().expect("index just populated");
 
     // --- aggregate --------------------------------------------------------
     // Path prefix per job so a row can be traced back to its agent.
@@ -645,14 +717,7 @@ pub fn scan(
         &duty,
     );
 
-    // --- persist ----------------------------------------------------------
-    index_dirty |= compact(index, recent_cutoff, now);
-    if index_dirty {
-        if let Err(error) = save_index(index_path, index) {
-            // A cache we could not write only costs time on the next scan.
-            eprintln!("duckweed: could not save usage index: {error}");
-        }
-    }
+    persist(index_path, index, index_dirty, recent_cutoff, now);
 
     stats.duration_ms = started.elapsed().as_millis() as u64;
     let mut unpriced: Vec<String> = unpriced.into_iter().collect();
@@ -1540,6 +1605,7 @@ mod tests {
         index.files.insert(
             "f".into(),
             FileIndex {
+                origin: None,
                 mtime: 5,
                 size: 9,
                 offset: 9,

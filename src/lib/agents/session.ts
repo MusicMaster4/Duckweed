@@ -46,7 +46,7 @@ import {
 } from "./events";
 import { hasActiveSubagents } from "./subagents";
 import { latest as latestSession, transcript as sessionTranscript } from "./history";
-import { AGENT_PROGRAMS, type AgentLaunch } from "./launch";
+import { AGENT_PROGRAMS, freshAgentLaunch, type AgentLaunch } from "./launch";
 import {
   CLAUDE_AI_LOGIN_SHADOWED_NOTICE,
   claudeChromeArgs,
@@ -242,6 +242,7 @@ function checkpoint(session: Session): void {
     cwd: session.state.cwd,
     sessionId,
     draft: session.draft,
+    continuation: session.state.continuation,
     images: session.draftImages,
     history: session.promptHistory,
     queued: [
@@ -482,6 +483,13 @@ export function setDraft(termId: string, text: string): void {
   if (!session || session.draft === text) return;
   session.draft = text;
   checkpoint(session);
+}
+
+export function setContinuation(termId: string, continuation?: AgentSessionState["continuation"]) {
+  const session = sessions.get(termId);
+  if (!session || session.state.continuation === continuation) return;
+  session.state = { ...session.state, continuation };
+  notifyNow(session);
 }
 
 export function getDraftImages(termId: string): AgentImageAttachment[] {
@@ -1544,6 +1552,26 @@ function handleExit(session: Session, code: number | null, reconnectRequested: b
   notifyNow(session);
 }
 
+export function freshLaunch(termId: string): AgentLaunch | null {
+  const session = sessions.get(termId);
+  if (!session) return null;
+  const { state, preparing } = session;
+  return freshAgentLaunch({
+    ...session.launch,
+    model: state.nextModel ?? preparing?.model ?? state.model,
+    effort: state.nextEffort ?? preparing?.effort ?? state.effort,
+    accessMode: state.accessMode,
+    serviceTier: state.serviceTier,
+  });
+}
+
+export interface ThreadLaunchOptions {
+  images?: AgentImageAttachment[];
+  continuation?: AgentSessionState["continuation"];
+  exactSettings?: boolean;
+  onPromptAccepted?: (termId: string) => void;
+}
+
 /**
  * Replace a terminal's shell command with a live agent session.
  *
@@ -1557,7 +1585,11 @@ export async function start(
   launch: AgentLaunch,
   cwd: string,
   recovery?: AgentRecovery,
-  options: { preserveCodexWork?: boolean } = {},
+  options: ThreadLaunchOptions & {
+    preserveCodexWork?: boolean;
+    initialDraft?: string;
+    keepOnError?: boolean;
+  } = {},
 ): Promise<string | null> {
   const replacing = sessions.get(termId);
   if (replacing && !replacing.disposed) return null;
@@ -1575,11 +1607,11 @@ export async function start(
 
   // Explicit launch flags win field by field and become the next remembered
   // choice. Everything omitted inherits the last choice for this exact CLI.
-  rememberPreferences(launch, {
+  if (!options.exactSettings) rememberPreferences(launch, {
     ...(launch.model ? { model: launch.model } : {}),
     ...(launch.effort ? { effort: launch.effort } : {}),
   });
-  launch = recovery ? launch : withRememberedPreferences(launch);
+  if (!recovery && !options.exactSettings) launch = withRememberedPreferences(launch);
 
   const definition = AGENTS[launch.agent];
   let adapter = createAdapter(launch.agent);
@@ -1638,8 +1670,8 @@ export async function start(
     protocolWriter,
     reconnecting: false,
     connectionError: null,
-    draft: recovery?.draft ?? "",
-    draftImages: recovery?.images ?? [],
+    draft: recovery?.draft ?? options.initialDraft ?? "",
+    draftImages: recovery?.images ?? options.images ?? [],
     promptHistory: recovery?.history ?? [],
     pendingResume: startupResume,
     restoring: !!startupResume,
@@ -1664,6 +1696,7 @@ export async function start(
       agent: launch.agent,
       program: launch.program,
       label: presentation.label,
+      continuation: recovery?.continuation ?? options.continuation,
       mark: presentation.mark,
       accent: presentation.accent,
       status: "starting",
@@ -1672,7 +1705,7 @@ export async function start(
       cwd,
       model: seedModel,
       effort: launch.effort,
-      serviceTier: recovery?.serviceTier ?? null,
+      serviceTier: recovery?.serviceTier ?? launch.serviceTier ?? null,
       accessMode: launch.accessMode ?? "default",
       // Live model lists from the adapter replace this; Claude/Claudex start
       // with their known aliases so the picker works before the first turn.
@@ -1821,8 +1854,9 @@ export async function start(
     // HTTP upgrade. It shares the same retry budget as an established pipe.
     if (options.preserveCodexWork &&
         /Could not connect to the shared Codex service|Codex .* timed out/.test(String(error)) && reconnect(session)) return null;
-    if (recovery) {
-      emit(session, { type: "status", status: "error", error: `Could not restore agent: ${String(error)}` });
+    if (recovery || options.keepOnError) {
+      const action = recovery ? "restore" : "start";
+      emit(session, { type: "status", status: "error", error: `Could not ${action} agent: ${String(error)}` });
       return null;
     }
     sessions.delete(termId);
@@ -1886,7 +1920,7 @@ export async function start(
     });
   }
 
-  if (launch.prompt) submit(termId, launch.prompt);
+  if (launch.prompt && submit(termId, launch.prompt)) options.onPromptAccepted?.(termId);
   return null;
 }
 

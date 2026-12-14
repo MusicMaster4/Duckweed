@@ -17,8 +17,7 @@ const NAMED_AGENTS = 4;
 const QUOTA_RANGE_DAYS = 7;
 
 interface Props {
-  tabs: number;
-  panes: number;
+  threads: number;
   projects: number;
 }
 
@@ -107,7 +106,7 @@ function Row({ label, value, hint }: { label: string; value: string; hint?: stri
   );
 }
 
-export function StatisticsTool({ tabs, panes, projects }: Props) {
+export function StatisticsTool({ threads, projects }: Props) {
   const [now, setNow] = useState(Date.now());
   /** The pace is an average, so a second-by-second redraw is only noise. */
   const [paceAt, setPaceAt] = useState(now);
@@ -255,9 +254,8 @@ export function StatisticsTool({ tabs, panes, projects }: Props) {
             <span className="statistics-card-title">Workspace</span>
           </header>
           <ul className="statistics-rows">
-            <Row label="Tabs" value={String(tabs)} />
-            <Row label="Panes" value={String(panes)} />
-            <Row label="Projects" value={String(projects)} hint="Folders open in a tab" />
+            <Row label="Threads" value={String(threads)} />
+            <Row label="Projects" value={String(projects)} hint="Open folders" />
             <Row
               label="Listening ports"
               value={servers === null ? "..." : String(servers)}

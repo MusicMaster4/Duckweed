@@ -13,6 +13,8 @@ export interface ScheduledSend {
   triggered?: boolean;
 }
 
+export const REPEAT_MINUTES = [5, 15, 30, 60, 120, 240, 1440] as const;
+
 /** One independent message, or a legacy live draft, to submit at a local time. */
 export interface TimedSend {
   at: number;
@@ -20,6 +22,24 @@ export interface TimedSend {
   text?: string;
   images?: import("./agents/types").AgentImageAttachment[];
   source?: "terminal" | "custom";
+  /** A finite series belongs to a provider conversation, never its underlying shell. */
+  repeat?: { minutes: number; remaining: number; agent: string; sessionId: string };
+}
+
+export function validRepeat(send: TimedSend): boolean {
+  const repeat = send.repeat;
+  return repeat === undefined || Boolean(repeat && typeof send.text === "string" && send.text.trim() &&
+    typeof repeat.agent === "string" && repeat.agent && typeof repeat.sessionId === "string" && repeat.sessionId &&
+    Number.isInteger(repeat.minutes) && repeat.minutes >= 5 && repeat.minutes <= 1440 &&
+    Number.isInteger(repeat.remaining) && repeat.remaining >= 1 && repeat.remaining <= 24);
+}
+
+export function matchesRepeatDestination(
+  send: TimedSend,
+  session: { agent: string; sessionId: string | null } | null,
+) {
+  return !send.repeat || (validRepeat(send) && session?.agent === send.repeat.agent &&
+    session.sessionId === send.repeat.sessionId);
 }
 
 export type SubmitDelivery = "default" | "alternate";
@@ -41,18 +61,34 @@ export function deliverDueSends(
 export function deliverDueMessageQueues(
   queues: ReadonlyMap<string, TimedSend[]>,
   now: number,
-  deliver: (termId: string, send: TimedSend) => boolean,
+  deliver: (termId: string, send: TimedSend) => boolean | "paused",
 ): Map<string, TimedSend[]> {
   const remaining = new Map(queues);
   for (const [termId, messages] of queues) {
     const ordered = [...messages].sort((a, b) => a.at - b.at);
-    let delivered = 0;
+    const pending: TimedSend[] = [];
+    let changed = false;
+    let blocked = false;
     for (const send of ordered) {
-      if (send.at > now || !deliver(termId, send)) break;
-      delivered++;
+      const result = !blocked && send.at <= now ? deliver(termId, send) : false;
+      if (result !== true) {
+        // A repeat tied to another conversation cannot block the current one.
+        if (result !== "paused") blocked = true;
+        pending.push(send);
+        continue;
+      }
+      changed = true;
+      if (send.repeat && validRepeat(send) && send.repeat.remaining > 1) {
+        // Skip missed intervals after sleep. Never send a burst to catch up.
+        pending.push({
+          ...send,
+          at: now + send.repeat.minutes * 60_000,
+          repeat: { ...send.repeat, remaining: send.repeat.remaining - 1 },
+        });
+      }
     }
-    if (!delivered) continue;
-    const pending = ordered.slice(delivered);
+    if (!changed) continue;
+    pending.sort((a, b) => a.at - b.at);
     if (pending.length) remaining.set(termId, pending);
     else remaining.delete(termId);
   }

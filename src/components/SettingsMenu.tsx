@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { AutomaticApprovalDialog } from "./AutomaticApprovalDialog";
 import { automaticApprovalDeadline, type AutomaticApproval } from "../lib/agents/automaticApproval";
+import { ProjectSettings, type ProjectSettingsProps } from "./ProjectSettings";
 import { UsagePanel } from "./UsagePanel";
 import { MobileNotificationsSettings } from "./MobileNotificationsSettings";
 import {
@@ -22,6 +23,7 @@ import type { Channel } from "../lib/version";
 interface Props {
   /** False while the settings tab exists but another tab is selected. */
   active?: boolean;
+  projectSettings?: ProjectSettingsProps;
   fontSize: number;
   inputMode: InputMode;
   highlight: boolean;
@@ -136,6 +138,7 @@ type SettingsSection =
   | "General"
   | "Appearance"
   | "Agents"
+  | "Projects"
   | "Terminal"
   | "Usage"
   | "Wellbeing"
@@ -149,6 +152,7 @@ const lastSettingsScroll: Record<SettingsSection, number> = {
   General: 0,
   Appearance: 0,
   Agents: 0,
+  Projects: 0,
   Terminal: 0,
   Usage: 0,
   Wellbeing: 0,
@@ -157,6 +161,7 @@ const lastSettingsScroll: Record<SettingsSection, number> = {
 
 export function SettingsMenu({
   active = true,
+  projectSettings,
   fontSize,
   inputMode,
   highlight,
@@ -198,7 +203,9 @@ export function SettingsMenu({
   onShell,
   onCheckUpdates,
 }: Props) {
-  const [section, setSectionState] = useState<SettingsSection>(lastSettingsSection);
+  const [section, setSectionState] = useState<SettingsSection>(
+    lastSettingsSection === "Projects" && !projectSettings ? "General" : lastSettingsSection,
+  );
   const [query, setQuery] = useState("");
   const [suggestionsCleared, setSuggestionsCleared] = useState(false);
   const [automaticApprovalOpen, setAutomaticApprovalOpen] = useState(false);
@@ -251,15 +258,15 @@ export function SettingsMenu({
     (section === "General" || section === "Appearance" || searching) &&
     (matches("appearance font size terminal text command editor") ||
       matches("syntax highlighting colour commands plain terminal output") ||
-      matches("tint workspace background active tab colour frame status bar") ||
-      matches("completion highlights finished process unread tab outline rose") ||
+      matches("tint workspace background active project color frame status bar") ||
+      matches("completion highlights finished process unread thread") ||
       matches("completion sound audio cue process agent finished"));
   const showTerminal =
     (section === "General" || section === "Terminal" || searching) &&
     (matches("terminal command editor compose commands grid type directly") ||
       matches("default shell system powershell") ||
       matches(
-        "confirm close running process warn quit tab pane don't show again dont show",
+        "confirm close running process warn quit thread don't show again dont show",
       ) ||
       matches(
         "explorer open duckweed in new tab folder right click context menu shell integration",
@@ -285,6 +292,10 @@ export function SettingsMenu({
   const showUsage = section === "Usage" && !searching;
   const usageHit =
     searching && matches("usage statistics cost tokens spend quota limits agents models pricing");
+  const showProjects = projectSettings && section === "Projects" && !searching;
+  const projectsHit = projectSettings && searching && matches(
+    "projects project indexing index new folders in the background saved projects project descriptions project search search by meaning across languages multilingual semantic search embeddings openrouter api key qwen",
+  );
   const showWellbeing =
     (section === "Wellbeing" || searching) &&
     (matches("wellbeing health daily usage time limit focus lock lockout hours") ||
@@ -292,6 +303,9 @@ export function SettingsMenu({
       matches(
         "automatic approvals unattended agents permission requests risk damage destructive",
       ));
+  const sections: SettingsSection[] = [
+    "General", "Appearance", "Agents", "Projects", "Terminal", "Usage", "Wellbeing", "About",
+  ];
   const visibleTitle = searching ? "Search results" : section;
 
   // When the host is about to hide, lock in the current scroll before the
@@ -372,7 +386,7 @@ export function SettingsMenu({
           />
         </label>
         <nav aria-label="Settings sections">
-          {(["General", "Appearance", "Agents", "Terminal", "Usage", "Wellbeing", "About"] as const).map((item) => (
+          {sections.filter((item) => item !== "Projects" || projectSettings).map((item) => (
             <button
               key={item}
               type="button"
@@ -386,7 +400,6 @@ export function SettingsMenu({
             </button>
           ))}
         </nav>
-        <div className="settings-sidebar-foot">duckweed</div>
       </aside>
 
       <main
@@ -397,7 +410,6 @@ export function SettingsMenu({
       >
         <div className={`settings-content-inner${showUsage ? " is-wide" : ""}`}>
           <header className="settings-content-header">
-            <span>Settings</span>
             <h1>{visibleTitle}</h1>
           </header>
 
@@ -422,6 +434,28 @@ export function SettingsMenu({
           )}
 
           {showUsage && <UsagePanel openAgentCount={openAgentCount} />}
+
+          {projectsHit && (
+            <section className="settings-section">
+              <h2>Projects</h2>
+              <button
+                type="button"
+                className="settings-row settings-action"
+                onClick={() => {
+                  setQuery("");
+                  setSection("Projects");
+                }}
+              >
+                <span className="settings-copy">
+                  <strong>Project indexing and search</strong>
+                  <span>Background descriptions, multilingual search and OpenRouter API key</span>
+                </span>
+                <small className="settings-value">Open</small>
+              </button>
+            </section>
+          )}
+
+          {showProjects && <ProjectSettings {...projectSettings} />}
 
           {showWellbeing && (
             <>
@@ -571,7 +605,7 @@ export function SettingsMenu({
                   <SettingsToggle enabled={highlight} />
                 </button>
               )}
-              {matches("tint workspace background active tab colour frame status bar") && (
+              {matches("tint workspace background active project color frame status bar") && (
                 <button
                   type="button"
                   className="settings-row settings-action"
@@ -579,12 +613,12 @@ export function SettingsMenu({
                 >
                   <span className="settings-copy">
                     <strong>Tint workspace background</strong>
-                    <span>Use the active tab colour in the workspace frame and status bar</span>
+                    <span>Use the active project color in the workspace frame and status bar</span>
                   </span>
                   <SettingsToggle enabled={tintWorkspaceWithTabColor} />
                 </button>
               )}
-              {matches("completion highlights finished process unread tab outline rose") && (
+              {matches("completion highlights finished process unread thread") && (
                 <button
                   type="button"
                   className="settings-row settings-action"
@@ -675,7 +709,7 @@ export function SettingsMenu({
                     <strong>Automatically allow everything</strong>
                     <span>
                       {automaticApproval === null
-                        ? "Allow agent permission requests after 1 second across all tabs"
+                        ? "Allow agent permission requests after 1 second across all threads"
                         : automaticApproval === "until-disabled"
                           ? "Enabled until you turn it off. Click to disable"
                           : `Enabled until ${new Date(automaticApproval).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}. Click to disable`}
@@ -761,7 +795,7 @@ export function SettingsMenu({
                 </label>
               )}
               {matches(
-                "confirm close running process warn quit tab pane don't show again dont show",
+                "confirm close running process warn quit thread don't show again dont show",
               ) && (
                 <button
                   type="button"
@@ -770,7 +804,7 @@ export function SettingsMenu({
                 >
                   <span className="settings-copy">
                     <strong>Confirm before closing</strong>
-                    <span>Warn when a pane, tab, or the window still has a process running</span>
+                    <span>Warn when a thread or the window still has a process running</span>
                   </span>
                   <SettingsToggle enabled={confirmCloseRunning} />
                 </button>
@@ -856,6 +890,8 @@ export function SettingsMenu({
             !showAbout &&
             !showUsage &&
             !showWellbeing &&
+            !showProjects &&
+            !projectsHit &&
             !usageHit && (
             <div className="settings-empty">
               <strong>No settings found</strong>

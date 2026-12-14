@@ -848,6 +848,19 @@ describe("codex adapter", () => {
     });
   });
 
+  test("a fresh thread inherits Fast Mode and the selected effort without resuming", async () => {
+    const h = harness({ serviceTier: "priority", model: "gpt-5.6-sol", effort: "medium" });
+    await h.handshake();
+    expect(h.sent.find(frame => frame.method === "thread/start")).toMatchObject({
+      params: { serviceTier: "priority", model: "gpt-5.6-sol", cwd: "H:/project" },
+    });
+    expect(h.sent.some(frame => frame.method === "thread/resume")).toBeFalse();
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "turn/start", params: { effort: "medium", serviceTier: "priority" },
+    });
+  });
+
   test("keeps the current reasoning effort when toggling Fast Mode", async () => {
     const h = harness();
     await h.handshake();

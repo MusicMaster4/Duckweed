@@ -1,0 +1,174 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { ProjectProvider } from "./projectProviders";
+import type { ProjectSearchEntry } from "./projectSearch";
+import { projectKey } from "./threads";
+
+export type Availability = "available" | "missing" | "unavailable";
+
+export interface ProjectEntry extends ProjectSearchEntry {
+  status?: Availability;
+  indexedAt?: number;
+  attemptedAt?: number;
+  agent?: string;
+  model?: string;
+  fileCount?: number;
+  truncated?: boolean;
+  embedding?: Float32Array;
+  embeddingVersion?: string;
+}
+
+export interface ProjectCatalog {
+  entries: ReadonlyMap<string, ProjectEntry>;
+  openThreads: ReadonlyMap<string, number>;
+  search: (query: string) => string[];
+  setQuery: (query: string) => void;
+  refresh: (path: string) => void;
+  enabled: boolean;
+}
+
+interface ProjectDigest {
+  digest: string;
+  readme?: string;
+  fileCount: number;
+  truncated: boolean;
+  languages: { name: string; count: number }[];
+}
+
+// A record per project keeps potentially large vectors and descriptions out of
+// the settings snapshot. Never persist raw digests, prompts or transient status.
+let database: Promise<IDBDatabase> | undefined;
+function openDatabase() {
+  return database ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("duckweed-projects", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("projects", { keyPath: "key" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => reject(new Error("Project cache unavailable"));
+  });
+}
+
+export async function loadEntries(): Promise<Map<string, ProjectEntry>> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction("projects").objectStore("projects").getAll();
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(new Map(request.result.map(({ key, entry }) => [key, entry])));
+  });
+}
+
+export async function saveEntry(key: string, { status: _status, ...entry }: ProjectEntry) {
+  const db = await openDatabase();
+  const transaction = db.transaction("projects", "readwrite");
+  transaction.objectStore("projects").put({ key, entry });
+  return new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+export function projectDescription(output: string) {
+  const [body, terms] = output.trim().split(/(?:^|\n)\s*Search terms:\s*/i, 2);
+  const description = body.trim();
+  if (!description || /^(?:error\b|exception\b|failed\b|unauthorized\b|rate limit\b|not logged in|authentication (?:failed|required)|[{\[]|`{3})/i.test(description) ||
+      !/\p{Letter}/u.test(description) || description.includes("\u0000")) return;
+  const words = description.split(/\s+/, 1001);
+  return {
+    description: words.length > 1000 ? words.slice(0, 1000).join(" ") : description,
+    keywords: terms?.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean).slice(0, 100),
+  };
+}
+
+type Write = (key: string, changes: ProjectEntry) => void;
+
+// One detached CLI job at a time. A missing provider waits for actual user
+// activity, never guessing a subscription. An exhausted list only retries on
+// an explicit refresh.
+export class ProjectIndexer {
+  private pending = new Map<string, string>();
+  private waiting = new Map<string, string>();
+  private attempted = new Set<string>();
+  private providers: ProjectProvider[] = [];
+  private active?: { key: string; jobId?: string };
+  private stopped = false;
+
+  constructor(private write: Write, private ipc = invoke) {}
+
+  setProviders = (providers: ProjectProvider[]) => {
+    this.providers = providers;
+    if (!providers.length) return;
+    for (const [key, path] of this.waiting) this.pending.set(key, path);
+    this.waiting.clear();
+    void this.next();
+  };
+
+  enqueueMissing(paths: readonly string[], entries: ReadonlyMap<string, ProjectEntry>) {
+    for (const path of paths) {
+      const entry = entries.get(projectKey(path));
+      if (!entry?.description?.trim() && entry?.attemptedAt == null) this.enqueue(path);
+    }
+  }
+
+  enqueue(path: string, force = false) {
+    const key = projectKey(path);
+    if (this.stopped || !key || this.active?.key === key || (!force && this.attempted.has(key))) return;
+    this.attempted.add(key);
+    this.waiting.delete(key);
+    this.pending.set(key, path);
+    void this.next();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.pending.clear();
+    this.waiting.clear();
+    const jobId = this.active?.jobId;
+    if (jobId) void this.ipc("project_describe_cancel", { jobId }).catch(() => {});
+  }
+
+  private async next() {
+    if (this.stopped || this.active || !this.pending.size) return;
+    const [key, path] = this.pending.entries().next().value!;
+    this.pending.delete(key);
+    this.active = { key };
+    try {
+      const [status] = await this.ipc<Availability[]>("project_availability", { paths: [path] });
+      if (this.stopped) return;
+      this.write(key, { status });
+      if (status !== "available") {
+        this.attempted.delete(key);
+        return;
+      }
+      const { digest, readme, fileCount, languages, truncated } = await this.ipc<ProjectDigest>("project_digest", { path });
+      if (this.stopped) return;
+      this.write(key, { fileCount, languages, truncated, readme });
+      if (!digest) return;
+      if (!this.providers.length) {
+        this.waiting.set(key, path);
+        return;
+      }
+      for (const { agent, program, model } of this.providers) {
+        if (this.stopped) return;
+        const jobId = this.active.jobId = crypto.randomUUID();
+        const result = await this.ipc<string>("project_describe", {
+          request: { jobId, agent, program, model, digest },
+        }).catch(() => "");
+        if (this.stopped) return;
+        const description = typeof result === "string" && projectDescription(result);
+        if (!description) continue;
+        this.write(key, {
+          ...description, indexedAt: Date.now(), agent, model: model ?? undefined,
+          embedding: undefined, embeddingVersion: undefined,
+        });
+        return;
+      }
+      // Only a completed provider round counts. A cancelled job, missing
+      // folder or absent provider can still be picked up on a later launch.
+      this.write(key, { attemptedAt: Date.now() });
+    } catch {
+      // An unreadable folder or failed scan must not stall the rest of the queue.
+      this.attempted.delete(key);
+    } finally {
+      this.active = undefined;
+      void this.next();
+    }
+  }
+}

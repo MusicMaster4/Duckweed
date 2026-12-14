@@ -2241,10 +2241,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     try {
       currentModel = ctx.launch.model;
       currentEffort = ctx.launch.effort;
-      currentServiceTier = null;
+      currentServiceTier = ctx.launch.serviceTier ?? null;
       currentAccess = ctx.launch.accessMode ?? "default";
       const startParams = {
         cwd: ctx.cwd,
+        ...serviceTierParamsFor(currentModel),
         ...threadAccessParams(currentAccess),
         ...(currentModel ? { model: currentModel } : {}),
       };
@@ -2283,7 +2284,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       modelProvider = asString(thread.modelProvider);
       currentModel = ctx.launch.model ?? asString(thread.model) ?? currentModel;
       currentEffort = ctx.launch.effort ?? asString(thread.reasoningEffort) ?? currentEffort;
-      currentServiceTier = asString(thread.serviceTier);
+      currentServiceTier = asString(thread.serviceTier) ?? currentServiceTier;
       ctx.emit({
         type: "session",
         sessionId: asString(started.sessionId) ?? threadId,

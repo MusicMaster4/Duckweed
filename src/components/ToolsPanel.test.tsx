@@ -8,7 +8,9 @@ import type { AppPort } from "../lib/ipc";
 import { PowerWatchTool } from "./PowerWatchTool";
 import { PromptsTool } from "./PromptsTool";
 import { StatisticsTool } from "./StatisticsTool";
-import { TitleBar } from "./TitleBar";
+import { AgentProviderIcon } from "./agent/AgentProviderIcon";
+import { AGENT_IDS, agentPresentation } from "../lib/agents/catalog";
+import { ThreadHeader } from "./ThreadHeader";
 import * as checklist from "../lib/checklist";
 import * as layouts from "../lib/layouts";
 import * as powerWatch from "../lib/powerWatch";
@@ -102,7 +104,7 @@ describe("checklist panel", () => {
 
   test("no tab means no list to show", () => {
     expect(renderToStaticMarkup(<ChecklistTool scope={null} scopeLabel="" />)).toContain(
-      "No tab to keep a list for",
+      "No thread to keep a list for",
     );
   });
 });
@@ -137,6 +139,8 @@ describe("layouts panel", () => {
       />,
     );
     expect(html).toContain("Daily agents");
+    expect(html).toContain("Launch new threads from Daily agents");
+    expect(html).not.toContain("layout-preview");
     expect(html).toContain("Default");
     expect(html).toContain("Used when Duckweed starts");
   });
@@ -166,7 +170,7 @@ describe("power watch panel", () => {
     expect(html).toContain("Cancel");
     // Each busy row is a control that jumps the UI to that pane.
     expect(html).toContain('class="power-busy"');
-    expect(html).toContain("Click a row to jump to that pane");
+    expect(html).toContain("Click a row to jump to that thread");
     // Arming is not offered twice.
     expect(html).not.toContain("Arm sleep");
   });
@@ -226,20 +230,20 @@ describe("statistics and ports panels", () => {
   });
 
   test("statistics leads with what this session cost, not a 7-day total", () => {
-    const html = renderToStaticMarkup(<StatisticsTool tabs={3} panes={5} projects={2} />);
+    const html = renderToStaticMarkup(<StatisticsTool threads={3} projects={2} />);
     expect(html).toContain("Estimated cost");
     expect(html).toContain("Since this window opened");
     expect(html).not.toContain("Last 7 days");
     expect(html).toContain(">3<");
-    expect(html).toContain("Panes");
-    expect(html).toContain(">5<");
+    expect(html).toContain("Threads");
+    expect(html).not.toContain("Panes");
     expect(html).toContain("Quota management");
     expect(html.indexOf("Estimated cost")).toBeLessThan(html.indexOf("Quota management"));
     expect(html.indexOf("Quota management")).toBeLessThan(html.indexOf("Workspace"));
   });
 
   test("statistics says a quiet session is quiet rather than showing a stale number", () => {
-    const html = renderToStaticMarkup(<StatisticsTool tabs={1} panes={1} projects={1} />);
+    const html = renderToStaticMarkup(<StatisticsTool threads={1} projects={1} />);
     expect(html).toContain("$0");
     expect(html).toContain("Reading transcripts...");
   });
@@ -259,22 +263,20 @@ describe("statistics and ports panels", () => {
 
   test("ports labels its scope as the visible tab", () => {
     const html = renderToStaticMarkup(<PortsTool ownerNames={new Map()} />);
-    expect(html).toContain("This tab&#x27;s servers");
+    expect(html).toContain("This thread&#x27;s servers");
   });
 });
 
 describe("tools activity indicator", () => {
   const renderTitleBar = (toolsOpen: boolean, toolsActive: boolean) =>
     renderToStaticMarkup(
-      <TitleBar
-        settingsActive={false}
-        onOpenSettings={() => undefined}
-        toolsOpen={toolsOpen}
-        toolsActive={toolsActive}
-        onToggleTools={() => undefined}
-      >
-        <span>Tabs</span>
-      </TitleBar>,
+      <ThreadHeader
+        tab={{ id: "alpha", title: "Project", root: { kind: "leaf", term: "t", id: "1" },
+          activeLeaf: "1", zoomedLeaf: null, project: null }}
+        term="t" title="Project" color={null} scheduled={false} changes={null}
+        onChanges={() => undefined} onTerminal={() => undefined}
+        toolsOpen={toolsOpen} toolsActive={toolsActive} onTools={() => undefined}
+      />,
     );
 
   test("shows activity on the closed tools trigger", () => {
@@ -286,5 +288,16 @@ describe("tools activity indicator", () => {
   test("hides the activity dot as soon as the panel is open", () => {
     expect(renderTitleBar(true, true)).not.toContain("tools-trigger-activity");
     expect(renderTitleBar(false, false)).not.toContain("tools-trigger-activity");
+  });
+});
+
+describe("provider identities", () => {
+  test("navigation and the launcher use each CLI's catalog color, including wrappers", () => {
+    for (const agent of AGENT_IDS) {
+      const icon = renderToStaticMarkup(<AgentProviderIcon agent={agent} />);
+      expect(icon).toContain("color:" + agentPresentation(agent, agent).accent);
+    }
+    const wrapped = renderToStaticMarkup(<AgentProviderIcon agent="claude" program="claudex" />);
+    expect(wrapped).toContain("color:" + agentPresentation("claude", "claudex").accent);
   });
 });

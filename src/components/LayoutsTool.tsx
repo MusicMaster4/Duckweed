@@ -1,5 +1,4 @@
 import {
-  type ReactNode,
   useEffect,
   useMemo,
   useState,
@@ -42,46 +41,6 @@ type EditorState = {
 
 const PANE_PRESETS = [1, 2, 4, 8, 16] as const;
 
-function commandLabel(command: string): string {
-  const clean = command.trim();
-  if (!clean) return "Shell";
-  if (/^codex(?:\s|$)/i.test(clean)) return "Codex";
-  if (/^(?:claude|claude-code)(?:\s|$)/i.test(clean)) return "Claude";
-  return clean;
-}
-
-function LayoutPreview({
-  node,
-  activeIndex = null,
-  numbered = false,
-}: {
-  node: LayoutTemplateNode;
-  activeIndex?: number | null;
-  numbered?: boolean;
-}) {
-  let cursor = 0;
-  const draw = (entry: LayoutTemplateNode, key: string): ReactNode => {
-    if (entry.kind === "leaf") {
-      const index = cursor;
-      cursor += 1;
-      return (
-        <span
-          key={key}
-          className={`layout-preview-pane ${activeIndex === index ? "is-targeted" : ""}`}
-          data-pane-number={numbered ? index + 1 : undefined}
-          title={`Pane ${index + 1}: ${commandLabel(entry.command)}`}
-        />
-      );
-    }
-    return (
-      <span key={key} className={`layout-preview-split is-${entry.dir}`}>
-        {entry.children.map((child, index) => draw(child, `${key}-${index}`))}
-      </span>
-    );
-  };
-  return <>{draw(node, "root")}</>;
-}
-
 interface Chip {
   key: string;
   label: string;
@@ -123,16 +82,13 @@ function TemplateCard({
   const panes = countTemplatePanes(layout.root);
   return (
     <article className="layout-card">
-      <div className="layout-card-preview" aria-hidden="true">
-        <LayoutPreview node={layout.root} />
-      </div>
       <div className="layout-card-copy">
         <strong>
           {layout.name}
           {isDefault && <em title="Used when Duckweed starts">Default</em>}
         </strong>
         <span className="layout-card-chips">
-          <b title={`${panes} ${panes === 1 ? "pane" : "panes"}`}>{panes}</b>
+          <b title={`${panes} ${panes === 1 ? "thread" : "threads"}`}>{panes}</b>
           {templateChips(layout).map((chip) => (
             <i key={chip.key} className={`is-${chip.tone}`}>
               {chip.label}
@@ -158,7 +114,7 @@ function TemplateCard({
         type="button"
         className="layout-open"
         disabled={!canLaunch}
-        title={canLaunch ? `Replace this tab with ${layout.name}` : "Open a folder first"}
+        title={canLaunch ? `Launch new threads from ${layout.name}` : "Open a folder first"}
         onClick={onOpen}
       >
         Open
@@ -179,8 +135,8 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
 
   const createNew = () =>
     setEditor({
-      title: "Create layout",
-      name: "My layout",
+      title: "Create preset",
+      name: "My preset",
       root: gridTemplate(["", "", "", ""]),
       canChangeCount: true,
       defaultAtStartup: false,
@@ -190,10 +146,10 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
     const draft = getCurrentDraft();
     if (!draft) return;
     setEditor({
-      title: "Save current layout",
+      title: "Save current preset",
       name: draft.name,
       root: draft.root,
-      canChangeCount: false,
+      canChangeCount: true,
       defaultAtStartup: false,
     });
   };
@@ -201,8 +157,8 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
   const requestDelete = async (layout: LayoutTemplate) => {
     const ok = await confirmCloseRunning({
       title: `Delete "${layout.name}"?`,
-      message: "This removes the saved layout. Open terminal tabs are not affected.",
-      confirmLabel: "Delete layout",
+      message: "This removes the saved preset. Open threads are not affected.",
+      confirmLabel: "Delete preset",
     });
     if (!ok) return;
     removeLayout(layout.id);
@@ -213,8 +169,8 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
     <div className="layouts">
       <header className="layouts-head">
         <div>
-          <span className="tools-section-title">Layouts</span>
-          <span className="tools-section-note">Saved pane arrangements</span>
+          <span className="tools-section-title">Presets</span>
+          <span className="tools-section-note">Open a set of threads together</span>
         </div>
         <button type="button" className="layouts-create" onClick={createNew}>
           <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -224,7 +180,7 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
         </button>
       </header>
 
-      {!canLaunch && <p className="layouts-project-note">Open a folder to launch a layout.</p>}
+      {!canLaunch && <p className="layouts-project-note">Open a folder to launch a preset.</p>}
 
       <div className="layouts-scroll">
         <section className="layouts-section">
@@ -244,13 +200,13 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
                   <rect x="2" y="9" width="12" height="4.5" rx=".8" />
                 </svg>
               </span>
-              <strong>No layouts yet</strong>
+              <strong>No presets yet</strong>
               <div className="layouts-empty-actions">
                 <button type="button" onClick={createNew}>
                   Create one
                 </button>
                 <button type="button" onClick={saveCurrent}>
-                  Save this tab
+                  Save this thread
                 </button>
               </div>
             </div>
@@ -267,10 +223,10 @@ export function LayoutsTool({ projectName, getCurrentDraft, onOpen }: Props) {
                   onEdit={() =>
                     setEditor({
                       id: layout.id,
-                      title: "Edit layout",
+                      title: "Edit preset",
                       name: layout.name,
                       root: layout.root,
-                      canChangeCount: false,
+                      canChangeCount: true,
                       defaultAtStartup: layout.id === defaultLayoutId,
                     })
                   }
@@ -323,7 +279,6 @@ function LayoutEditor({
   const [name, setName] = useState(state.name);
   const [root, setRoot] = useState(state.root);
   const [defaultAtStartup, setDefaultAtStartup] = useState(state.defaultAtStartup);
-  const [activeCommandIndex, setActiveCommandIndex] = useState<number | null>(null);
   const commands = useMemo(() => templateCommands(root), [root]);
 
   useEffect(() => {
@@ -341,7 +296,6 @@ function LayoutEditor({
   const resizeTo = (count: number) => {
     const safe = Math.max(1, Math.min(MAX_LAYOUT_PANES, count));
     const next = Array.from({ length: safe }, (_, index) => commands[index] ?? "");
-    setActiveCommandIndex(null);
     setRoot(gridTemplate(next));
   };
   const setSetup = (setup: "blank" | "codex" | "claude" | "mixed") => {
@@ -365,10 +319,9 @@ function LayoutEditor({
       >
         <header className="layout-modal-head">
           <div>
-            <span className="tools-section-title">Layout template</span>
             <h2 id="layout-editor-title">{state.title}</h2>
           </div>
-          <button type="button" aria-label="Close layout editor" onClick={onClose}>
+          <button type="button" aria-label="Close preset editor" onClick={onClose}>
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
@@ -390,11 +343,11 @@ function LayoutEditor({
 
             {state.canChangeCount && (
               <fieldset className="layout-field layout-pane-picker">
-                <legend>Pane count</legend>
+                <legend>Thread count</legend>
                 <div className="layout-stepper">
                   <button
                     type="button"
-                    aria-label="Remove one pane"
+                    aria-label="Remove one thread"
                     disabled={commands.length <= 1}
                     onClick={() => resizeTo(commands.length - 1)}
                   >
@@ -408,7 +361,7 @@ function LayoutEditor({
                   </span>
                   <button
                     type="button"
-                    aria-label="Add one pane"
+                    aria-label="Add one thread"
                     disabled={commands.length >= MAX_LAYOUT_PANES}
                     onClick={() => resizeTo(commands.length + 1)}
                   >
@@ -417,7 +370,7 @@ function LayoutEditor({
                     </svg>
                   </button>
                 </div>
-                <div className="layout-count-presets" aria-label="Common pane counts">
+                <div className="layout-count-presets" aria-label="Common thread counts">
                   {PANE_PRESETS.map((count) => (
                     <button
                       key={count}
@@ -463,21 +416,9 @@ function LayoutEditor({
               </span>
               <span>
                 <strong>Use at startup</strong>
-                <small>Applied to the restored tab when Duckweed opens.</small>
+                <small>Run when the project has no saved session to restore.</small>
               </span>
             </label>
-
-            <div className="layout-editor-preview">
-              <div className="layout-editor-preview-copy">
-                <span>Preview</span>
-                <strong>
-                  {commands.length} {commands.length === 1 ? "pane" : "panes"}
-                </strong>
-              </div>
-              <div className="layout-editor-preview-frame" aria-label="Layout preview">
-                <LayoutPreview node={root} activeIndex={activeCommandIndex} numbered />
-              </div>
-            </div>
           </div>
 
           <section
@@ -500,10 +441,6 @@ function LayoutEditor({
                     maxLength={1_000}
                     spellCheck={false}
                     placeholder="Shell only"
-                    onFocus={() => setActiveCommandIndex(index)}
-                    onBlur={() =>
-                      setActiveCommandIndex((current) => (current === index ? null : current))
-                    }
                     onChange={(event) => {
                       const next = [...commands];
                       next[index] = event.target.value;
@@ -532,7 +469,7 @@ function LayoutEditor({
             disabled={!name.trim()}
             onClick={() => onSave({ name, root }, defaultAtStartup)}
           >
-            Save layout
+            Save preset
           </button>
         </footer>
       </div>

@@ -514,6 +514,8 @@ export interface AgentModelChoice {
 }
 
 export interface AgentSessionState {
+  /** Editable context attached to the next manual message after a provider switch. */
+  continuation?: { label: string; text: string };
   /** Terminal this session replaced. */
   termId: string;
   agent: AgentId;

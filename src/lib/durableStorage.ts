@@ -27,6 +27,8 @@ export const DURABLE_KEYS = [
   // and thinking-pulse patterns. Survives updates so the same joke is not
   // drawn again the moment the WebView reloads.
   "duckweed:cooldown-pools:v1",
+  "duckweed:project-settings:v1",
+  "duckweed:project-providers:v1",
   COMMAND_HISTORY_KEY,
 ] as const;
 

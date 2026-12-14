@@ -1,16 +1,16 @@
 export type Dir = "row" | "col";
 
-/** A single terminal occupying a rectangle of the tab. */
+/** A thread and the terminal that owns its runtime state. */
 export interface LeafNode {
   kind: "leaf";
   id: string;
   /** Key into the terminal registry. */
   term: string;
-  /** Held at the top of the fullscreen switcher; does not change the layout. */
+  /** Legacy pin migrated to the thread on load. */
   pinned?: boolean;
 }
 
-/** A row or column of children, sized by fractions that sum to 1. */
+/** Legacy workspace format, read during migration. */
 export interface SplitNode {
   kind: "split";
   id: string;
@@ -29,6 +29,7 @@ export interface TabGroup {
   color?: string | null;
 }
 
+/** Stored thread. The tab key also owns the checklist in existing profiles. */
 export interface Tab {
   id: string;
   title: string;
@@ -39,7 +40,7 @@ export interface Tab {
   zoomedLeaf: string | null;
   /** Folder this tab works in. Each tab can hold a different project. */
   project: ProjectInfo | null;
-  /** Pinned tabs stay on the left of the strip. */
+  /** Pinned threads stay at the top of the sidebar. */
   pinned?: boolean;
   /** Optional accent color id for finding this tab at a glance. */
   color?: string | null;
@@ -180,11 +181,4 @@ export interface Diff {
   root: string;
   stats: DiffStats;
   files: FileDiff[];
-}
-
-export type DropZone = "left" | "right" | "top" | "bottom" | "center";
-
-export interface DropTarget {
-  paneId: string;
-  zone: DropZone;
 }

@@ -37,12 +37,15 @@ export function canResume(agent: AgentId): boolean {
 
 const cache = new Map<string, AgentSessionSummary[]>();
 
-export function historyKey(agent: AgentId, cwd: string): string {
+export function normalizeProjectPath(cwd: string): string {
   const windowsPath = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(cwd);
-  const normalized = windowsPath
+  return windowsPath
     ? cwd.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase()
     : cwd.replace(/\/+$/, "");
-  return `${agent}\0${normalized}`;
+}
+
+export function historyKey(agent: AgentId, cwd: string): string {
+  return `${agent}\0${normalizeProjectPath(cwd)}`;
 }
 
 /** Rows from the last successful listing, or null when there has been none. */

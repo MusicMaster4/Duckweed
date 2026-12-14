@@ -1,3 +1,4 @@
+import { validRepeat } from "./scheduledSend";
 import { readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
@@ -19,6 +20,7 @@ export interface AgentRecovery {
   cwd: string;
   sessionId: string | null;
   draft: string;
+  continuation?: AgentSessionState["continuation"];
   images: AgentImageAttachment[];
   history: string[];
   queued: Array<{ id: string; prompt: AgentPrompt; echoed: boolean }>;
@@ -77,7 +79,7 @@ export function parseRecovery(raw: string | null): RecoveryState {
         history: Array.isArray(pane.history) ? pane.history.filter((entry) => typeof entry === "string") : [],
         timedMessages: Array.isArray(pane.timedMessages) ? pane.timedMessages.filter(send =>
           send && Number.isFinite(send.at) && typeof send.id === "string" &&
-          (send.text === undefined || typeof send.text === "string") && (!send.images || (Array.isArray(send.images) &&
+          (send.text === undefined || typeof send.text === "string") && validRepeat(send) && (!send.images || (Array.isArray(send.images) &&
             send.images.every(image => image && typeof image.id === "string" &&
               typeof image.name === "string" && typeof image.dataUrl === "string" &&
               ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType))))) : [],
@@ -160,6 +162,7 @@ export function createRecoveryStore(
   };
   return {
     get(id: string): PaneRecovery | undefined { return load().panes[id]; },
+    entries(): Array<[string, PaneRecovery]> { return Object.entries(load().panes); },
     update(id: string, patch: Partial<PaneRecovery>) {
       if (frozen) return;
       const previous = load().panes[id];

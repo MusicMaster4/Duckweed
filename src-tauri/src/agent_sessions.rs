@@ -1358,7 +1358,7 @@ fn percent_decode(value: &str) -> String {
 }
 
 /// Convert a `file:///H:/path` or `file:///Users/me/My%20App` URI into a local path.
-fn file_uri_to_path(uri: &str) -> String {
+pub(crate) fn file_uri_to_path(uri: &str) -> String {
     let trimmed = uri.trim();
     let body = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
         let rest = &trimmed[7..];
