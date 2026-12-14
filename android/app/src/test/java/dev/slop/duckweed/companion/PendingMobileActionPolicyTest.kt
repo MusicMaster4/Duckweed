@@ -82,6 +82,28 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
+    fun unrelatedDesktopThreadCannotConfirmAConcurrentMobileRequest() {
+        val request = action(
+            id = "create-1",
+            kind = PendingMobileAction.CREATE_TERMINAL,
+            projectId = "project:stable",
+            terminalId = "m_requested1",
+        )
+        fun workspace(id: String): WorkspaceSnapshot {
+            val state = snapshot(id)
+            return state.copy(projects = state.projects.map { it.copy(id = "project:stable") })
+        }
+        val unrelated = PendingMobileActionPolicy.reconcile(
+            listOf(request), listOf(workspace("desktop")), now = 3_000L,
+        )
+        assertEquals(listOf(request), unrelated.pending)
+        val confirmed = PendingMobileActionPolicy.reconcile(
+            unrelated.pending, listOf(workspace("m_requested1")), now = 4_000L,
+        )
+        assertEquals(setOf(request.id), confirmed.completedIds)
+    }
+
+    @Test
     fun closeAndDecisionWaitForTheirVisibleDesktopState() {
         val close = action(
             id = "close-1",

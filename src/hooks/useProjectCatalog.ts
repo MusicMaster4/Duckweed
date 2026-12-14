@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSettingsProps } from "../components/ProjectSettings";
 import { readStoredValue, saveDurably } from "../lib/durableStorage";
 import {
-  loadEntries, ProjectIndexer, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
+  loadEntries, needsProjectDescription, ProjectIndexer, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
 } from "../lib/projectCatalog";
 import { subscribeProjectProviders } from "../lib/projectProviders";
 import { prepareProjectSearch, rankProjects } from "../lib/projectSearch";
@@ -27,8 +27,8 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
   const { enabled, semantic } = preferences;
   const [keyVersion, setKeyVersion] = useState(0);
   const [query, setQuery] = useState("");
-  const [loaded, setLoaded] = useState(false);
-  const cacheAvailable = useRef(false);
+  const [cache, setCache] = useState<"opening" | "unavailable" | "ready">("opening");
+  const loaded = cache !== "opening";
   const [entries, setEntries] = useState(() => new Map<string, ProjectEntry>());
   const records = useRef(entries);
   const queue = useRef<ProjectIndexer | null>(null);
@@ -45,14 +45,28 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
 
   useEffect(() => {
     let stale = false;
-    void loadEntries().catch(() => null).then(result => {
+    const load = async () => {
+      window.removeEventListener("focus", load);
+      const cached = await loadEntries().catch(() => null);
       if (stale) return;
-      cacheAvailable.current = result !== null;
-      const cached = result ?? new Map<string, ProjectEntry>();
+      if (!cached) {
+        // Keep availability checks running, but never assume an unreadable
+        // catalog is an empty catalog and charge for the whole history.
+        setCache("unavailable");
+        window.addEventListener("focus", load);
+        return;
+      }
+      for (const [id, { status }] of records.current) {
+        if (status) cached.set(id, { ...cached.get(id), status });
+      }
       setEntries(records.current = cached);
-      setLoaded(true);
-    });
-    return () => { stale = true; };
+      setCache("ready");
+    };
+    void load();
+    return () => {
+      stale = true;
+      window.removeEventListener("focus", load);
+    };
   }, []);
 
   // Publish availability in batches. A network drive may be temporarily offline.
@@ -68,6 +82,7 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
       if (!status || previous?.status === status) return;
       next ??= new Map(records.current);
       next.set(id, { ...previous, status });
+      queue.current?.availabilityChanged(path, previous, status);
     });
     if (next) setEntries(records.current = next);
   }, []);
@@ -95,36 +110,47 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     };
   }, [ready, loaded, home, check]);
 
-  const write = useCallback((id: string, patch: ProjectEntry) => {
+  const write = useCallback(async (id: string, patch: ProjectEntry) => {
     const previous = records.current.get(id);
-    if (patch.embedding && previous?.description !== patch.description) return;
+    if (patch.embedding && previous?.description !== patch.description) return false;
     const entry = patch.embedding
       ? { ...previous, embedding: patch.embedding, embeddingVersion: patch.embeddingVersion }
       : { ...previous, ...patch };
     setEntries(records.current = new Map(records.current).set(id, entry));
-    if (patch.status === undefined || patch.embedding) void saveEntry(id, entry).catch(() => {});
+    if (patch.status !== undefined && !patch.embedding) return true;
+    try {
+      await saveEntry(id, entry);
+      return true;
+    } catch {
+      // A large description can fill the store after a successful metadata
+      // write. Preserve the one-attempt guard without replacing prior text.
+      if (patch.description && !previous?.description) {
+        await saveEntry(id, { ...previous, attemptedAt: Date.now() }).catch(() => {});
+      }
+      return false;
+    }
   }, []);
 
   useEffect(() => {
-    if (!enabled || !ready || !loaded) return;
+    if (!enabled || !ready || cache !== "ready") return;
     const indexer = queue.current = new ProjectIndexer(write);
     const unsubscribe = subscribeProjectProviders(indexer.setProviders);
-    // Wait for the saved catalog before scheduling history. If the store
-    // failed to open, we cannot tell which projects already used quota.
-    if (cacheAvailable.current) indexer.enqueueMissing(pathsRef.current, records.current);
+    indexer.enqueueMissing(pathsRef.current, records.current);
     return () => {
       unsubscribe();
       indexer.stop();
       queue.current = null;
     };
-  }, [enabled, ready, loaded, write]);
+  }, [enabled, ready, cache, write]);
 
   useEffect(() => {
     if (!current || !loaded || !ready) return;
-    const entry = records.current.get(projectKey(current));
-    if (enabled && cacheAvailable.current && !entry?.description?.trim() && entry?.attemptedAt == null) queue.current?.enqueue(current);
+    const id = projectKey(current);
+    const indexer = queue.current;
+    if (indexer && needsProjectDescription(records.current.get(id))) indexer.enqueue(current);
     else void check([current]);
-  }, [current, loaded, ready, enabled, check]);
+    return () => indexer?.leave(current, records.current.get(id));
+  }, [current, loaded, ready, enabled, cache, check]);
 
   useEffect(() => {
     if (home && entries.size) return prepareProjectSearch(entries);
@@ -146,10 +172,10 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     return counts;
   }, [openPaths]);
 
-  const remaining = useMemo(() => loaded ? paths.filter(path => {
+  const remaining = useMemo(() => cache === "ready" ? paths.filter(path => {
     const entry = entries.get(projectKey(path));
-    return !entry?.description && (!entry?.status || entry.status === "available");
-  }) : [], [entries, paths, loaded]);
+    return !entry?.description?.trim() && (!entry?.status || entry.status === "available");
+  }) : [], [entries, paths, cache]);
 
   const catalog: ProjectCatalog = {
     entries, openThreads, search, setQuery, enabled,

@@ -1,6 +1,6 @@
 # Mobile experience
 
-The Android companion opens Conversations first. Tabs keep their desktop titles, and folder paths remain searchable. Leaving a conversation, switching tabs, or opening another page dismisses the keyboard and preserves the draft.
+The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Pinned projects and threads appear first within their lists. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
 
 ## Shared agent interface
 
@@ -22,9 +22,13 @@ Incoming updates preserve scroll position. Jump to latest follows new content ag
 
 ## Finding work
 
-Search tabs by title, folder, branch, or agent. Search conversations by tab, terminal, agent, or model. Filter conversations to requests needing attention or unread responses. Empty views offer clear search, show all conversations, connect a desktop, or sync.
+Search by thread, project, path, branch, agent or model. Swipe the filter bar to reach Needs you and Unread alongside All, Running, Inbox and Scheduled. Unread titles are red. Active titles shimmer when device animations are enabled.
 
-List differences are calculated off the UI thread. Clearing a query cancels a pending filtered result. Renames update detail headers, and terminals closed on desktop become read-only on mobile. Conversations and Tabs both support pull to refresh.
+Inbox includes unread results, approvals, errors and recently reviewed threads within the desktop grace period. A completion in the visible thread stays unread until an explicit open. Replying from Inbox advances to another pending thread, then a reviewed one, without jumping to new arrivals while sending. Navigation is skipped if you switch threads or start a new draft during delivery.
+
+Open Projects to browse synced folders. Choose a project, then New thread to start a terminal, Claude Code, Codex, Antigravity or a custom command. A missing folder is muted and cannot start a thread. Availability, recent folders and review grace require an updated desktop.
+
+List differences are calculated off the UI thread. Clearing a query cancels a pending filtered result. Renames update detail headers, and terminals closed on desktop become read-only on mobile. Threads and Projects both support pull to refresh.
 
 ## Synchronization
 

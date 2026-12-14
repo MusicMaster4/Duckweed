@@ -55,6 +55,9 @@ class CryptoTest {
                     "path":"C:/duckweed",
                     "branch":"main",
                     "color":"#7BE05A",
+                    "icon":"rocket",
+                    "pinned":true,
+                    "available":true,
                     "terminals":[{
                       "id":"terminal",
                       "title":"Codex",
@@ -66,6 +69,9 @@ class CryptoTest {
                       "terminalColumns":120,
                       "terminalRows":32,
                       "terminalOutput":"Codex ready",
+                      "pinned":true,
+                      "inbox":true,
+                      "unreadOnDesktop":false,
                       "conversation":[],
                       "permission":null
                     }]
@@ -79,6 +85,12 @@ class CryptoTest {
         val project = snapshot!!.projects.single()
         val terminal = project.terminals.single()
         assertEquals("#7BE05A", project.color)
+        assertEquals("rocket", project.icon)
+        assertEquals(true, project.pinned)
+        assertEquals(true, project.available)
+        assertEquals(true, terminal.pinned)
+        assertEquals(true, terminal.inbox)
+        assertEquals(false, terminal.unreadOnDesktop)
         assertEquals("terminal", terminal.mode)
         assertEquals(120, terminal.terminalColumns)
         assertEquals(32, terminal.terminalRows)
@@ -140,7 +152,12 @@ class CryptoTest {
             ),
         )
 
-        val activity = snapshot!!.projects.single().terminals.single().activity.single()
+        val project = snapshot!!.projects.single()
+        assertEquals(null, project.icon)
+        assertEquals(null, project.available)
+        assertEquals(false, project.pinned)
+        assertEquals(null, project.terminals.single().inbox)
+        val activity = project.terminals.single().activity.single()
         assertEquals("git diff -- app.kt", activity.command)
         assertEquals("app.kt", activity.changes.single().path)
         assertEquals(2, activity.changes.single().insertions)

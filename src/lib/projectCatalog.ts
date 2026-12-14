@@ -38,12 +38,29 @@ interface ProjectDigest {
 // the settings snapshot. Never persist raw digests, prompts or transient status.
 let database: Promise<IDBDatabase> | undefined;
 function openDatabase() {
-  return database ??= new Promise<IDBDatabase>((resolve, reject) => {
+  if (database) return database;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("duckweed-projects", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("projects", { keyPath: "key" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = request.onblocked = () => reject(new Error("Project cache unavailable"));
+    let abandoned = false;
+    request.onsuccess = () => {
+      const db = request.result;
+      if (abandoned) return db.close();
+      db.onversionchange = db.onclose = () => {
+        if (database === opening) database = undefined;
+        db.close();
+      };
+      resolve(db);
+    };
+    request.onerror = request.onblocked = () => {
+      abandoned = true;
+      reject(new Error("Project cache unavailable"));
+    };
   });
+  // A transient error must not poison every subsequent open for this session.
+  database = opening;
+  void opening.catch(() => { if (database === opening) database = undefined; });
+  return opening;
 }
 
 export async function loadEntries(): Promise<Map<string, ProjectEntry>> {
@@ -77,7 +94,11 @@ export function projectDescription(output: string) {
   };
 }
 
-type Write = (key: string, changes: ProjectEntry) => void;
+export function needsProjectDescription(entry?: ProjectEntry) {
+  return !entry?.description?.trim() && entry?.attemptedAt == null;
+}
+
+type Write = (key: string, changes: ProjectEntry) => void | Promise<boolean>;
 
 // One detached CLI job at a time. A missing provider waits for actual user
 // activity, never guessing a subscription. An exhausted list only retries on
@@ -86,6 +107,7 @@ export class ProjectIndexer {
   private pending = new Map<string, string>();
   private waiting = new Map<string, string>();
   private attempted = new Set<string>();
+  private empty = new Set<string>();
   private providers: ProjectProvider[] = [];
   private active?: { key: string; jobId?: string };
   private stopped = false;
@@ -102,15 +124,26 @@ export class ProjectIndexer {
 
   enqueueMissing(paths: readonly string[], entries: ReadonlyMap<string, ProjectEntry>) {
     for (const path of paths) {
-      const entry = entries.get(projectKey(path));
-      if (!entry?.description?.trim() && entry?.attemptedAt == null) this.enqueue(path);
+      if (needsProjectDescription(entries.get(projectKey(path)))) this.enqueue(path);
     }
+  }
+
+  availabilityChanged(path: string, previous: ProjectEntry | undefined, status: Availability) {
+    if (status === "available" && previous?.status && previous.status !== "available" &&
+        needsProjectDescription(previous)) this.enqueue(path);
+  }
+
+  // A new folder may acquire its first files during its first session.
+  // Recheck on departure or reopen, never on every focus scan.
+  leave(path: string, entry?: ProjectEntry) {
+    if (this.empty.has(projectKey(path)) && needsProjectDescription(entry)) this.enqueue(path);
   }
 
   enqueue(path: string, force = false) {
     const key = projectKey(path);
     if (this.stopped || !key || this.active?.key === key || (!force && this.attempted.has(key))) return;
     this.attempted.add(key);
+    this.empty.delete(key);
     this.waiting.delete(key);
     this.pending.set(key, path);
     void this.next();
@@ -132,15 +165,22 @@ export class ProjectIndexer {
     try {
       const [status] = await this.ipc<Availability[]>("project_availability", { paths: [path] });
       if (this.stopped) return;
-      this.write(key, { status });
+      await this.write(key, { status });
+      if (this.stopped) return;
       if (status !== "available") {
         this.attempted.delete(key);
         return;
       }
       const { digest, readme, fileCount, languages, truncated } = await this.ipc<ProjectDigest>("project_digest", { path });
       if (this.stopped) return;
-      this.write(key, { fileCount, languages, truncated, readme });
-      if (!digest) return;
+      // Verify that we can persist the catalog before spending provider quota.
+      const saved = await this.write(key, { fileCount, languages, truncated, readme });
+      if (this.stopped) return;
+      if (!digest || saved === false) {
+        this.attempted.delete(key);
+        if (!digest) this.empty.add(key);
+        return;
+      }
       if (!this.providers.length) {
         this.waiting.set(key, path);
         return;
@@ -154,7 +194,7 @@ export class ProjectIndexer {
         if (this.stopped) return;
         const description = typeof result === "string" && projectDescription(result);
         if (!description) continue;
-        this.write(key, {
+        await this.write(key, {
           ...description, indexedAt: Date.now(), agent, model: model ?? undefined,
           embedding: undefined, embeddingVersion: undefined,
         });
@@ -162,7 +202,7 @@ export class ProjectIndexer {
       }
       // Only a completed provider round counts. A cancelled job, missing
       // folder or absent provider can still be picked up on a later launch.
-      this.write(key, { attemptedAt: Date.now() });
+      await this.write(key, { attemptedAt: Date.now() });
     } catch {
       // An unreadable folder or failed scan must not stall the rest of the queue.
       this.attempted.delete(key);

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { inboxRows } from "../lib/inbox";
 import { useThreads, type ThreadSource } from "../hooks/useThreads";
 import * as bus from "../lib/bus";
-import { matchesRepeatDestination, type TimedSend } from "../lib/scheduledSend";
+import { matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
@@ -216,8 +216,7 @@ export function ThreadSidebar(props: Props) {
               {expanded && group.map(row => {
                 const active = row.term === props.active;
                 const status = stateText(row);
-                const completed = row.unread && (row.status === "idle" || row.status === "exited");
-                const description = completed ? `${status || "Completed"}, unread` : status;
+                const description = row.unread ? `${status || "Completed"}, unread` : status;
                 const scheduled = inFilter(row, "Scheduled");
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
@@ -235,7 +234,7 @@ export function ThreadSidebar(props: Props) {
                 );
                 return (
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
-                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={completed}>
+                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}>
                     <button className="thread-row" data-thread-term={row.term} ref={active ? selected : undefined}
                       aria-current={active ? "page" : undefined}
                       aria-label={[pinned && row.project && appearance.name(row.project), row.title, description, scheduled && "Scheduled"].filter(Boolean).join(", ")}
@@ -271,9 +270,9 @@ export function ThreadSidebar(props: Props) {
                           <span title={message.text}>
                             {new Date(message.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
                             {message.repeat && ` · ${message.repeat.remaining} left`}
-                            {message.repeat && (!row.agent || !matchesRepeatDestination(message, {
+                            {!matchesScheduleDestination(message, row.agent ? {
                               agent: row.agent, sessionId: row.sessionId,
-                            })) && <small>Paused until the original thread resumes</small>}
+                            } : null, row.rawAgent) && <small>Paused until the original thread resumes</small>}
                             <small>{message.text || "Current draft"}</small>
                           </span>
                           <button onClick={() => props.onCancel(row.term, message.id)}>Cancel</button>

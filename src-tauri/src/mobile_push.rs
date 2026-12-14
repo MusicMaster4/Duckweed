@@ -184,6 +184,10 @@ pub struct WorkspaceTerminal {
     #[serde(default)]
     pub unread_on_desktop: bool,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<bool>,
+    #[serde(default)]
     pub completion_seq: u64,
     #[serde(default)]
     pub read_completion_seq: Option<u64>,
@@ -330,6 +334,12 @@ pub struct WorkspaceProject {
     pub branch: Option<String>,
     #[serde(default)]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
     pub terminals: Vec<WorkspaceTerminal>,
 }
 
@@ -399,6 +409,8 @@ struct PlainRemoteCommand {
     #[serde(default)]
     terminal_id: Option<String>,
     project_id: Option<String>,
+    #[serde(default)]
+    expected_mode: Option<String>,
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -519,6 +531,12 @@ impl PlainRemoteCommand {
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty()),
             "input" => {
+                if !matches!(
+                    self.expected_mode.as_deref(),
+                    None | Some("conversation" | "terminal")
+                ) {
+                    return false;
+                }
                 self.terminal_id
                     .as_deref()
                     .is_some_and(|value| !value.trim().is_empty())
@@ -568,6 +586,7 @@ pub struct RemoteCommand {
     pub kind: String,
     pub terminal_id: Option<String>,
     pub project_id: Option<String>,
+    pub expected_mode: Option<String>,
     pub text: Option<String>,
     pub permission_id: Option<String>,
     pub option_id: Option<String>,
@@ -2120,6 +2139,7 @@ fn poll_device_commands(device: &MobileDevice) -> Result<(Vec<RemoteCommand>, bo
             kind: command.kind,
             terminal_id: command.terminal_id,
             project_id: command.project_id,
+            expected_mode: command.expected_mode,
             text: command.text,
             permission_id: command.permission_id,
             option_id: command.option_id,
@@ -2541,6 +2561,48 @@ mod tests {
         let mut fields = base;
         fields["action"] = "arbitrary-action".into();
         assert!(!valid(fields));
+    }
+
+    #[test]
+    fn remote_input_allows_legacy_or_known_target_modes() {
+        let mut fields = serde_json::json!({
+            "version": 1, "id": "input", "kind": "input", "terminalId": "term", "text": "continue"
+        });
+        let valid = |value| {
+            serde_json::from_value::<PlainRemoteCommand>(value)
+                .unwrap()
+                .is_valid()
+        };
+        assert!(valid(fields.clone()));
+        for mode in ["conversation", "terminal"] {
+            fields["expectedMode"] = mode.into();
+            assert!(valid(fields.clone()));
+        }
+        fields["expectedMode"] = "other".into();
+        assert!(!valid(fields));
+    }
+
+    #[test]
+    fn workspace_keeps_project_appearance_and_reviewed_inbox_state() {
+        let snapshot: super::WorkspaceSnapshot = serde_json::from_value(serde_json::json!({
+            "projects": [{
+                "id": "project:1", "name": "Alias", "path": "/example",
+                "icon": "rocket", "available": true, "pinned": true,
+                "terminals": [{
+                    "id": "term", "title": "Thread", "shell": "sh", "status": "idle",
+                    "pinned": true, "inbox": true, "unreadOnDesktop": false
+                }]
+            }]
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(snapshot).unwrap();
+        let project = &wire["projects"][0];
+        assert_eq!(project["icon"], "rocket");
+        assert_eq!(project["available"], true);
+        assert_eq!(project["pinned"], true);
+        assert_eq!(project["terminals"][0]["inbox"], true);
+        assert_eq!(project["terminals"][0]["pinned"], true);
+        assert_eq!(project["terminals"][0]["unreadOnDesktop"], false);
     }
 
     #[test]

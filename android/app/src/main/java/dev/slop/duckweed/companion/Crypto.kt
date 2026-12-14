@@ -156,6 +156,9 @@ object Crypto {
                 path = project.optString("path"),
                 branch = if (project.isNull("branch")) null else project.optString("branch").takeIf { it.isNotBlank() },
                 color = if (project.isNull("color")) null else project.optString("color").takeIf { it.isNotBlank() },
+                icon = if (project.isNull("icon")) null else project.optString("icon").takeIf { it.isNotBlank() },
+                pinned = project.optBoolean("pinned"),
+                available = if (project.isNull("available")) null else project.optBoolean("available"),
                 terminals = (0 until terminalsJson.length()).mapNotNull { terminalIndex ->
                     val terminal = terminalsJson.optJSONObject(terminalIndex) ?: return@mapNotNull null
                     val conversationJson = terminal.optJSONArray("conversation") ?: JSONArray()
@@ -187,6 +190,8 @@ object Crypto {
                         } else {
                             null
                         },
+                        pinned = terminal.optBoolean("pinned"),
+                        inbox = if (terminal.isNull("inbox")) null else terminal.optBoolean("inbox"),
                         completionSeq = terminal.optLong("completionSeq"),
                         readCompletionSeq = if (terminal.isNull("readCompletionSeq")) null else terminal.optLong("readCompletionSeq"),
                         commands = (0 until commandsJson.length()).mapNotNull { commandIndex ->

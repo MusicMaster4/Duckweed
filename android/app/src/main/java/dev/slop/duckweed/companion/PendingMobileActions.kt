@@ -70,11 +70,17 @@ object PendingMobileActionPolicy {
                 val claimedIds = mutableSetOf<String>()
                 val completedTerminalIds = mutableSetOf<String>()
                 scopedActions.sortedBy { it.createdAt }.forEach { action ->
-                    val createdTerminal = action.terminalId
-                        ?.takeIf { it in currentIds && it !in claimedIds }
-                        ?: currentIds.firstOrNull {
-                            it !in action.baselineTerminalIds && it !in claimedIds
-                        }
+                    // A concurrent desktop thread must not satisfy a phone
+                    // request. Older desktops only exposed pane order.
+                    val requested = action.terminalId
+                    val createdTerminal = if (requested != null && project.id.startsWith("project:")) {
+                        requested.takeIf { it in currentIds && it !in claimedIds }
+                    } else {
+                        requested?.takeIf { it in currentIds && it !in claimedIds }
+                            ?: currentIds.firstOrNull {
+                                it !in action.baselineTerminalIds && it !in claimedIds
+                            }
+                    }
                     if (createdTerminal != null) {
                         claimedIds += createdTerminal
                         if (now - action.createdAt >= MIN_CREATE_PENDING_MS) {

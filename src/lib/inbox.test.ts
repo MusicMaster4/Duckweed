@@ -1,6 +1,42 @@
 import { test, expect } from "bun:test";
-import { inboxRows, nextInboxThread, reviewWindow, updateReviews } from "./inbox";
+import { inboxNavigation, inboxRows, inboxTransition, nextInboxThread, reviewWindow, updateReviews, type InboxProcess } from "./inbox";
 import { inFilter, type Thread } from "./threads";
+import type { Tab } from "./types";
+
+const running: InboxProcess = {
+  busy: true, exited: false, agent: "claude", agentUi: true,
+  completionSeq: 1, completionStartedAt: null, processStartedAt: null, needsAttention: false,
+};
+
+test("every real turn end enters Inbox even with its pane open, once per completion", () => {
+  const done = { ...running, busy: false, completionSeq: 2 };
+  expect(inboxTransition(running, done, false)).toBe("completed");
+  expect(inboxTransition(done, done, false)).toBe("none");
+  expect(inboxTransition(done, { ...done, completionSeq: 3 }, false)).toBe("completed");
+  expect(inboxTransition(running, { ...running, busy: false }, false)).toBe("none");
+});
+
+test("approval requests clear when work resumes without swallowing a subsequent answer or failure", () => {
+  const blocked = { ...running, completionSeq: 2, needsAttention: true };
+  const resumed = { ...blocked, needsAttention: false };
+  expect(inboxTransition(running, blocked, false)).toBe("completed");
+  expect(inboxTransition(running, blocked, true)).toBe("none");
+  expect(inboxTransition(blocked, resumed, false)).toBe("resolved");
+  expect(inboxTransition(blocked, { ...resumed, completionSeq: 3 }, false)).toBe("completed");
+  const failed = { ...blocked, exited: true };
+  expect(inboxTransition(blocked, failed, false)).toBe("completed");
+  expect(inboxTransition(failed, resumed, false)).toBe("resolved");
+  expect(inFilter({ status: "error", reviewed: false, unread: false } as Thread, "Inbox")).toBe(true);
+});
+
+test("number shortcuts, cycling and close use the same visible Inbox, even when empty", () => {
+  const tabs = ["a", "b", "c"].map(id => ({
+    id, root: { kind: "leaf", id, term: id }, title: id, activeLeaf: id, project: null, zoomedLeaf: null,
+  } as Tab));
+  expect(inboxNavigation(tabs, null)).toBe(tabs);
+  expect(inboxNavigation(tabs, ["c", "gone", "a"])).toEqual([tabs[2], tabs[0]]);
+  expect(inboxNavigation(tabs, [])).toEqual([]);
+});
 
 test("acknowledging an item clears unread without removing it from Inbox", () => {
   const row = { status: "idle", unread: false, reviewed: true } as Thread;
@@ -35,4 +71,6 @@ test("replies advance through visible unread rows first and wrap only within the
   expect(nextInboxThread(["a", "b"], "b", read)).toBe("a");
   expect(nextInboxThread(["b"], "b", read)).toBeUndefined();
   expect(nextInboxThread(["a", "c"], "b", read)).toBeUndefined();
+  expect(nextInboxThread(["a", "b", "c"], "b", read, ["new", "a"])).toBe("a");
+  expect(nextInboxThread(["a", "b", "c"], "b", read, ["new"])).toBeUndefined();
 });

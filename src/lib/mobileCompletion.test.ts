@@ -3,8 +3,17 @@ import { describe, expect, test } from "bun:test";
 import {
   completionDetailsFromState,
   mobileCompletionDelay,
+  nextMobileCompletionSeq,
 } from "./mobileCompletion";
 import { emptyUsage, type AgentSessionState } from "./agents/types";
+
+test("receipt boundaries survive rapid finishes and restored terminal ids", () => {
+  const first = nextMobileCompletionSeq(undefined, 1_000_000);
+  const second = nextMobileCompletionSeq(first, 1_000_000);
+  expect(second).toBeGreaterThan(first);
+  expect(nextMobileCompletionSeq(second, 999_000)).toBeGreaterThan(second);
+  expect(nextMobileCompletionSeq(undefined, 1_001_000)).toBeGreaterThan(second);
+});
 
 function state(): AgentSessionState {
   return {

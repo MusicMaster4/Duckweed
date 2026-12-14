@@ -1,3 +1,17 @@
+import type { AgentImageAttachment } from "./agents/types";
+
+type Conversation = { agent: string; sessionId: string | null };
+
+export type ScheduleDestination =
+  | ({ kind: "agent" } & Conversation)
+  | { kind: "cli"; agent: string }
+  | { kind: "shell" };
+
+export function scheduleDestination(session: Conversation | null, rawAgent?: string | null): ScheduleDestination {
+  if (session) return { kind: "agent", agent: session.agent, sessionId: session.sessionId };
+  return rawAgent ? { kind: "cli", agent: rawAgent } : { kind: "shell" };
+}
+
 /** A working agent that can be selected as a completion trigger. */
 export interface AgentTarget {
   termId: string;
@@ -9,6 +23,9 @@ export interface AgentTarget {
 export interface ScheduledSend {
   targetTermId: string;
   targetLabel: string;
+  destination?: ScheduleDestination;
+  /** Remote schedules own their content. Desktop triggers still use the live draft. */
+  payload?: { text: string; images: AgentImageAttachment[] };
   /** The target finished; delivery may still be waiting for the source to restore. */
   triggered?: boolean;
 }
@@ -20,7 +37,8 @@ export interface TimedSend {
   at: number;
   id?: string;
   text?: string;
-  images?: import("./agents/types").AgentImageAttachment[];
+  images?: AgentImageAttachment[];
+  destination?: ScheduleDestination;
   source?: "terminal" | "custom";
   /** A finite series belongs to a provider conversation, never its underlying shell. */
   repeat?: { minutes: number; remaining: number; agent: string; sessionId: string };
@@ -36,10 +54,54 @@ export function validRepeat(send: TimedSend): boolean {
 
 export function matchesRepeatDestination(
   send: TimedSend,
-  session: { agent: string; sessionId: string | null } | null,
+  session: Conversation | null,
 ) {
   return !send.repeat || (validRepeat(send) && session?.agent === send.repeat.agent &&
     session.sessionId === send.repeat.sessionId);
+}
+
+/** An agent prompt must never fall through to the terminal underneath it. */
+export function matchesScheduleDestination(
+  send: ScheduledSend | TimedSend,
+  session: Conversation | null,
+  rawAgent?: string | null,
+): boolean {
+  if ("repeat" in send && send.repeat) return matchesRepeatDestination(send, session);
+  const target = send.destination;
+  if (target === undefined) {
+    // A legacy terminal draft can still be sent to its shell. Standalone
+    // messages with no surviving recipient cannot safely become shell commands.
+    return !session && !rawAgent && ("at" in send
+      ? send.text === undefined && !send.images?.length
+      : !send.payload);
+  }
+  if (target?.kind === "shell") return !session && !rawAgent;
+  if (target?.kind === "cli") return !session && !!rawAgent && rawAgent === target.agent;
+  return target?.kind === "agent" && !!session && session.agent === target.agent &&
+    (target.sessionId === null || session.sessionId === target.sessionId);
+}
+
+/** Only a real completion can arm new messages, even when another draft retries. */
+export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetTermId: string) {
+  let next = sends;
+  for (const [term, send] of sends) {
+    if (send.targetTermId !== targetTermId || send.triggered) continue;
+    if (next === sends) next = new Map(sends);
+    next.set(term, { ...send, triggered: true });
+  }
+  return next;
+}
+
+export function deliverTriggeredSends(
+  sends: ReadonlyMap<string, ScheduledSend>,
+  locked: boolean,
+  deliver: (termId: string, send: ScheduledSend) => boolean,
+  delivered: (termId: string) => void,
+) {
+  if (locked) return;
+  for (const [termId, send] of sends) {
+    if (send.triggered && deliver(termId, send)) delivered(termId);
+  }
 }
 
 export type SubmitDelivery = "default" | "alternate";

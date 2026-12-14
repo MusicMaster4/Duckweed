@@ -35,6 +35,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       term, leaf: node.id, tab, title: number > 1 ? `${title} (${number})` : title, project: tab.project?.path ?? "",
       program: session?.program,
       agent: session?.agent ?? meta?.agentUi ?? null,
+      rawAgent: meta?.agent,
       label: session?.label ?? meta?.agent ?? meta?.shellLabel ?? "Terminal",
       status: session?.authenticationRequired ? "waiting" : status,
       unread: unread.has(term),

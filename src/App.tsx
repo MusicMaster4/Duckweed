@@ -1,6 +1,8 @@
 import { startMobilePromptSync } from "./lib/mobilePromptSync";
 import { mobileAgentExperience, mobileExperienceOlderItems } from "./lib/mobileExperience";
 import * as mobileAgentHistory from "./lib/agents/history";
+import { mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects } from "./lib/mobileProjects";
+import { mobileInputRoute, type MobileInput } from "./lib/mobileInput";
 import { mobileSlashCommands } from "./lib/mobileWorkspace";
 import {
   useCallback,
@@ -21,7 +23,7 @@ import { useProjectAppearance } from "./hooks/useProjectAppearance";
 import { ProjectHome } from "./components/ProjectHome";
 import { uniqueProjectPaths } from "./lib/recentProjects";
 import { useInbox } from "./hooks/useInbox";
-import { nextInboxThread } from "./lib/inbox";
+import { inboxNavigation, inboxTransition, nextInboxThread, type InboxProcess } from "./lib/inbox";
 import { minimizeThread } from "./lib/minimizeThread";
 import { ThreadHeader } from "./components/ThreadHeader";
 import { ThreadSidebar } from "./components/ThreadSidebar";
@@ -131,16 +133,17 @@ import { toggleFullscreen } from "./lib/window";
 import { DEFAULT_TOOLS_WIDTH, load, pushRecent, rehydrate, save } from "./lib/persist";
 import { flushDurableStorage } from "./lib/durableStorage";
 import { workspaceRecovery } from "./lib/workspaceRecovery";
-import { deliverDueMessageQueues, matchesRepeatDestination, validRepeat } from "./lib/scheduledSend";
+import {
+  deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination, matchesScheduleDestination,
+  scheduleDestination, triggerScheduledSends, validRepeat,
+} from "./lib/scheduledSend";
 import {
   shouldPlayCompletionSound,
   isSessionExited,
-  shouldSignalCompletion,
-  type ProcessState,
 } from "./lib/processActivity";
 import { setCompletionTaskbarBadge } from "./lib/taskbarCompletion";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "./lib/scheduledSend";
-import { mobileCompletionDelay } from "./lib/mobileCompletion";
+import { mobileCompletionDelay, nextMobileCompletionSeq } from "./lib/mobileCompletion";
 import {
   fitMobileWorkspaceSnapshot,
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
@@ -214,7 +217,11 @@ function provisionalProject(path: string): ProjectInfo {
 // A handoff can start before React has mounted its destination. Only the
 // currently visible destination may take the user back to Projects.
 function handoffAccepted(termId: string) {
-  requestAnimationFrame(() => bus.emit("thread:sent", { termId }));
+  const seq = terminals.getMeta(termId)?.completionSeq;
+  requestAnimationFrame(() => {
+    // An immediate answer can arrive before this view has even painted.
+    if (seq === terminals.getMeta(termId)?.completionSeq) bus.emit("thread:sent", { termId });
+  });
 }
 
 const projectPinsKey = "duckweed:pinned-projects";
@@ -445,10 +452,6 @@ export default function App() {
       user left open has to be the one waiting when they switch back. */
   const [toolsSection, setToolsSection] = useState<ToolsSectionId>("files");
   const [unreadTermIds, setUnreadTermIds] = useState<Set<string>>(() => new Set());
-  // Selected panes do not get a desktop unread outline. Once their idle grace
-  // period really expires, keep the matching phone alert unread until local
-  // activity or a mobile read receipt acknowledges it.
-  const [mobileAlertTermIds, setMobileAlertTermIds] = useState<Set<string>>(() => new Set());
   const [completionFlashes, setCompletionFlashes] = useState<Map<string, CompletionFlash>>(
     () => new Map(),
   );
@@ -472,9 +475,14 @@ export default function App() {
     }))),
   );
   const unreadTermIdsRef = useRef(unreadTermIds);
-  unreadTermIdsRef.current = unreadTermIds;
-  const mobileAlertTermIdsRef = useRef(mobileAlertTermIds);
-  mobileAlertTermIdsRef.current = mobileAlertTermIds;
+  // Agent and mobile callbacks can run within the same paint. Commit to
+  // the ref synchronously so they see each other's completions and receipts.
+  const updateUnread = useCallback((next: Set<string>) => {
+    if (next === unreadTermIdsRef.current) return;
+    unreadTermIdsRef.current = next;
+    setUnreadTermIds(next);
+  }, []);
+  const mobileCompletionSeqs = useRef(new Map<string, number>());
   const readCompletionSeqsRef = useRef(new Map<string, number>());
   const completionFlashesRef = useRef(completionFlashes);
   completionFlashesRef.current = completionFlashes;
@@ -508,25 +516,19 @@ export default function App() {
     termId: string;
     selected: boolean;
   }>());
-  const lastDesktopInteractionAt = useRef<number | null>(null);
   const scheduledSendsRef = useRef(scheduledSends);
   scheduledSendsRef.current = scheduledSends;
   const timedSendsRef = useRef(timedSends);
   timedSendsRef.current = timedSends;
   /** Dirty flag for the lifted file editor (file switches confirm through this). */
   const editorDirtyRef = useRef(false);
-  const processState = useRef(new Map<string, ProcessState>());
+  const processState = useRef(new Map<string, InboxProcess>());
   const mobileWorkspaceSnapshotRef = useRef("");
   const mobileHasPairedRef = useRef(false);
   const mobileAllGzipRef = useRef(false);
   const mobileFocusedTerminalsRef = useRef(new Map<string, string>());
   const mobileSentHistoryRef = useRef(new Map<string, string>());
-  const pendingMobileInputsRef = useRef(
-    new Map<string, Array<{
-      text: string;
-      images: import("./lib/ipc").MobileRemoteCommand["images"];
-    }>>(),
-  );
+  const pendingMobileInputsRef = useRef(new Map<string, MobileInput[]>());
   const mobileHistoryRef = useRef(new Map<string, { rows: import("./lib/ipc").AgentSessionSummary[]; error: string | null; requestId: string }>());
   /** Last folder opened in any tab — only ever used to seed the folder picker. */
   const lastProject = useRef<string | null>(initial.lastProject);
@@ -537,7 +539,7 @@ export default function App() {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeNode = activeTab && findLeaf(activeTab.root, activeTab.activeLeaf);
   const activeTerm = activeNode?.term ?? null;
-  const { reviews, review, dismiss, order: inboxOrder } = useInbox(home || settingsActive ? null : activeTerm);
+  const { reviews, review, dismiss, order: inboxOrder } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -570,6 +572,20 @@ export default function App() {
   const [colors, changeColor] = useProjectColors(tabs, projectPaths);
   const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);
   const projectColor = project ? colors[projectKey(project.path)] : undefined;
+  // The relay subscriptions follow terminal lifetimes, not every edit to a project.
+  const mobileInfo = useCallback((path: string) => {
+    const key = projectKey(path);
+    const status = catalog.entries.get(key)?.status;
+    return {
+      name: appearance.name(path),
+      color: tabColorHex(colors[key]),
+      icon: appearance.saved.get(key)?.icon ?? null,
+      pinned: pinnedKeys.has(key),
+      available: status && status !== "available" ? false : undefined,
+    };
+  }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
+  const mobileView = useRef({ mobileInfo, projectPaths, reviews });
+  mobileView.current = { mobileInfo, projectPaths, reviews };
   const toggleProjectPin = useCallback((path: string) => {
     const key = projectKey(path);
     setProjectPins(prev => prev.some(item => projectKey(item) === key)
@@ -635,17 +651,6 @@ export default function App() {
   const updateTab = useCallback((tabId: string, fn: (tab: Tab) => Tab) => {
     setTabs(prev => prev.map(tab => tab.id === tabId ? fn(tab) : tab));
   }, []);
-  const setMobileAlertUnread = useCallback((termId: string, unread: boolean) => {
-    setMobileAlertTermIds((previous) => {
-      if (previous.has(termId) === unread) return previous;
-      const next = new Set(previous);
-      if (unread) next.add(termId);
-      else next.delete(termId);
-      mobileAlertTermIdsRef.current = next;
-      return next;
-    });
-  }, []);
-
   const cancelPendingMobileCompletionsForTerm = useCallback((termId: string) => {
     let hadPending = false;
     for (const [key, completion] of pendingMobileCompletions.current) {
@@ -664,8 +669,6 @@ export default function App() {
     let hadPending = false;
     for (const [key, completion] of pendingMobileCompletions.current) {
       if (!completion.selected) continue;
-      const seq = terminals.getMeta(completion.termId)?.completionSeq;
-      if (seq !== undefined) readCompletionSeqsRef.current.set(completion.termId, seq);
       pendingMobileCompletions.current.delete(key);
       hadPending = true;
     }
@@ -673,40 +676,40 @@ export default function App() {
       void mobileCancelSelectedCompletions().catch((error) => {
         console.error("cancel selected mobile completion notification", error);
       });
-      window.dispatchEvent(new Event("duckweed:mobile-read"));
     }
   }, []);
 
   const acknowledgeTerm = useCallback((termId: string) => {
-    const completionSeq = terminals.getMeta(termId)?.completionSeq;
+    const completionSeq = mobileCompletionSeqs.current.get(termId);
     if (completionSeq !== undefined) readCompletionSeqsRef.current.set(termId, completionSeq);
     cancelPendingMobileCompletionsForTerm(termId);
-    setMobileAlertUnread(termId, false);
-    setUnreadTermIds((prev) => {
-      const next = acknowledgeCompletion(prev, termId);
-      if (next === prev) return prev;
-      unreadTermIdsRef.current = next;
-      return next;
-    });
+    updateUnread(acknowledgeCompletion(unreadTermIdsRef.current, termId));
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [cancelPendingMobileCompletionsForTerm, setMobileAlertUnread]);
+  }, [cancelPendingMobileCompletionsForTerm, updateUnread]);
 
   const reviewTerm = useCallback((termId: string) => {
     if (unreadTermIdsRef.current.has(termId)) review(termId);
     acknowledgeTerm(termId);
   }, [acknowledgeTerm, review]);
 
+  // A reply consumes an Inbox item even when it was submitted by a phone
+  // or a schedule. Only a local send may also change the visible thread.
+  const resolveInbox = useCallback((termId: string) => {
+    dismiss(termId);
+    if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
+  }, [acknowledgeTerm, dismiss]);
+
   const acknowledgeTermFromMobile = useCallback((termId: string, completionSeq: number | null) => {
     const meta = terminals.getMeta(termId);
     // A delayed receipt for an older notification must not clear a newer
     // completion that arrived before the desktop drained the relay queue.
-    if (!shouldAcknowledgeMobileCompletion(meta?.completionSeq ?? null, completionSeq)) return;
+    if (!meta || !shouldAcknowledgeMobileCompletion(mobileCompletionSeqs.current.get(termId) ?? 0, completionSeq)) return;
     const unread = unreadTermIdsRef.current;
-    if (!unread.has(termId) && !mobileAlertTermIdsRef.current.has(termId)) return;
+    if (!unread.has(termId)) return;
     const clearsLastBackgroundBadge = unread.size === 1 && completionFlashesRef.current.size === 0;
-    acknowledgeTerm(termId);
+    reviewTerm(termId);
     if (clearsLastBackgroundBadge) setCompletionTaskbarBadge(false);
-  }, [acknowledgeTerm]);
+  }, [reviewTerm]);
 
   const flashCompletion = useCallback((termId: string, kind: CompletionFlash["kind"]) => {
     const previousTimer = completionFlashTimers.current.get(termId);
@@ -743,22 +746,10 @@ export default function App() {
     return findLeaf(tab.root, tab.activeLeaf)?.term === termId;
   }, []);
 
-  useEffect(() => {
-    return observeDesktopActivity(window, () => document.hasFocus(), () => {
-      lastDesktopInteractionAt.current = Date.now();
-      cancelPendingSelectedMobileCompletions();
-      for (const termId of mobileAlertTermIdsRef.current) {
-        const seq = terminals.getMeta(termId)?.completionSeq;
-        if (seq !== undefined) readCompletionSeqsRef.current.set(termId, seq);
-      }
-      setMobileAlertTermIds((previous) => {
-        if (previous.size === 0) return previous;
-        const next = new Set<string>();
-        mobileAlertTermIdsRef.current = next;
-        return next;
-      });
-    });
-  }, [cancelPendingSelectedMobileCompletions]);
+  // Suppress redundant phone pushes when the user is active on desktop.
+  // This does not review the selected completion in either Inbox.
+  useEffect(() => observeDesktopActivity(window, () => document.hasFocus(), cancelPendingSelectedMobileCompletions),
+    [cancelPendingSelectedMobileCompletions]);
 
   useEffect(() => {
     let disposed = false;
@@ -766,19 +757,10 @@ export default function App() {
     void listen<MobileScheduledCompletionDelivery>(
       "mobile:completion-delivered",
       ({ payload }) => {
-        const wasPending = pendingMobileCompletions.current.delete(payload.key);
+        pendingMobileCompletions.current.delete(payload.key);
         if (payload.result.failed > 0) {
           console.error("mobile completion notification", payload.result.errors.join("; "));
         }
-        if (
-          !wasPending ||
-          !payload.selected ||
-          payload.result.sent === 0 ||
-          !terminals.getMeta(payload.terminalId) ||
-          (lastDesktopInteractionAt.current !== null &&
-            lastDesktopInteractionAt.current >= payload.completedAt)
-        ) return;
-        setMobileAlertUnread(payload.terminalId, true);
       },
     ).then((stop) => {
       if (disposed) stop();
@@ -788,12 +770,12 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [setMobileAlertUnread]);
+  }, []);
 
-  /** Selected pane while the user is actually looking at the window (flash vs unread). */
+  /** Focus only affects the flash and the phone notification delay. */
   const isFocusedTerm = useCallback(
     (termId: string): boolean => {
-      if (!document.hasFocus() || settingsActiveRef.current) return false;
+      if (!document.hasFocus() || settingsActiveRef.current || dailyLockedRef.current) return false;
       return isSelectedTerm(termId);
     },
     [isSelectedTerm],
@@ -809,45 +791,6 @@ export default function App() {
       setCompletionTaskbarBadge(false);
     };
   }, [syncTaskbarCompletionBadge]);
-
-  const reviewSelectedCompletion = useCallback(() => {
-    if (homeRef.current || settingsActiveRef.current) return;
-    const tab = currentTab();
-    const term = tab ? (findLeaf(tab.root, tab.activeLeaf)?.term ?? null) : null;
-    if (!shouldFlashCompletionReview(unreadTermIdsRef.current, term, true)) return;
-    if (completionHighlightsRef.current && term) flashCompletion(term, "review");
-    if (term) reviewTerm(term);
-  }, [reviewTerm, currentTab, flashCompletion]);
-
-  useEffect(() => {
-    let reviewTimer: number | null = null;
-
-    const cancelPendingReview = () => {
-      if (reviewTimer === null) return;
-      window.clearTimeout(reviewTimer);
-      reviewTimer = null;
-    };
-    const onFocus = () => {
-      cancelPendingReview();
-      // A taskbar or keyboard restore has no pointer event in the document.
-      // Defer one tick so a click directly into the window can cancel this and
-      // let the pane under the pointer be the only completion that is reviewed.
-      reviewTimer = window.setTimeout(() => {
-        reviewTimer = null;
-        reviewSelectedCompletion();
-      }, 0);
-    };
-
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", cancelPendingReview);
-    window.addEventListener("pointerdown", cancelPendingReview, true);
-    return () => {
-      cancelPendingReview();
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", cancelPendingReview);
-      window.removeEventListener("pointerdown", cancelPendingReview, true);
-    };
-  }, [reviewSelectedCompletion]);
 
   useEffect(() => {
     syncTaskbarCompletionBadge();
@@ -906,6 +849,15 @@ export default function App() {
     }
     spawnOpts.current.delete(term);
     pendingMobileInputsRef.current.delete(term);
+    mobileCompletionSeqs.current.delete(term);
+    readCompletionSeqsRef.current.delete(term);
+    mobileHistoryRef.current.delete(term);
+    for (const [device, focused] of mobileFocusedTerminalsRef.current) {
+      if (focused === term) mobileFocusedTerminalsRef.current.delete(device);
+    }
+    for (const key of mobileSentHistoryRef.current.keys()) {
+      if (key.endsWith(":" + term)) mobileSentHistoryRef.current.delete(key);
+    }
     processState.current.delete(term);
     const previousSchedules = scheduledSendsRef.current;
     const nextSchedules = new Map(previousSchedules);
@@ -939,16 +891,20 @@ export default function App() {
   );
   const termIdsKey = termIds.join("\0");
 
-  const scheduleSend = useCallback((termId: string, target: AgentTarget) => {
-    if (termId === target.termId) return;
+  const scheduleSend = useCallback((termId: string, target: AgentTarget, payload?: ScheduledSend["payload"]) => {
+    const meta = terminals.getMeta(termId);
+    const agent = agentSessions.get(termId);
+    if (termId === target.termId || dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    if (payload && (!agent || !hasSendablePayload(payload.text, payload.images))) return false;
     const targetLabel = `${target.label} · ${target.detail}`;
-    const current = scheduledSendsRef.current.get(termId);
-    if (current?.targetTermId === target.termId && current.targetLabel === targetLabel) return;
     const next = new Map(scheduledSendsRef.current);
-    next.set(termId, { targetTermId: target.termId, targetLabel });
+    next.set(termId, {
+      targetTermId: target.termId, targetLabel, payload, destination: scheduleDestination(agent, meta.agent),
+    });
     workspaceRecovery.update(termId, { scheduled: next.get(termId) });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
+    return true;
   }, []);
 
   const cancelSchedule = useCallback((termId: string) => {
@@ -962,7 +918,11 @@ export default function App() {
 
   const scheduleTimedSend = useCallback((termId: string, send: TimedSend, original?: TimedSend): boolean => {
     if (!Number.isFinite(send.at) || send.at <= Date.now() || !validRepeat(send)) return false;
-    if (send.repeat && (dailyLockedRef.current || !matchesRepeatDestination(send, agentSessions.get(termId)))) return false;
+    const meta = terminals.getMeta(termId);
+    const agent = agentSessions.get(termId);
+    if (dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    if (!matchesRepeatDestination(send, agent)) return false;
+    if (original && !matchesScheduleDestination(original, agent, meta.agent)) return false;
     const pending = [...(timedSendsRef.current.get(termId) ?? [])];
     const index = original ? pending.indexOf(original) : pending.length;
     if (index < 0) return false;
@@ -973,6 +933,7 @@ export default function App() {
       ...original,
       ...send,
       id: original?.id ?? crypto.randomUUID(),
+      destination: scheduleDestination(agent, meta.agent),
       text: hasCustomMessage ? (send.text ?? "") : undefined,
       images: hasCustomMessage ? images : undefined,
     };
@@ -1009,8 +970,10 @@ export default function App() {
       if (agent) {
         if (agent.status === "exited" || agent.status === "error") return false;
         if (!agentSessions.submit(termId, text, images, delivery, { preserveDraft })) return false;
-        if (!preserveDraft && !text.trimStart().startsWith("/")) agentSessions.setContinuation(termId);
-        agentSessions.flushRecovery();
+        if (!text.trimStart().startsWith("/")) {
+          resolveInbox(termId);
+          if (!preserveDraft) agentSessions.setContinuation(termId);
+        }
         if (!preserveDraft) bus.emit("term:clear-draft", { termId });
         return true;
       }
@@ -1027,10 +990,11 @@ export default function App() {
         terminals.submitCommand(termId, text);
         if (preserveDraft) terminals.setDraft(termId, draft);
       }
+      resolveInbox(termId);
       if (!preserveDraft) bus.emit("term:clear-draft", { termId });
       return true;
     },
-    [],
+    [resolveInbox],
   );
 
   useEffect(() => {
@@ -1041,7 +1005,9 @@ export default function App() {
       const next = deliverDueMessageQueues(previous, Date.now(), (termId, send) => {
         if (dailyLockedRef.current || !terminals.readyForScheduledSend(termId)) return false;
         const agent = agentSessions.get(termId);
-        if (!matchesRepeatDestination(send, agent)) return "paused";
+        const meta = terminals.getMeta(termId);
+        if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
+        if (!agent && meta?.busy && !meta.agent) return false;
         if (send.repeat && agent?.pending.length) return false;
         const text = send.text ?? (agent
           ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
@@ -1055,6 +1021,7 @@ export default function App() {
         }
         timedSendsRef.current = next;
         setTimedSends(next);
+        agentSessions.flushRecovery();
       }
       const nextAt = Math.min(...[...timedSendsRef.current.values()].flatMap((messages) => messages.map(send => send.at)));
       window.clearTimeout(timer);
@@ -1082,46 +1049,40 @@ export default function App() {
         : terminals.hasPendingAgentTurn(targetTermId);
       if (targetStillWorking) return;
 
-      const waiting = [...scheduledSendsRef.current].filter(
-        ([, scheduled]) => scheduled.targetTermId === targetTermId,
-      );
-      for (const [sourceTermId, scheduled] of waiting) {
-        if (!scheduled.triggered) {
-          const next = new Map(scheduledSendsRef.current);
-          next.set(sourceTermId, { ...scheduled, triggered: true });
-          workspaceRecovery.update(sourceTermId, { scheduled: next.get(sourceTermId) });
-          scheduledSendsRef.current = next;
-          setScheduledSends(next);
-        }
-        if (!terminals.readyForScheduledSend(sourceTermId)) continue;
-        const sourceAgent = agentSessions.get(sourceTermId);
-        const text = sourceAgent
-          ? continuationPrompt(agentSessions.getDraft(sourceTermId), sourceAgent.continuation)
-          : terminals.getDraft(sourceTermId);
-        const images = sourceAgent ? agentSessions.getDraftImages(sourceTermId) : [];
-        if (!hasSendablePayload(text, images) || !sendDraftNow(sourceTermId, text, images)) continue;
-        const next = new Map(scheduledSendsRef.current);
-        next.delete(sourceTermId);
-        workspaceRecovery.update(sourceTermId, { scheduled: null });
-        scheduledSendsRef.current = next;
-        setScheduledSends(next);
+      const previous = scheduledSendsRef.current;
+      const next = triggerScheduledSends(previous, targetTermId);
+      if (next === previous) return;
+      for (const [termId, scheduled] of next) {
+        if (previous.get(termId) !== scheduled) workspaceRecovery.update(termId, { scheduled });
       }
+      scheduledSendsRef.current = next;
+      setScheduledSends(next);
     },
-    [sendDraftNow],
+    [],
   );
 
   useEffect(() => {
-    if (![...scheduledSends.values()].some((send) => send.triggered)) return;
+    if (dailyLocked || ![...scheduledSends.values()].some((send) => send.triggered)) return;
     const retry = () => {
-      if (dailyLockedRef.current) return;
-      for (const send of scheduledSendsRef.current.values()) {
-        if (send.triggered) completeScheduledSendsForTarget(send.targetTermId);
-      }
+      const pending = scheduledSendsRef.current;
+      deliverTriggeredSends(pending, dailyLockedRef.current, (termId, send) => {
+        if (scheduledSendsRef.current.get(termId) !== send || !terminals.readyForScheduledSend(termId)) return false;
+        const agent = agentSessions.get(termId);
+        const meta = terminals.getMeta(termId);
+        if (!matchesScheduleDestination(send, agent, meta?.agent)) return false;
+        if (!agent && meta?.busy && !meta.agent) return false;
+        const text = send.payload?.text ?? (agent
+          ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
+          : terminals.getDraft(termId));
+        const images = send.payload?.images ?? (agent ? agentSessions.getDraftImages(termId) : []);
+        return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", !!send.payload);
+      }, cancelSchedule);
+      if (pending !== scheduledSendsRef.current) agentSessions.flushRecovery();
     };
     const timer = window.setInterval(retry, 500);
     retry();
     return () => window.clearInterval(timer);
-  }, [scheduledSends, completeScheduledSendsForTarget]);
+  }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow]);
 
   const beforeScheduledSubmit = useCallback(
     (
@@ -1131,24 +1092,20 @@ export default function App() {
       delivery: SubmitDelivery,
     ): boolean => {
       const scheduled = scheduledSendsRef.current.get(termId);
-      if (!scheduled || !hasSendablePayload(text, images)) return false;
+      if (!scheduled || scheduled.payload || !hasSendablePayload(text, images)) return false;
+      if (!matchesScheduleDestination(scheduled, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) return false;
 
       void confirmCloseRunning({
         title: "Send scheduled message now?",
         message: `This terminal is scheduled to send when ${scheduled.targetLabel} finishes. Send the message now instead?`,
         confirmLabel: "Send now",
       }).then((ok) => {
-        if (!ok) return;
-        const current = scheduledSendsRef.current.get(termId);
-        if (
-          !current ||
-          current.targetTermId !== scheduled.targetTermId ||
-          current.targetLabel !== scheduled.targetLabel
-        ) {
-          return;
-        }
+        if (!ok || dailyLockedRef.current || scheduledSendsRef.current.get(termId) !== scheduled) return;
+        if (!matchesScheduleDestination(scheduled, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) return;
+        if (!sendDraftNow(termId, text, images, delivery)) return;
         cancelSchedule(termId);
-        if (sendDraftNow(termId, text, images, delivery) && agentSessions.get(termId) && !text.trimStart().startsWith("/")) {
+        agentSessions.flushRecovery();
+        if (agentSessions.get(termId) && !text.trimStart().startsWith("/")) {
           bus.emit("thread:sent", { termId });
         }
       });
@@ -1160,6 +1117,64 @@ export default function App() {
   useEffect(() => {
     if (TAURI_RUNTIME) return startMobilePromptSync();
   }, []);
+
+  const createMobileThread = useCallback(async (command: import("./lib/ipc").MobileRemoteCommand) => {
+    if (!command.projectId || dailyLockedRef.current) return;
+    // Accept both current project ids and legacy tab ids. Never interpret a
+    // remote id as a local path. Check the folder again if it is no longer open.
+    const owner = tabsRef.current.find(tab => mobileProjectId(tab) === command.projectId || tab.id === command.projectId);
+    const path = owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
+    if (!path) return;
+    const folder = owner?.project ?? await projectInfo(path).catch(() => null);
+    if (!folder || dailyLockedRef.current) return;
+    const requested = command.terminalId;
+    if (requested && (!/^[A-Za-z0-9_-]{4,64}$/.test(requested) || spawnOpts.current.has(requested) || terminals.getMeta(requested) ||
+        tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === requested)))) return;
+    const text = (command.text ?? command.agent ?? "").trim();
+    let launch = parseAgentLaunch(text);
+    // The quick picker uses a canonical name. A desktop may have another
+    // supported binary for this provider (for example agy vs antigravity).
+    if (launch && text === launch.program && !agentSessions.isAvailable(launch)) {
+      launch = AGENTS[launch.agent].binaries.map(parseAgentLaunch)
+        .find(candidate => candidate && agentSessions.isAvailable(candidate)) ?? launch;
+    }
+    const structured = launch && terminals.getAgentUi(launch.agent) && agentSessions.isAvailable(launch) ? launch : null;
+    const term = createTerm({ cwd: folder.path, termId: requested, command: structured ? null : text });
+    try {
+      if (structured) terminals.openThread(term, spawnFor(term), structured, "");
+      else terminals.restore(term, spawnFor(term));
+    } catch (error) {
+      releaseTerm(term);
+      throw error;
+    }
+    const root = leaf(term);
+    const next: Tab = {
+      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id, zoomedLeaf: null,
+    };
+    // Only the initiating phone changes focus. Keep the desktop user's place.
+    mobileFocusedTerminalsRef.current.set(command.deviceId, term);
+    setTabs(prev => [...prev, next]);
+    setRecents(prev => pushRecent(prev, folder.path));
+  }, [createTerm, releaseTerm, spawnFor]);
+
+  const deliverMobileInput = useCallback((term: string, input: MobileInput) => {
+    const meta = terminals.getMeta(term);
+    const known = !!meta || spawnOpts.current.has(term) ||
+      tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === term));
+    const route = mobileInputRoute(input, meta, !!agentSessions.get(term), known);
+    if (route === "wait") {
+      const queued = pendingMobileInputsRef.current.get(term) ?? [];
+      queued.push({ ...input, expectedMode: input.expectedMode ?? (meta?.agentUi ? "conversation" : null) });
+      pendingMobileInputsRef.current.set(term, queued);
+    } else if (route === "agent") {
+      if (agentSessions.submit(term, input.text, input.images, "default", { preserveDraft: true })) resolveInbox(term);
+    } else if (route === "shell") {
+      const draft = terminals.getDraft(term);
+      terminals.submitTerminalInput(term, input.text);
+      if (draft) terminals.setDraft(term, draft);
+      resolveInbox(term);
+    }
+  }, [resolveInbox]);
 
   // Keep a compact remote workspace on paired phones. Structured agents send
   // conversation rows; ordinary shells and raw agent TUIs send a bounded tail
@@ -1179,17 +1194,8 @@ export default function App() {
     const flushPendingMobileInputs = (termId: string) => {
       const queued = pendingMobileInputsRef.current.get(termId);
       if (!queued || queued.length === 0) return;
-      const meta = terminals.getMeta(termId);
-      if (!meta || meta.exited) return;
-      const session = agentSessions.get(termId);
       pendingMobileInputsRef.current.delete(termId);
-      for (const entry of queued) {
-        if (session) {
-          agentSessions.submit(termId, entry.text, entry.images);
-        } else if (entry.text) {
-          terminals.submitTerminalInput(termId, entry.text);
-        }
-      }
+      for (const entry of queued) deliverMobileInput(termId, entry);
     };
 
     for (const termId of termIds) flushPendingMobileInputs(termId);
@@ -1215,12 +1221,13 @@ export default function App() {
 
       const snapshot = {
         usageLimits,
-        projects: tabsRef.current.map((tab) => ({
-          id: tab.id,
-          name: tab.title,
+        projects: mobileProjects(tabsRef.current.map((tab) => ({
+          id: mobileProjectId(tab),
           path: tab.project?.path ?? "",
           branch: tab.project?.branch ?? null,
-          color: tabColorHex(tab.color) ?? tabColorHex(tab.group?.color),
+          ...(tab.project ? mobileView.current.mobileInfo(tab.project.path) : {
+            name: "Workspace", color: tabColorHex(tab.color) ?? tabColorHex(tab.group?.color),
+          }),
           terminals: leaves(tab.root).flatMap((node) => {
             const meta = terminals.getMeta(node.term);
             if (!meta) return [];
@@ -1231,7 +1238,7 @@ export default function App() {
               agent: meta.agent,
               busy: meta.busy,
               pendingAgentTurn: terminals.hasPendingAgentTurn(node.term),
-              structuredStatus:
+              structuredStatus: session?.authenticationRequired ? "waiting" :
                 session?.status === "idle" && hasActiveSubagents(session.items)
                   ? "working"
                   : (session?.status ?? null),
@@ -1299,7 +1306,11 @@ export default function App() {
             }
             return [{
               id: node.term,
-              title: meta.title || session?.label || meta.shellLabel || "Terminal",
+              title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
+                session?.label ?? rawAgent, meta.shellLabel),
+              pinned: !!tab.pinned,
+              inbox: unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term) ||
+                status === "waiting" || status === "error",
               shell: meta.shellLabel || "Terminal",
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
@@ -1310,10 +1321,8 @@ export default function App() {
               terminalOutput: !session
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
-              unreadOnDesktop:
-                unreadTermIdsRef.current.has(node.term) ||
-                mobileAlertTermIdsRef.current.has(node.term),
-              completionSeq: meta.completionSeq,
+              unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
+              completionSeq: mobileCompletionSeqs.current.get(node.term) ?? 0,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
               experience,
               history: mobileHistoryRef.current.get(node.term)?.rows,
@@ -1355,9 +1364,10 @@ export default function App() {
                 : null,
             }];
           }),
-        })),
+        }))),
       };
-      const boundedSnapshot = fitMobileWorkspaceSnapshot(snapshot, snapshotBudget);
+      const boundedSnapshot = withRecentMobileProjects(fitMobileWorkspaceSnapshot(snapshot, snapshotBudget),
+        snapshotBudget, mobileView.current.projectPaths, mobileView.current.mobileInfo);
       const serialized = JSON.stringify(boundedSnapshot);
       const sendMissingFocusedHistory = () => {
         for (const [deviceId, focusedTermId] of mobileFocusedTerminalsRef.current) {
@@ -1449,7 +1459,9 @@ export default function App() {
       });
     };
     const offAgents = agentSessions.subscribeAll(() => {
-      for (const termId of pendingMobileInputsRef.current.keys()) {
+      // A starting agent can re-queue its input. Iterating the live Map
+      // would revisit the reinserted key indefinitely.
+      for (const termId of [...pendingMobileInputsRef.current.keys()]) {
         flushPendingMobileInputs(termId);
       }
       schedule(120);
@@ -1552,11 +1564,11 @@ export default function App() {
       offTerminals.forEach((off) => off());
       offTerminalOutput.forEach((off) => off());
     };
-  }, [termIdsKey]);
+  }, [termIdsKey, deliverMobileInput]);
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, mobileAlertTermIds, scheduledSends, timedSends]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1627,16 +1639,13 @@ export default function App() {
                     const timed = command.scheduledAt && command.scheduledAt > Date.now() && command.scheduledAt < Date.now() + 31 * 86_400_000;
                     const triggered = command.targetTerminalId && command.targetTerminalId !== command.terminalId && terminals.getMeta(command.targetTerminalId);
                     if (timed || triggered) {
-                      cancelSchedule(command.terminalId);
-                      if (!timed) cancelTimedSend(command.terminalId);
                       if (timed) scheduleTimedSend(command.terminalId, { at: command.scheduledAt!, text: command.text ?? "", images: command.images });
                       else if (command.targetTerminalId) {
-                        // Completion-triggered schedules send the live composer draft.
-                        // Timed messages keep their payload only in timedMessages.
-                        agentSessions.setDraft(command.terminalId, command.text ?? "");
-                        agentSessions.setDraftImages(command.terminalId, command.images);
+                        // A mobile prompt has its own payload. Never replace a local draft.
                         const target = agentSessions.get(command.targetTerminalId);
-                        scheduleSend(command.terminalId, { termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "" });
+                        scheduleSend(command.terminalId, {
+                          termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "",
+                        }, { text: command.text ?? "", images: command.images });
                       }
                       agentSessions.flushRecovery();
                     }
@@ -1644,14 +1653,7 @@ export default function App() {
                 }
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "create_terminal" && command.projectId) {
-                window.dispatchEvent(new CustomEvent("duckweed:mobile-create-terminal", {
-                  detail: {
-                    projectId: command.projectId,
-                    command: command.text ?? command.agent ?? "",
-                    terminalId: command.terminalId ?? null,
-                    deviceId: command.deviceId,
-                  },
-                }));
+                await createMobileThread(command);
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "close_terminal" && command.terminalId) {
                 window.dispatchEvent(new CustomEvent("duckweed:mobile-close-terminal", {
@@ -1716,33 +1718,19 @@ export default function App() {
                 command.terminalId &&
                 (command.text || command.images.length > 0)
               ) {
-                const meta = terminals.getMeta(command.terminalId);
-                if (meta && !meta.exited) {
-                  const session = agentSessions.get(command.terminalId);
-                  if (session) {
-                    agentSessions.submit(command.terminalId, command.text ?? "", command.images);
-                  } else if (command.text) {
-                    terminals.submitTerminalInput(command.terminalId, command.text);
-                  }
-                  triggerWorkspaceRefresh = true;
-                } else if (
-                  spawnOpts.current.has(command.terminalId) ||
-                  tabsRef.current.some((tab) => leaves(tab.root).some((node) => node.term === command.terminalId))
-                ) {
-                  // A message sent right after opening a new terminal can arrive
-                  // before React mounts the new pane. Queue it until mount completes.
-                  const existing = pendingMobileInputsRef.current.get(command.terminalId) ?? [];
-                  existing.push({ text: command.text ?? "", images: command.images });
-                  pendingMobileInputsRef.current.set(command.terminalId, existing);
-                  triggerWorkspaceRefresh = true;
-                }
+                deliverMobileInput(command.terminalId, {
+                  text: command.text ?? "", images: command.images, expectedMode: command.expectedMode,
+                });
+                triggerWorkspaceRefresh = true;
               }
               applied.add(key);
             }
             toAck.push({ deviceId: command.deviceId, commandId: command.commandId, key });
           } catch (error) {
+            // A malformed or transiently failing command cannot strand earlier
+            // acknowledgements or block commands from other devices in this batch.
             handling.delete(key);
-            throw error;
+            console.error("mobile command failed", command.kind, error);
           }
         }
         if (triggerFullRefresh) {
@@ -1775,7 +1763,7 @@ export default function App() {
       stopped = true;
       void syncTick.then((off) => off());
     };
-  }, []);
+  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend]);
 
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.
@@ -1835,6 +1823,8 @@ export default function App() {
       const current = {
         busy: meta.busy,
         exited: isSessionExited(meta.exited, agentState?.status),
+        needsAttention: agentState?.status === "waiting" || agentState?.status === "error" ||
+          !!agentState?.authenticationRequired,
         completionSeq: meta.completionSeq,
         completionStartedAt: meta.completionStartedAt,
         agent: meta.agent,
@@ -1848,11 +1838,13 @@ export default function App() {
         completeScheduledSendsForTarget(termId);
       }
 
+      const transition = inboxTransition(previous, current,
+        hasPendingAutomaticApproval(agentState, automaticApprovalRef.current));
+      if (transition === "resolved") resolveInbox(termId);
+      if (transition !== "completed") return;
+      const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(termId));
+      mobileCompletionSeqs.current.set(termId, receipt);
       const sessionExited = !previous.exited && current.exited;
-      if (!sessionExited && !shouldSignalCompletion(previous, current)) return;
-      // Record the sequence above so automatic permission prompts cannot leak a
-      // delayed sound, unread marker, or phone notification after approval.
-      if (!sessionExited && hasPendingAutomaticApproval(agentState, automaticApprovalRef.current)) return;
       const completionCue =
         !dailyLockedRef.current &&
         completionSoundEnabledRef.current &&
@@ -1872,15 +1864,15 @@ export default function App() {
         const agent = details?.label ??
           (rawAgent ? rawAgent.charAt(0).toUpperCase() + rawAgent.slice(1) : "Agent");
         const startedAt = current.completionStartedAt ?? previous.processStartedAt;
-        const project = owner?.project?.name ??
+        const project = owner?.project ? mobileView.current.mobileInfo(owner.project.path).name :
           (meta.cwd.trim() ? basename(meta.cwd) : owner?.title ?? "Duckweed");
         const unreadAtCompletion = !isFocusedTerm(termId);
         const completedAt = Date.now();
-        const completionKey = `${termId}:${current.completionSeq}`;
+        const completionKey = `${termId}:${receipt}`;
         const message = {
           agent,
           project,
-          projectId: owner?.id ?? null,
+          projectId: owner ? mobileProjectId(owner) : null,
           terminalId: termId,
           terminalTitle: meta.title || null,
           kind: details?.needsAttention ? "attention" : "completed",
@@ -1892,7 +1884,7 @@ export default function App() {
           // A completion that survives the desktop grace period is unread on
           // the phone, including an unattended selected terminal.
           unreadOnDesktop: true,
-          completionSeq: current.completionSeq,
+          completionSeq: receipt,
         } as const;
         const selected = !unreadAtCompletion;
         pendingMobileCompletions.current.set(completionKey, { termId, selected });
@@ -1917,18 +1909,14 @@ export default function App() {
       // coalesces simultaneous finishes, so several agents returning together
       // do not stack copies of the effect.
       if (completionCue !== null) playCompletionSound(completionCue, sessionExited ? -12 : 0);
-      if (!sessionExited && isFocusedTerm(termId)) {
-        if (completionHighlightsRef.current) flashCompletion(termId, "focused");
-        return;
+      if (!sessionExited && isFocusedTerm(termId) && completionHighlightsRef.current) {
+        flashCompletion(termId, "focused");
       }
+      // The selected thread may be open behind a draft or another window.
+      // Every completion starts a fresh unread cycle, including this one.
       dismiss(termId);
-      setUnreadTermIds((prev) => {
-        if (prev.has(termId)) return prev;
-        const next = new Set(prev);
-        next.add(termId);
-        unreadTermIdsRef.current = next;
-        return next;
-      });
+      const unread = unreadTermIdsRef.current;
+      if (!unread.has(termId)) updateUnread(new Set(unread).add(termId));
     };
 
     const unsubscribers = termIds.map((termId) => {
@@ -1945,12 +1933,13 @@ export default function App() {
   }, [
     termIdsKey,
     acknowledgeTerm,
+    resolveInbox,
     dismiss,
     completeScheduledSendsForTarget,
     flashCompletion,
     isFocusedTerm,
     isSelectedTerm,
-    setMobileAlertUnread,
+    updateUnread,
   ]);
 
   // ---------------------------------------------------------- power watch
@@ -2227,13 +2216,13 @@ export default function App() {
     setTabs(remaining);
     const active = activeTabIdRef.current;
     if (!ids.has(active)) return;
-    const order = navigationOrder(latest, projectPins);
+    const order = inboxNavigation(navigationOrder(latest, projectPins), inboxOrder.current);
     const index = order.findIndex(tab => tab.id === active);
     const next = order.slice(index + 1).find(tab => !ids.has(tab.id))
       ?? order.slice(0, index).reverse().find(tab => !ids.has(tab.id));
     setActiveTabId((next ?? remaining[0]).id);
-    if (wholeProject) showProjects();
-  }, [cancelSchedule, createTerm, projectPins, releaseTerm, showProjects]);
+    if (wholeProject || !next) showProjects();
+  }, [cancelSchedule, createTerm, inboxOrder, projectPins, releaseTerm, showProjects]);
 
   const closeProject = useCallback(async (path: string) => {
     const key = projectKey(path);
@@ -2299,7 +2288,7 @@ export default function App() {
       // Re-read after the dialog — the user may have restructured tabs meanwhile.
       const latest = tabsRef.current;
       const still = latest.find((t) => t.id === tabId);
-      if (!still) return;
+      if (!still || leaves(still.root).some(node => !termsToCheck.includes(node.term))) return;
 
       removeThreads([still], false);
     },
@@ -2354,16 +2343,17 @@ export default function App() {
   }, []);
 
   const selectTabIndex = useCallback((index: number) => {
-    const tab = orderedTabs[index];
+    const tab = inboxNavigation(orderedTabs, inboxOrder.current)[index];
     if (tab) selectTab(tab.id);
-  }, [selectTab, orderedTabs]);
+  }, [inboxOrder, selectTab, orderedTabs]);
 
   const cycleTab = useCallback((step: 1 | -1) => {
-    const prev = orderedTabs;
-    const index = prev.findIndex((t) => t.id === activeTabIdRef.current);
-    if (index < 0) return;
-    selectTab(prev[(index + step + prev.length) % prev.length].id);
-  }, [selectTab, orderedTabs]);
+    const visible = inboxNavigation(orderedTabs, inboxOrder.current);
+    if (!visible.length) return;
+    const index = visible.findIndex(tab => tab.id === activeTabIdRef.current);
+    const start = index < 0 && step === -1 ? 0 : index;
+    selectTab(visible[(start + step + visible.length) % visible.length].id);
+  }, [inboxOrder, selectTab, orderedTabs]);
 
   // ------------------------------------------------------------- project
 
@@ -2568,14 +2558,14 @@ export default function App() {
     const offSent = bus.on("thread:sent", ({ termId }) => {
       if (!isSelectedTerm(termId) || settingsActiveRef.current || dailyLockedRef.current) return;
       const order = inboxOrder.current;
-      const next = order && nextInboxThread(order, termId, reviews);
       const replying = !!order?.includes(termId);
       const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
       const title = threadTitle(activeTab, first?.text, activeTitle);
-      dismiss(termId);
+      resolveInbox(termId);
       homeRef.current = true;
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (!homeRef.current || settingsActiveRef.current) return;
+        const next = order && nextInboxThread(order, termId, reviews, inboxOrder.current ?? []);
         const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
         if (target) selectTab(target.id);
         else showProjects();
@@ -3201,7 +3191,7 @@ export default function App() {
       }
 
       // Let native dialog fields and the sidebar search own editing shortcuts.
-      if (document.querySelector(".thread-dialog[open], .pane-tools-menu, .palette-backdrop, .project-colors, .file-editor-backdrop, .changes-backdrop, .layout-modal, .confirm-backdrop, .thread-rename")) return;
+      if (document.querySelector("dialog[open], .pane-tools-menu, .palette-backdrop, .file-editor-backdrop, .changes-backdrop, .layout-modal, .confirm-backdrop, .thread-rename")) return;
       if (e.target instanceof Element && e.target.closest(".thread-search") && !(ctrl && e.shiftKey)) return;
       if (ctrl && e.shiftKey && key === "n") {
         a.showProjects();
@@ -3382,7 +3372,8 @@ export default function App() {
   // far belongs to the active terminal by default.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (homeRef.current || settingsActiveRef.current || dailyLockedRef.current || isTextField(e.target)) return;
+      if (homeRef.current || settingsActiveRef.current || dailyLockedRef.current || isTextField(e.target) ||
+          document.querySelector("dialog[open]")) return;
       const text = e.clipboardData?.getData("text/plain");
       if (!text) return;
       const tab = actionsRef.current.currentTab();
@@ -3564,13 +3555,17 @@ export default function App() {
       });
     }
 
-    orderedTabs.forEach((t, i) => {
+    // Shortcut numbers reflect the visible Inbox at palette opening, but
+    // the palette can still locate a thread outside the current filter.
+    const shortcuts = new Map(inboxNavigation(orderedTabs, inboxOrder.current)
+      .slice(0, 9).map((tab, i) => [tab.id, "Ctrl+" + (i + 1)]));
+    orderedTabs.forEach((t) => {
       actions.push({
         id: `goto.tab.${t.id}`,
         group: "Go to",
         title: t.root.kind === "leaf" ? threadName(t, t.root.term) : t.title,
         subtitle: t.project?.path,
-        hint: i < 9 ? `Ctrl+${i + 1}` : undefined,
+        hint: shortcuts.get(t.id),
         run: () => selectTab(t.id),
       });
     });
@@ -3593,6 +3588,8 @@ export default function App() {
     shells,
     tabs,
     orderedTabs,
+    inboxOrder,
+    paletteOpen,
     toggleCustomAgentUi,
     toggleHighlight,
     toggleInputMode,
@@ -3683,41 +3680,16 @@ export default function App() {
       : null;
 
   useEffect(() => {
-    const create = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        projectId: string;
-        command: string;
-        terminalId?: string | null;
-        deviceId?: string | null;
-      }>).detail;
-      const source = tabsRef.current.find(tab => tab.id === detail.projectId);
-      if (!source?.project || dailyLockedRef.current) return;
-      const term = createTerm({
-        cwd: source.project.path, termId: detail.terminalId, command: detail.command,
-      });
-      const root = leaf(term);
-      const next: Tab = {
-        id: uid("tab"), title: source.project.name, project: source.project,
-        root, activeLeaf: root.id, zoomedLeaf: null,
-      };
-      if (detail.deviceId) mobileFocusedTerminalsRef.current.set(detail.deviceId, term);
-      terminals.restore(term, spawnFor(term));
-      setTabs(prev => [...prev, next]);
-      if (!inboxOrder.current) showThread(next.id);
-      window.dispatchEvent(new Event("duckweed:mobile-workspace-refresh"));
-    };
     const close = (event: Event) => {
       const terminalId = (event as CustomEvent<{ terminalId: string }>).detail.terminalId;
       const owner = tabsRef.current.find((tab) => leaves(tab.root).some((node) => node.term === terminalId));
       if (owner) void closeTab(owner.id);
     };
-    window.addEventListener("duckweed:mobile-create-terminal", create);
     window.addEventListener("duckweed:mobile-close-terminal", close);
     return () => {
-      window.removeEventListener("duckweed:mobile-create-terminal", create);
       window.removeEventListener("duckweed:mobile-close-terminal", close);
     };
-  }, [createTerm, spawnFor, closeTab, showThread]);
+  }, [closeTab]);
 
   return (
     <div
@@ -3913,7 +3885,7 @@ export default function App() {
               <TerminalPane key={activeNode.term} node={activeNode} active={!dailyLocked}
                 spawn={spawnFor(activeNode.term)} highlight={highlight}
                 completionFlash={completionHighlights ? completionFlashes.get(activeNode.term) ?? null : null}
-                unread={completionHighlights && unreadTermIds.has(activeNode.term)}
+                unread={unreadTermIds.has(activeNode.term)}
                 project={displayProject} recents={recents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
                 onNewThread={() => openSibling("agent")}
                 onReview={() => reviewTerm(activeNode.term)}

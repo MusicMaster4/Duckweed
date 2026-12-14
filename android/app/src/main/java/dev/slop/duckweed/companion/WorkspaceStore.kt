@@ -159,6 +159,8 @@ class WorkspaceStore(private val context: Context) {
                         .put("terminalColumns", terminal.terminalColumns)
                         .put("terminalRows", terminal.terminalRows)
                         .put("unreadOnDesktop", terminal.unreadOnDesktop)
+                        .put("pinned", terminal.pinned)
+                        .put("inbox", terminal.inbox)
                         .put("completionSeq", terminal.completionSeq)
                         .put("readCompletionSeq", terminal.readCompletionSeq)
                         .put("commands", commands)
@@ -180,6 +182,9 @@ class WorkspaceStore(private val context: Context) {
                     .put("path", project.path)
                     .put("branch", project.branch)
                     .put("color", project.color)
+                    .put("icon", project.icon)
+                    .put("pinned", project.pinned)
+                    .put("available", project.available)
                     .put("terminals", terminals),
             )
         }
@@ -245,6 +250,9 @@ class WorkspaceStore(private val context: Context) {
                         path = project.optString("path"),
                         branch = if (project.isNull("branch")) null else project.optString("branch").takeIf { it.isNotBlank() },
                         color = if (project.isNull("color")) null else project.optString("color").takeIf { it.isNotBlank() },
+                        icon = if (project.isNull("icon")) null else project.optString("icon").takeIf { it.isNotBlank() },
+                        pinned = project.optBoolean("pinned"),
+                        available = if (project.isNull("available")) null else project.optBoolean("available"),
                         terminals = (0 until terminalsJson.length()).map { terminalIndex ->
                             val terminal = terminalsJson.getJSONObject(terminalIndex)
                             val conversationJson = terminal.optJSONArray("conversation") ?: JSONArray()
@@ -276,6 +284,8 @@ class WorkspaceStore(private val context: Context) {
                                 } else {
                                     null
                                 },
+                                pinned = terminal.optBoolean("pinned"),
+                                inbox = if (terminal.isNull("inbox")) null else terminal.optBoolean("inbox"),
                                 completionSeq = terminal.optLong("completionSeq"),
                                 readCompletionSeq = if (terminal.isNull("readCompletionSeq")) null else terminal.optLong("readCompletionSeq"),
                                 commands = (0 until commandsJson.length()).mapNotNull { commandIndex ->

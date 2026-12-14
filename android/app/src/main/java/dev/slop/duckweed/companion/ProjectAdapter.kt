@@ -3,6 +3,7 @@ package dev.slop.duckweed.companion
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.DiffUtil
@@ -24,14 +25,9 @@ class ProjectAdapter(
     })
     private val projects: List<ProjectRow> get() = differ.currentList
     private var submitted: List<ProjectRow> = emptyList()
-    private var marks: Map<String, String> = emptyMap()
-
-    private fun key(row: ProjectRow): String = "${row.pairId}\u0000${row.project.id}"
-
     fun submit(next: List<ProjectRow>) {
         if (next == submitted) return
         submitted = next
-        marks = ProjectMarks.assign(next.map { ProjectMarkIdentity(key(it), it.project.name) })
         differ.submitList(next)
     }
 
@@ -44,40 +40,45 @@ class ProjectAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val row = projects[position]
         val project = row.project
-        val accent = MobileTabColorStyle.parse(project.color)
+        val context = holder.itemView.context
+        val missing = project.available == false
+        val accent = MobileTabColorStyle.parse(project.color).takeUnless { missing }
         MobileTabColorStyle.apply(holder.itemView, accent)
-        holder.mark.background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = 10f * holder.itemView.resources.displayMetrics.density
-            setColor(0x24000000)
-        }
-        holder.mark.setTextColor(accent ?: ContextCompat.getColor(holder.itemView.context, R.color.duckweed_accent))
-        val working = if (row.desktopOnline) project.terminals.count(RemoteTerminal::isWorking) else 0
-        val waiting = project.terminals.count { it.permission != null || it.status == "waiting" }
-        holder.mark.text = marks[key(row)] ?: "P0"
+        holder.mark.setImageResource(MobileTabColorStyle.icon(project.icon))
+        holder.mark.setColorFilter(accent ?: ContextCompat.getColor(context,
+            if (missing) R.color.duckweed_text_faint else R.color.duckweed_accent))
+        val working = row.desktopOnline && project.terminals.any { it.status == "working" || it.status == "starting" }
+        val waiting = project.terminals.any { it.permission != null || it.status == "waiting" || it.status == "error" }
         holder.name.text = project.name
-        holder.meta.text = buildList {
-            add("${project.terminals.size} terminal${if (project.terminals.size == 1) "" else "s"}")
-            project.branch?.let { add(it) }
-        }.joinToString("  •  ")
+        holder.name.running = working && !missing
+        holder.path.text = project.path
+        holder.meta.text = listOfNotNull(threadCount(project.terminals.size), project.branch).joinToString("  \u00b7  ")
+        holder.status.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, if (project.pinned) R.drawable.ic_pinned else 0, 0)
         holder.status.text = when {
+            missing -> "Unavailable"
             !row.desktopOnline -> "Offline"
-            waiting > 0 -> "Needs you"
-            working > 0 -> "$working working"
-            else -> "Open  ›"
+            waiting -> "Needs you"
+            working -> "Running"
+            else -> ""
         }
-        holder.status.setTextColor(ContextCompat.getColor(holder.itemView.context,
-            if (!row.desktopOnline) R.color.duckweed_text_faint
-            else if (waiting > 0) R.color.duckweed_attention
-            else if (working > 0) R.color.duckweed_accent else R.color.duckweed_text_dim))
-        holder.shimmer.visibility = if (working > 0) View.VISIBLE else View.GONE
+        holder.status.setTextColor(ContextCompat.getColor(context, when {
+            missing || !row.desktopOnline -> R.color.duckweed_text_dim
+            waiting -> R.color.duckweed_attention
+            else -> R.color.duckweed_accent
+        }))
+        holder.itemView.contentDescription = listOfNotNull(
+            "Pinned project".takeIf { project.pinned }, project.name, project.path, holder.meta.text, holder.status.text
+        ).filter { it.isNotBlank() }.joinToString(", ")
         holder.itemView.setOnClickListener { onOpen(row) }
     }
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
-        val mark: TextView = view.findViewById(R.id.project_mark)
-        val name: TextView = view.findViewById(R.id.project_name)
+        val mark: ImageView = view.findViewById(R.id.project_mark)
+        val name: ThreadTitleView = view.findViewById(R.id.project_name)
+        val path: TextView = view.findViewById(R.id.project_path_hint)
         val meta: TextView = view.findViewById(R.id.project_meta)
         val status: TextView = view.findViewById(R.id.project_status)
-        val shimmer: View = view.findViewById(R.id.project_shimmer)
     }
 }
+
+internal fun threadCount(count: Int) = if (count == 1) "1 thread" else "$count threads"

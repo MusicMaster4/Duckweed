@@ -133,6 +133,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             .put("durationMs", message.durationMs)
             .put("soundCue", message.soundCue)
             .put("deliveryState", message.deliveryState)
+            .put("expectedMode", message.expectedMode)
             .put("deliveryError", message.deliveryError)
             .put("unreadOnDesktop", message.unreadOnDesktop)
             .put("completionSeq", message.completionSeq)
@@ -201,13 +202,21 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             // The local row may already be read when a full payload or workspace
             // update races the notification action, but the desktop can still
             // have the unread outline that this receipt is meant to clear.
+            // A late tap on an old notification cannot downgrade an offline
+            // receipt for a newer completion on this same thread.
+            val pendingSeq = database.query(
+                "pending_read_syncs", arrayOf("completion_seq"),
+                "pair_id = ? AND terminal_id = ?", arrayOf(pairId, terminalId),
+                null, null, null, "1",
+            ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+            val through = listOfNotNull(completionSeq, pendingSeq).maxOrNull()
             database.insertWithOnConflict(
                 "pending_read_syncs",
                 null,
                 ContentValues().apply {
                     put("pair_id", pairId)
                     put("terminal_id", terminalId)
-                    if (completionSeq != null) put("completion_seq", completionSeq) else putNull("completion_seq")
+                    if (through != null) put("completion_seq", through) else putNull("completion_seq")
                     put("command_id", UUID.randomUUID().toString())
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
@@ -255,7 +264,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         writableDatabase.delete("pending_read_syncs", "pair_id = ?", arrayOf(pairId))
     }
 
-    fun unreadConversationKeys(): Set<Pair<String, String>> {
+    fun unreadConversationKeys(snapshots: List<WorkspaceSnapshot> = emptyList()): Set<Pair<String, String>> {
         val keys = mutableSetOf<Pair<String, String>>()
         readableDatabase.query(
             true,
@@ -269,6 +278,20 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) keys += Pair(cursor.getString(0), cursor.getString(1))
+        }
+        // Terminal-only turns and tool-only completions may have no assistant
+        // row. Include their desktop unread marker without reviving an item
+        // the user already read while a receipt was queued offline.
+        for (snapshot in snapshots) {
+            for (project in snapshot.projects) {
+                for (terminal in project.terminals) {
+                    if (terminal.unreadOnDesktop != true || terminal.completionSeq <= 0L) continue
+                    val key = snapshot.pairId to terminal.id
+                    if (key in keys) continue
+                    val seen = conversationReadSeq(readableDatabase, snapshot.pairId, terminal.id)
+                    if (seen == null || terminal.completionSeq > seen) keys += key
+                }
+            }
         }
         return keys
     }
@@ -431,6 +454,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                 workspace = null,
                 attachments = attachments,
                 deliveryState = deliveryState,
+                expectedMode = target.terminal.mode,
                 deliveryError = deliveryError,
             ),
         )
@@ -640,6 +664,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                             )
                         },
                         deliveryState = if (json.isNull("deliveryState")) null else json.optString("deliveryState"),
+                        expectedMode = json.optString("expectedMode").takeIf { it == "conversation" || it == "terminal" },
                         deliveryError = if (json.isNull("deliveryError")) null else json.optString("deliveryError"),
                         unreadOnDesktop = if (json.has("unreadOnDesktop") && !json.isNull("unreadOnDesktop")) {
                             json.optBoolean("unreadOnDesktop")

@@ -78,6 +78,7 @@ export interface Thread {
   title: string;
   project: string;
   agent: AgentId | null;
+  rawAgent?: string | null;
   label: string;
   program?: string;
   status: AgentStatus;

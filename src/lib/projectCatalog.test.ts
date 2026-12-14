@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ProjectIndexer, projectDescription, type ProjectEntry } from "./projectCatalog";
+import { loadEntries, ProjectIndexer, projectDescription, type ProjectEntry } from "./projectCatalog";
 import type { ProjectProvider } from "./projectProviders";
 
 const providers: ProjectProvider[] = [
@@ -9,25 +9,30 @@ const providers: ProjectProvider[] = [
 ];
 
 function mock(describe: (request: ProjectProvider & { digest: string; jobId: string }) => Promise<string>) {
+  const folders = { missing: true, empty: true, writable: true };
   const entries = new Map<string, ProjectEntry>();
   const cancellations: string[] = [];
   const reads: string[] = [];
-  const indexer = new ProjectIndexer((key, patch) => entries.set(key, { ...entries.get(key), ...patch }),
+  const indexer = new ProjectIndexer(
+    async (key, patch) => {
+      entries.set(key, { ...entries.get(key), ...patch });
+      return folders.writable;
+    },
     async (cmd: string, args: any) => {
       switch (cmd) {
-        case "project_availability": return [args.paths[0] === "/missing" ? "missing" : "available"];
+        case "project_availability": return [args.paths[0] === "/missing" && folders.missing ? "missing" : "available"];
         case "project_digest":
           reads.push(args.path);
           return {
             readme: "Record and edit a music playlist.", fileCount: 41, languages: [{ name: "Rust", count: 2 }], truncated: true,
-            digest: args.path === "/empty" ? "" : JSON.stringify({ project: "sample" }),
+            digest: args.path === "/empty" && folders.empty ? "" : JSON.stringify({ project: "sample" }),
           };
         case "project_describe": return describe(args.request);
         case "project_describe_cancel": cancellations.push(args.jobId); return;
         default: throw Error(cmd);
       }
     });
-  return { entries, reads, cancellations, indexer };
+  return { entries, reads, cancellations, indexer, folders };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -146,4 +151,71 @@ test("waiting for a provider does not consume a saved project's attempt", async 
   indexer.setProviders(providers);
   await settle();
   expect(entries.get("/old")?.description).toBe("Music player.");
+});
+
+test("empty folders are revisited on departure or reopen, without repeatedly scanning on focus", async () => {
+  const { entries, reads, indexer, folders } = mock(async () => "Music player.");
+  indexer.setProviders(providers);
+  indexer.enqueue("/empty");
+  await settle();
+  for (let i = 0; i < 4; i++) indexer.availabilityChanged("/empty", entries.get("/empty"), "available");
+  await settle();
+  expect(reads).toEqual(["/empty"]);
+  indexer.leave("/empty", entries.get("/empty"));
+  await settle();
+  expect(reads).toHaveLength(2);
+  folders.empty = false;
+  indexer.enqueue("/empty");
+  await settle();
+  expect(entries.get("/empty")?.description).toBe("Music player.");
+  indexer.leave("/empty", entries.get("/empty"));
+  indexer.enqueueMissing(["/empty"], entries);
+  await settle();
+  expect(reads).toHaveLength(3);
+});
+
+test("reconnecting a drive only indexes folders with an outstanding first attempt", async () => {
+  const { entries, reads, indexer, folders } = mock(async () => "Library.");
+  indexer.setProviders(providers);
+  indexer.enqueue("/missing");
+  await settle();
+  folders.missing = false;
+  indexer.availabilityChanged("/missing", entries.get("/missing"), "unavailable");
+  indexer.availabilityChanged("/old", { status: "unavailable", attemptedAt: 123 }, "available");
+  indexer.availabilityChanged("/known", { status: "missing", description: "Keep me." }, "available");
+  indexer.availabilityChanged("/missing", entries.get("/missing"), "available");
+  await settle();
+  expect(reads).toEqual(["/missing"]);
+  expect(entries.get("/missing")?.description).toBe("Library.");
+});
+
+test("an unwritable catalog does not consume quota or the one automatic attempt", async () => {
+  let calls = 0;
+  const { entries, indexer, folders } = mock(async () => { calls++; return "Library."; });
+  folders.writable = false;
+  indexer.setProviders(providers);
+  indexer.enqueue("/offline");
+  await settle();
+  expect(calls).toBe(0);
+  expect(entries.get("/offline")?.attemptedAt).toBeUndefined();
+  folders.writable = true;
+  indexer.enqueueMissing(["/offline"], entries);
+  await settle();
+  expect(calls).toBe(1);
+});
+
+test("a failed database open can be retried", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  let opens = 0;
+  try {
+    Object.defineProperty(globalThis, "indexedDB", {
+      configurable: true,
+      value: { open() { throw new Error("Unavailable " + ++opens); } },
+    });
+    await expect(loadEntries()).rejects.toThrow("Unavailable 1");
+    await expect(loadEntries()).rejects.toThrow("Unavailable 2");
+  } finally {
+    if (original) Object.defineProperty(globalThis, "indexedDB", original);
+    else Reflect.deleteProperty(globalThis, "indexedDB");
+  }
 });

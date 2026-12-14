@@ -83,6 +83,26 @@ class MobileStoragePerformanceTest {
     }
 
     @Test
+    fun toolOnlyCompletionStaysUnreadUntilExplicitReadAndOfflineReceiptCannotRegress() {
+        val original = snapshot()
+        fun state(seq: Long) = original.copy(projects = original.projects.map { project ->
+            project.copy(terminals = project.terminals.map {
+                it.copy(inbox = true, completionSeq = seq, conversation = emptyList())
+            })
+        })
+        MessageStore(context).use { store ->
+            val current = listOf(state(8L))
+            store.putSyncedConversation(current.single())
+            assertTrue(store.unreadConversationKeys(current).contains(pairId to terminalId))
+            store.markConversationRead(pairId, terminalId, 8L)
+            store.markConversationRead(pairId, terminalId, 7L)
+            assertTrue(store.unreadConversationKeys(current).isEmpty())
+            assertEquals(8L, store.pendingReadSyncs().single().completionSeq)
+            assertTrue(store.unreadConversationKeys(listOf(state(9L))).contains(pairId to terminalId))
+        }
+    }
+
+    @Test
     fun approvalRefreshSelectsOnlyActiveAttentionMessagesIncludingLegacyRows() {
         MessageStore(context).use { store ->
             fun put(id: String, kind: String) = store.put(CompletionRecord(

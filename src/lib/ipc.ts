@@ -82,7 +82,10 @@ export interface MobileTerminalSnapshot {
   shell: string;
   agent: string | null;
   model: string | null;
-  status: "starting" | "idle" | "working" | "waiting" | "exited";
+  status: "starting" | "idle" | "working" | "waiting" | "error" | "exited";
+  pinned?: boolean;
+  /** Desktop Inbox membership, including its grace period after reading. */
+  inbox?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */
   mode: "terminal" | "conversation";
   terminalColumns?: number;
@@ -191,8 +194,11 @@ export interface MobileProjectSnapshot {
   name: string;
   path: string;
   branch: string | null;
-  /** Desktop tab accent, shared with the companion app. */
+  /** Desktop project appearance, independent of the thread title. */
   color?: string | null;
+  icon?: string | null;
+  pinned?: boolean;
+  available?: boolean;
   terminals: MobileTerminalSnapshot[];
 }
 
@@ -230,6 +236,7 @@ export interface MobileWorkspaceSnapshot {
 export interface MobileRemoteCommand {
   deviceId: string;
   commandId: string;
+  expectedMode?: "conversation" | "terminal" | null;
   kind: "input" | "refresh" | "approval" | "question" | "read" | "create_terminal" | "close_terminal" | "agent_control";
   terminalId: string | null;
   projectId: string | null;

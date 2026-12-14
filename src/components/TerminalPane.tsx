@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 import * as bus from "../lib/bus";
 import type { CompletionFlash } from "../lib/completionHighlights";
-import { REPEAT_MINUTES } from "../lib/scheduledSend";
+import { matchesScheduleDestination, REPEAT_MINUTES } from "../lib/scheduledSend";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "../lib/scheduledSend";
 import type { AgentImageAttachment } from "../lib/agents/types";
 import * as agentSessions from "../lib/agents/session";
@@ -242,6 +242,8 @@ export const TerminalPane = memo(function TerminalPane({
   const showComposer = inputMode === "editor" && !busy && !!project && !agentUi;
   /** Nothing has been run — hide the shell's lone prompt behind the empty state. */
   const blank = !!meta && !meta.ran && !effectiveRaw;
+  const compatible = (send: ScheduledSend | TimedSend) =>
+    matchesScheduleDestination(send, agentSessions.get(node.term), meta?.agent);
   const availableAgentTargets = agentTargets.filter((target) => target.termId !== node.term);
 
   return (
@@ -260,7 +262,6 @@ export const TerminalPane = memo(function TerminalPane({
       data-pane-id={node.id}
       data-term-id={node.term}
       onPointerDownCapture={unread ? onReview : undefined}
-      onWheelCapture={unread ? onReview : undefined}
     >
       {completionFlash !== null && (
         <span
@@ -377,7 +378,9 @@ export const TerminalPane = memo(function TerminalPane({
                 {scheduledSend && (
                   <div className="pane-tools-scheduled" role="status">
                     <span className="pane-tools-scheduled-mark" aria-hidden="true" />
-                    <span>Send draft when <strong>{scheduledSend.targetLabel}</strong> finishes</span>
+                    <span>{!compatible(scheduledSend) ? "Paused until the original thread resumes" :
+                      scheduledSend.triggered ? "Waiting to send" :
+                      <>Send {scheduledSend.payload ? "message" : "draft"} when <strong>{scheduledSend.targetLabel}</strong> finishes</>}</span>
                     <button type="button" className="pane-tools-cancel" onClick={() => onCancelSchedule(node.term)}>Cancel</button>
                   </div>
                 )}
@@ -389,13 +392,15 @@ export const TerminalPane = memo(function TerminalPane({
                           type="button"
                           role="menuitem"
                           className="pane-tools-message-edit"
-                          title="Edit scheduled message"
+                          disabled={!compatible(send)}
+                          title={compatible(send) ? "Edit scheduled message" : "Paused until the original thread resumes"}
                           aria-label={`Edit message scheduled for ${new Date(send.at).toLocaleString("en-US")}`}
                           onClick={() => openTimedMessage(send)}
                         >
                           <span className="pane-tools-scheduled-mark" aria-hidden="true" />
                           <span className="pane-tools-message-summary">
                             <strong>{new Date(send.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}{send.repeat && ` · ${send.repeat.remaining} left`}</strong>
+                            {!compatible(send) && <span>Paused until the original thread resumes</span>}
                             <span className="pane-tools-message-preview" title={send.text}>{send.text || (send.images?.length ? "Image attachment" : "Terminal draft")}</span>
                           </span>
                         </button>

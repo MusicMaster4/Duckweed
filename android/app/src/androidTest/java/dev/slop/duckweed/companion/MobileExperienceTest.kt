@@ -113,6 +113,24 @@ class MobileExperienceTest {
     }
 
     @Test
+    fun foregroundCompletionSuppressesTheAlertWithoutSendingAReadReceipt() {
+        val completion = message(8, System.currentTimeMillis())
+        MobileNotificationVisibility.activityStarted()
+        MobileNotificationVisibility.showConversation(pairId, terminalId)
+        try {
+            MessageStore(context).use { store ->
+                store.put(completion)
+                assertTrue(MobileNotificationVisibility.consumeIfVisible(context, store, completion))
+                assertFalse(store.isNotificationPending(completion.id))
+                assertNull(store.message(completion.id)?.readAt)
+                assertTrue(store.pendingReadSyncs().isEmpty())
+            }
+        } finally {
+            MobileNotificationVisibility.activityStopped()
+        }
+    }
+
+    @Test
     fun firebaseCallbackPostsAnAudibleNotificationWithTheScreenOff() {
         val credentials = PairCredentials(pairId, "https://127.0.0.1:1", "A".repeat(43), "B".repeat(43), "test-device", "Test device")
         SecretStore.save(context, credentials)
