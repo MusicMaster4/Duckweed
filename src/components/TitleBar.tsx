@@ -1,24 +1,24 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import duck from "../../src-tauri/icons/32x32.png";
+import { ThreadIcon } from "./ThreadIcon";
 import { toggleFullscreen } from "../lib/window";
 
 interface Props {
   children: ReactNode;
+  threadsOpen: boolean;
+  onToggleThreads: () => void;
   settingsActive: boolean;
   onOpenSettings: () => void;
-  toolsOpen: boolean;
-  toolsActive: boolean;
-  onToggleTools: () => void;
   locked?: boolean;
 }
 
 export function TitleBar({
   children,
+  threadsOpen,
+  onToggleThreads,
   settingsActive,
   onOpenSettings,
-  toolsOpen,
-  toolsActive,
-  onToggleTools,
   locked = false,
 }: Props) {
   const [maximized, setMaximized] = useState(false);
@@ -58,36 +58,23 @@ export function TitleBar({
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left">
-        {/* Where the app icon used to sit. Warp puts its tool dock here too, and
-            the corner is worth more as a control than as a logo. */}
-        {!locked && (
-          <button
-            type="button"
-            className={`tools-trigger ${toolsOpen ? "is-open" : ""}`}
-            title={`${toolsOpen ? "Hide" : "Show"} the tools panel (Ctrl+Shift+X)${
-              toolsActive && !toolsOpen ? ". Activity is running." : ""
-            }`}
-            aria-label={`Tools panel${toolsActive && !toolsOpen ? ", activity running" : ""}`}
-            aria-expanded={toolsOpen}
-            onClick={onToggleTools}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2" y="2.5" width="12" height="11" rx="2" />
-              <path d="M6.5 2.5v11" />
-            </svg>
-            {toolsActive && !toolsOpen && (
-              <span className="tools-trigger-activity" aria-hidden="true" />
-            )}
+        {!locked && !settingsActive && <>
+          <button className="thread-btn" title={threadsOpen ? "Hide threads (Ctrl+Shift+L)" : "Show threads (Ctrl+Shift+L)"}
+            aria-label="Thread sidebar" aria-expanded={threadsOpen} onClick={onToggleThreads}>
+            <ThreadIcon name="threads" />
           </button>
-        )}
+          {threadsOpen && <div className="thread-brand" data-tauri-drag-region>
+            <img src={duck} alt="" />Duckweed
+          </div>}
+        </>}
       </div>
 
-      <div className={`titlebar-tabs${locked ? " is-locked" : ""}`}>
+      <div className={`titlebar-content${locked ? " is-locked" : ""}`}>
         {locked ? <span className="titlebar-lock-label">Daily limit reached</span> : children}
       </div>
 
       <div className="titlebar-right">
-        {!locked && (
+        {!locked && !settingsActive && (
           <button
             type="button"
             className={`win-btn settings-trigger ${settingsActive ? "is-open" : ""}`}

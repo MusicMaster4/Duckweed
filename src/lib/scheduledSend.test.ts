@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { deliverDueSends, deliverDueMessageQueues } from "./scheduledSend";
+import {
+  deliverDueSends, deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination,
+  matchesScheduleDestination, scheduleDestination, triggerScheduledSends, validRepeat, type ScheduledSend,
+} from "./scheduledSend";
 
 describe("recovered timed messages", () => {
   test("sends an overdue message after restart and keeps future messages", () => {
@@ -52,5 +55,114 @@ describe("independent scheduled messages", () => {
     expect(remaining.get("blocked")).toHaveLength(2);
     expect(remaining.has("ready")).toBe(false);
     expect(deliverDueMessageQueues(remaining, 5000, () => true).size).toBe(0);
+  });
+});
+
+describe("recurring agent messages", () => {
+  const repeat = { agent: "claude", sessionId: "original", remaining: 2, minutes: 60 };
+  const send = { id: "r", at: 20, text: "Continue", repeat };
+  test("one delivery after sleep, then a full interval and a finite stop", () => {
+    const now = 28_800_000;
+    const first = deliverDueMessageQueues(new Map([["p", [send]]]), now, () => true);
+    expect(first.get("p")).toEqual([{ ...send, at: now + 3_600_000, repeat: { ...repeat, remaining: 1 } }]);
+    expect(deliverDueMessageQueues(first, now + 1, () => true)).toEqual(first);
+    expect(deliverDueMessageQueues(first, now + 3_600_000, () => true).size).toBe(0);
+    expect(repeat.remaining).toBe(2);
+  });
+
+  test("a series cannot reach a shell, another agent or a different conversation", () => {
+    expect(matchesRepeatDestination(send, null)).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "codex", sessionId: "original" })).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "claude", sessionId: "other" })).toBeFalse();
+    expect(matchesRepeatDestination(send, { agent: "claude", sessionId: "original" })).toBeTrue();
+    expect(matchesRepeatDestination({ at: 1 }, null)).toBeTrue();
+    const queues = new Map([["p", [send, { at: 40, text: "Next" }]]]);
+    expect(deliverDueMessageQueues(queues, 60, (_, entry) =>
+      matchesRepeatDestination(entry, null) ? true : "paused").get("p")).toEqual([send]);
+  });
+
+  test("rejects unbounded, empty and malformed schedules", () => {
+    expect(validRepeat({ ...send, text: " " })).toBeFalse();
+    for (const invalid of [{ remaining: 25 }, { remaining: 0 }, { remaining: 1.5 },
+      { minutes: 1 }, { minutes: Infinity }, { sessionId: "" }]) {
+      expect(validRepeat({ ...send, repeat: { ...repeat, ...invalid } })).toBeFalse();
+    }
+  });
+});
+
+describe("completion schedules", () => {
+  const send = { targetTermId: "target", targetLabel: "Codex" };
+
+  test("a delayed retry does not fire another message scheduled after that completion", () => {
+    let pending = triggerScheduledSends(new Map<string, ScheduledSend>([["first", send]]), "target");
+    const attempts: string[] = [];
+    const trySend = (ready: boolean, locked = false) => deliverTriggeredSends(pending, locked, id => {
+      attempts.push(id);
+      return ready;
+    }, id => pending.delete(id));
+
+    trySend(true, true);
+    expect(attempts).toEqual([]);
+    trySend(false);
+    expect(pending.get("first")?.triggered).toBeTrue();
+    pending.set("later", send);
+    trySend(true);
+    expect(attempts).toEqual(["first", "first"]);
+    expect([...pending.keys()]).toEqual(["later"]);
+    expect(triggerScheduledSends(pending, "unrelated")).toBe(pending);
+    pending = triggerScheduledSends(pending, "target");
+    trySend(true);
+    expect(attempts).toEqual(["first", "first", "later"]);
+    expect(pending.size).toBe(0);
+  });
+
+  test("a paused trigger sleeps until its original conversation returns, then runs once", () => {
+    const original = { agent: "codex", sessionId: "original" };
+    const trigger = { ...send, triggered: true, destination: scheduleDestination(original) };
+    const pending = new Map([["source", trigger]]);
+    const delivered: string[] = [];
+    const retry = (session: typeof original | null, ready = true) =>
+      deliverTriggeredSends(pending, false, (_, scheduled) =>
+        matchesScheduleDestination(scheduled, session) ? ready : "paused", id => {
+          delivered.push(id);
+          pending.delete(id);
+        });
+
+    expect(retry({ ...original, sessionId: "other" })).toBeFalse();
+    expect(retry(null)).toBeFalse();
+    expect(delivered).toEqual([]);
+    expect(pending.size).toBe(1);
+    expect(retry(original, false)).toBeTrue();
+    expect(retry(original)).toBeFalse();
+    expect(retry(original)).toBeFalse();
+    expect(delivered).toEqual(["source"]);
+  });
+
+  test("agent prompts cannot leak into a shell, another provider or a new conversation", () => {
+    const conversation = { agent: "codex", sessionId: "original" };
+    const destination = scheduleDestination(conversation);
+    for (const message of [{ ...send, destination }, { at: 10, text: "Follow up", destination }]) {
+      expect(matchesScheduleDestination(message, null)).toBeFalse();
+      expect(matchesScheduleDestination(message, null, "codex")).toBeFalse();
+      expect(matchesScheduleDestination(message, { ...conversation, agent: "claude" })).toBeFalse();
+      expect(matchesScheduleDestination(message, { ...conversation, sessionId: "other" })).toBeFalse();
+      expect(matchesScheduleDestination(message, conversation)).toBeTrue();
+    }
+    const fresh = { ...send, destination: scheduleDestination({ agent: "codex", sessionId: null }) };
+    expect(matchesScheduleDestination(fresh, conversation)).toBeTrue();
+    expect(matchesScheduleDestination(fresh, null)).toBeFalse();
+  });
+
+  test("raw CLI and shell schedules stay on the right surface", () => {
+    const cli = { ...send, destination: scheduleDestination(null, "claude") };
+    const shell = { at: 10, text: "echo done", destination: scheduleDestination(null) };
+    expect(matchesScheduleDestination(cli, null, "claude")).toBeTrue();
+    expect(matchesScheduleDestination(cli, null)).toBeFalse();
+    expect(matchesScheduleDestination(cli, null, "codex")).toBeFalse();
+    expect(matchesScheduleDestination(shell, null)).toBeTrue();
+    expect(matchesScheduleDestination(shell, { agent: "claude", sessionId: null })).toBeFalse();
+    expect(matchesScheduleDestination(shell, null, "claude")).toBeFalse();
+    expect(matchesScheduleDestination({ at: 10, text: "No surviving destination" }, null)).toBeFalse();
+    expect(matchesScheduleDestination({ at: 10 }, null)).toBeTrue();
   });
 });

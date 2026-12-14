@@ -143,6 +143,19 @@ object Crypto {
         )
     }
 
+    internal fun parseRejectedCommands(pairId: String, json: JSONObject): List<RejectedCommand> {
+        val rows = json.optJSONArray("rejectedCommands") ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            if (row.optString("deviceId") != pairId) return@mapNotNull null
+            val id = row.optString("commandId").takeIf { it.isNotBlank() && it != "null" }
+                ?: return@mapNotNull null
+            val reason = row.optString("reason").takeIf { it.isNotBlank() && it != "null" }
+                ?: return@mapNotNull null
+            RejectedCommand(pairId, id, reason)
+        }
+    }
+
     internal fun parseWorkspace(pairId: String, json: JSONObject): WorkspaceSnapshot? {
         if (json.optString("kind") != "workspace" || !json.has("projects")) return null
         val projectsJson = json.optJSONArray("projects") ?: JSONArray()
@@ -156,6 +169,9 @@ object Crypto {
                 path = project.optString("path"),
                 branch = if (project.isNull("branch")) null else project.optString("branch").takeIf { it.isNotBlank() },
                 color = if (project.isNull("color")) null else project.optString("color").takeIf { it.isNotBlank() },
+                icon = if (project.isNull("icon")) null else project.optString("icon").takeIf { it.isNotBlank() },
+                pinned = project.optBoolean("pinned"),
+                available = if (project.isNull("available")) null else project.optBoolean("available"),
                 terminals = (0 until terminalsJson.length()).mapNotNull { terminalIndex ->
                     val terminal = terminalsJson.optJSONObject(terminalIndex) ?: return@mapNotNull null
                     val conversationJson = terminal.optJSONArray("conversation") ?: JSONArray()
@@ -187,6 +203,8 @@ object Crypto {
                         } else {
                             null
                         },
+                        pinned = terminal.optBoolean("pinned"),
+                        inbox = if (terminal.isNull("inbox")) null else terminal.optBoolean("inbox"),
                         completionSeq = terminal.optLong("completionSeq"),
                         readCompletionSeq = if (terminal.isNull("readCompletionSeq")) null else terminal.optLong("readCompletionSeq"),
                         commands = (0 until commandsJson.length()).mapNotNull { commandIndex ->
@@ -231,6 +249,7 @@ object Crypto {
             updatedAt = json.optLong("sentAt", System.currentTimeMillis()),
             projects = projects,
             usageLimits = usageLimits,
+            rejectedCommands = parseRejectedCommands(pairId, json),
         )
     }
 

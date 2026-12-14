@@ -3,13 +3,13 @@ import { createPortal } from "react-dom";
 
 import * as bus from "../lib/bus";
 import type { CompletionFlash } from "../lib/completionHighlights";
-import { edgeRadius } from "../lib/layout";
+import { matchesScheduleDestination, REPEAT_MINUTES } from "../lib/scheduledSend";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "../lib/scheduledSend";
 import type { AgentImageAttachment } from "../lib/agents/types";
 import * as agentSessions from "../lib/agents/session";
 import { isSessionExited } from "../lib/processActivity";
 import * as terminals from "../lib/terminals";
-import type { DropZone, LeafNode, ProjectInfo } from "../lib/types";
+import type { LeafNode, ProjectInfo } from "../lib/types";
 import { AgentSurface } from "./agent/AgentSurface";
 import { CommandInput } from "./CommandInput";
 import { PaneWelcome } from "./PaneWelcome";
@@ -17,7 +17,6 @@ import { SearchBar } from "./SearchBar";
 
 /** Brief "Copied" chip shown at the cursor after right-click copy. */
 type CopyToast = { x: number; y: number; id: number };
-type TitleMenu = { x: number; y: number };
 type ToolsMenu = { left: number; top: number };
 type ToolsView = "home" | "completion" | "timed";
 
@@ -30,30 +29,14 @@ function localDateTime(timestamp: number): string {
 interface Props {
   node: LeafNode;
   active: boolean;
-  /** Newly mounted active pane whose header should fade into the selected state. */
-  activating?: boolean;
-  zoomed: boolean;
-  /** Highlight shown while a pane is being dragged over this one. */
-  dropZone: DropZone | null;
-  /** This pane is the one being dragged. */
-  isSource: boolean;
   spawn: { cwd: string | null; shell: string | null; command: string | null };
   highlight: boolean;
-  /** Bitmask of the sides sitting on the rounded outer frame — see PaneTree. */
-  edges: number;
   completionFlash: CompletionFlash | null;
-  /** Yellow identification outline shown while this agent is hovered in another pane's tools menu. */
-  agentTargetHighlighted: boolean;
-  /** Background completion not reviewed yet — drives the pane outline, not a header dot. */
   unread: boolean;
-  /** Folder of the tab this pane belongs to — the empty state offers to set it. */
   project: ProjectInfo | null;
   recents: string[];
-  onActivate: () => void;
   onReview: () => void;
-  onSplit: (zone: "right" | "bottom") => void;
-  onClose: () => void;
-  onToggleZoom: () => void;
+  onNewThread: () => void;
   agentTargets: readonly AgentTarget[];
   onAgentTargetHover: (termId: string | null) => void;
   scheduledSend: ScheduledSend | null;
@@ -68,37 +51,21 @@ interface Props {
     images: AgentImageAttachment[],
     delivery: SubmitDelivery,
   ) => boolean;
-  onDragHandle: (e: React.PointerEvent) => void;
   onBrowseProject: () => void;
   onPickProject: (path: string) => void;
-}
-
-function basename(path: string): string {
-  if (!path) return "";
-  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
-  return parts[parts.length - 1] || path;
 }
 
 export const TerminalPane = memo(function TerminalPane({
   node,
   active,
-  activating = false,
-  zoomed,
-  dropZone,
-  isSource,
   spawn,
   highlight,
-  edges,
   completionFlash,
-  agentTargetHighlighted,
   unread,
   project,
   recents,
-  onActivate,
   onReview,
-  onSplit,
-  onClose,
-  onToggleZoom,
+  onNewThread,
   agentTargets,
   onAgentTargetHover,
   scheduledSend,
@@ -108,12 +75,10 @@ export const TerminalPane = memo(function TerminalPane({
   onScheduleTimedSend,
   onCancelTimedSend,
   onBeforeSubmit,
-  onDragHandle,
   onBrowseProject,
   onPickProject,
 }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
-  const toolsButtonRef = useRef<HTMLButtonElement>(null);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
   const copyToastTimer = useRef<number | null>(null);
   const [meta, setMeta] = useState(() => terminals.getMeta(node.term));
@@ -127,18 +92,28 @@ export const TerminalPane = memo(function TerminalPane({
   const [searching, setSearching] = useState(false);
   const [inputMode, setInputMode] = useState(terminals.getInputMode);
   const [copyToast, setCopyToast] = useState<CopyToast | null>(null);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleMenu, setTitleMenu] = useState<TitleMenu | null>(null);
   const [toolsMenu, setToolsMenu] = useState<ToolsMenu | null>(null);
   const [toolsView, setToolsView] = useState<ToolsView>("home");
   const [timedAt, setTimedAt] = useState("");
   const [timedError, setTimedError] = useState("");
   const [messageText, setMessageText] = useState("");
   const [editingTimedMessage, setEditingTimedMessage] = useState<TimedSend | null>(null);
+  const [minutes, setMinutes] = useState(0);
+  const [deliveries, setDeliveries] = useState(3);
   const timedHeading = editingTimedMessage ? "Edit scheduled message" : "Schedule message";
+  useEffect(() => bus.on("thread:schedule", ({ termId, ...rect }) => {
+    if (node.term !== termId) return;
+    setToolsView("home");
+    setToolsMenu(current => current ? null : {
+      left: Math.max(8, Math.min(rect.right - 292, window.innerWidth - 300)),
+      top: Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 410)),
+    });
+  }), [node.term]);
   const openTimedMessage = (send?: TimedSend) => {
     const at = send?.at ?? Math.ceil((Date.now() + 5 * 60_000) / 60_000) * 60_000;
     setEditingTimedMessage(send ?? null);
+    setMinutes(send?.repeat?.minutes ?? 0);
+    setDeliveries(send?.repeat?.remaining ?? 3);
     setMessageText(send?.text ?? "");
     setTimedAt(localDateTime(at));
     setTimedError("");
@@ -153,15 +128,6 @@ export const TerminalPane = memo(function TerminalPane({
   );
 
   useEffect(() => {
-    if (!titleMenu) return;
-    const dismiss = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTitleMenu(null);
-    };
-    window.addEventListener("keydown", dismiss, true);
-    return () => window.removeEventListener("keydown", dismiss, true);
-  }, [titleMenu]);
-
-  useEffect(() => {
     if (!toolsMenu) return;
     const dismiss = (e: KeyboardEvent) => {
       if (e.key === "Escape") setToolsMenu(null);
@@ -169,7 +135,7 @@ export const TerminalPane = memo(function TerminalPane({
     const dismissOutside = (e: PointerEvent) => {
       const target = e.target;
       if (!(target instanceof Node)) return;
-      if (toolsMenuRef.current?.contains(target) || toolsButtonRef.current?.contains(target)) return;
+      if (toolsMenuRef.current?.contains(target) || (target instanceof Element && target.closest("[data-thread-schedule]"))) return;
       setToolsMenu(null);
     };
     window.addEventListener("keydown", dismiss, true);
@@ -267,9 +233,6 @@ export const TerminalPane = memo(function TerminalPane({
     return () => window.clearTimeout(id);
   }, [effectiveRaw, active, meta?.exited, agentUi, node.term]);
 
-  const title = meta?.title || meta?.shellLabel || "shell";
-  const cwdLabel = meta?.cwd ? basename(meta.cwd) : "";
-
   /**
    * A running CLI owns the pane: the composer is unmounted so the program gets
    * every row, and nothing below it competes for the keyboard. An exited shell
@@ -279,13 +242,8 @@ export const TerminalPane = memo(function TerminalPane({
   const showComposer = inputMode === "editor" && !busy && !!project && !agentUi;
   /** Nothing has been run — hide the shell's lone prompt behind the empty state. */
   const blank = !!meta && !meta.ran && !effectiveRaw;
-  /**
-   * The header doubles as the active-pane marker, so it stays visible in both
-   * input modes — in a split there is nothing else saying which terminal has
-   * the keyboard. The one exception is the open-a-folder gate: that tab has no
-   * shell worth labelling, so the empty state gets the pane to itself.
-   */
-  const showHeader = inputMode === "raw" || !!project;
+  const compatible = (send: ScheduledSend | TimedSend) =>
+    matchesScheduleDestination(send, agentSessions.get(node.term), meta?.agent);
   const availableAgentTargets = agentTargets.filter((target) => target.termId !== node.term);
 
   return (
@@ -293,28 +251,17 @@ export const TerminalPane = memo(function TerminalPane({
       className={[
         "pane",
         active ? "is-active" : "",
-        activating ? "is-activating" : "",
-        isSource ? "is-source" : "",
         meta?.exited ? "is-exited" : "",
         sessionExited ? "has-exited" : "",
         effectiveRaw ? "is-raw" : "is-editor",
         blank ? "is-blank" : "",
         unread ? "is-unread" : "",
-        agentTargetHighlighted ? "is-agent-target-highlighted" : "",
-        scheduledSend || timedMessages.length > 0 ? "is-waiting" : "",
       ]
         .filter(Boolean)
         .join(" ")}
-      // Only the corners that meet the rounded outer frame get a radius; the
-      // ones against a divider stay square so the outline meets it flush.
-      style={{ "--pane-radius": edgeRadius(edges) } as React.CSSProperties}
       data-pane-id={node.id}
       data-term-id={node.term}
-      onPointerDownCapture={onActivate}
-      // A wheel gesture means the user is inspecting this pane. Keep this
-      // separate from activation so scrolling an inactive split does not move
-      // the keyboard focus to it.
-      onWheelCapture={unread ? onReview : undefined}
+      onPointerDownCapture={unread ? onReview : undefined}
     >
       {completionFlash !== null && (
         <span
@@ -323,142 +270,6 @@ export const TerminalPane = memo(function TerminalPane({
           aria-hidden="true"
         />
       )}
-      {showHeader && (
-        <div
-          className="pane-header"
-          onPointerDown={onDragHandle}
-          onDoubleClick={onToggleZoom}
-          title="Drag to move this terminal"
-        >
-          <span className="pane-grip" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          {editingTitle ? (
-            <input
-              className="pane-title-rename"
-              autoFocus
-              defaultValue={title}
-              aria-label="Terminal name"
-              onPointerDown={(e) => e.stopPropagation()}
-              onFocus={(e) => e.currentTarget.select()}
-              onBlur={(e) => {
-                terminals.rename(node.term, e.currentTarget.value);
-                setEditingTitle(false);
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setEditingTitle(false);
-              }}
-            />
-          ) : (
-            <span
-              className="pane-title"
-              title="Double-click or right-click to rename this terminal"
-              onPointerDown={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                setEditingTitle(true);
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setTitleMenu({ x: e.clientX, y: e.clientY });
-              }}
-            >
-              {title}
-            </span>
-          )}
-          {cwdLabel && <span className="pane-cwd">{cwdLabel}</span>}
-          {meta?.exited && <span className="pane-badge">exited</span>}
-          {busy && !meta?.exited && <span className="pane-badge pane-badge-busy">running</span>}
-          <span className="pane-spacer" />
-          <button
-            ref={toolsButtonRef}
-            type="button"
-            className={`pane-btn pane-tools-btn${scheduledSend || timedMessages.length > 0 ? " is-active" : ""}`}
-            title="Terminal tools"
-            aria-label="Terminal tools"
-            aria-haspopup="menu"
-            aria-expanded={toolsMenu !== null}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              if (toolsMenu) {
-                setToolsMenu(null);
-                return;
-              }
-              const rect = e.currentTarget.getBoundingClientRect();
-              setToolsView("home");
-              setToolsMenu({
-                left: Math.max(8, Math.min(rect.right - 292, window.innerWidth - 300)),
-                top: Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 360)),
-              });
-            }}
-          >
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M8.9 2.1a3 3 0 0 0-3.7 3.7l-3 3a1.4 1.4 0 0 0 2 2l3-3a3 3 0 0 0 3.7-3.7L9 6.1 7.9 5l2.1-1.9z" />
-              <path d="m4.1 9.9 1 1" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="pane-btn"
-            title="Split right (Ctrl+Shift+D)"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => onSplit("right")}
-          >
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
-              <line x1="7" y1="2" x2="7" y2="12" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="pane-btn"
-            title="Split down (Ctrl+Shift+E)"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => onSplit("bottom")}
-          >
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
-              <line x1="1.5" y1="7" x2="12.5" y2="7" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="pane-btn"
-            title={zoomed ? "Restore (Ctrl+Shift+Z)" : "Zoom pane (Ctrl+Shift+Z)"}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onToggleZoom}
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true">
-              {zoomed ? (
-                <>
-                  <path d="M4.25 3.75V2.25h5.5v5.5h-1.5" />
-                  <rect x="2.25" y="4.25" width="5.5" height="5.5" rx=".45" />
-                </>
-              ) : (
-                <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.2" />
-              )}
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="pane-btn pane-btn-danger"
-            title="Close pane (Ctrl+Shift+W)"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onClose}
-          >
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <line x1="3.5" y1="3.5" x2="10.5" y2="10.5" />
-              <line x1="10.5" y1="3.5" x2="3.5" y2="10.5" />
-            </svg>
-          </button>
-        </div>
-      )}
-
       <div
         className="pane-body"
         ref={bodyRef}
@@ -521,6 +332,7 @@ export const TerminalPane = memo(function TerminalPane({
             onBeforeSubmit(node.term, text, images, delivery)
           }
           onClose={() => terminals.closeAgentUi(node.term)}
+          onNewThread={onNewThread}
           onSelectionCopied={showCopyToast}
         />
       )}
@@ -537,7 +349,6 @@ export const TerminalPane = memo(function TerminalPane({
 
       {searching && <SearchBar termId={node.term} onClose={() => setSearching(false)} />}
 
-      {dropZone && <div className={`drop-hint drop-${dropZone}`} />}
 
       {copyToast &&
         createPortal(
@@ -564,11 +375,12 @@ export const TerminalPane = memo(function TerminalPane({
           >
             {toolsView === "home" ? (
               <>
-                <div className="menu-section-label">Tools</div>
                 {scheduledSend && (
                   <div className="pane-tools-scheduled" role="status">
                     <span className="pane-tools-scheduled-mark" aria-hidden="true" />
-                    <span>Send draft when <strong>{scheduledSend.targetLabel}</strong> finishes</span>
+                    <span>{!compatible(scheduledSend) ? "Paused until the original thread resumes" :
+                      scheduledSend.triggered ? "Waiting to send" :
+                      <>Send {scheduledSend.payload ? "message" : "draft"} when <strong>{scheduledSend.targetLabel}</strong> finishes</>}</span>
                     <button type="button" className="pane-tools-cancel" onClick={() => onCancelSchedule(node.term)}>Cancel</button>
                   </div>
                 )}
@@ -580,13 +392,15 @@ export const TerminalPane = memo(function TerminalPane({
                           type="button"
                           role="menuitem"
                           className="pane-tools-message-edit"
-                          title="Edit scheduled message"
+                          disabled={!compatible(send)}
+                          title={compatible(send) ? "Edit scheduled message" : "Paused until the original thread resumes"}
                           aria-label={`Edit message scheduled for ${new Date(send.at).toLocaleString("en-US")}`}
                           onClick={() => openTimedMessage(send)}
                         >
                           <span className="pane-tools-scheduled-mark" aria-hidden="true" />
                           <span className="pane-tools-message-summary">
-                            <strong>{new Date(send.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</strong>
+                            <strong>{new Date(send.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}{send.repeat && ` · ${send.repeat.remaining} left`}</strong>
+                            {!compatible(send) && <span>Paused until the original thread resumes</span>}
                             <span className="pane-tools-message-preview" title={send.text}>{send.text || (send.images?.length ? "Image attachment" : "Terminal draft")}</span>
                           </span>
                         </button>
@@ -606,11 +420,11 @@ export const TerminalPane = memo(function TerminalPane({
               </>
             ) : toolsView === "completion" ? (
               <>
-                <button type="button" className="pane-tools-back" onClick={() => setToolsView("home")}>‹ Tools</button>
+                <button type="button" className="pane-tools-back" onClick={() => setToolsView("home")}>‹ Scheduling</button>
                 <div className="menu-section-label">Send on agent completion</div>
                 <div className="menu-hint pane-tools-description">Send the current draft after another working agent finishes.</div>
                 {availableAgentTargets.length === 0 ? (
-                  <div className="menu-empty">No other agents are working in this tab.</div>
+                  <div className="menu-empty">No other agents are working.</div>
                 ) : availableAgentTargets.map((target) => {
                   const selected = scheduledSend?.targetTermId === target.termId;
                   return (
@@ -638,7 +452,7 @@ export const TerminalPane = memo(function TerminalPane({
               </>
             ) : (
               <>
-                <button type="button" className="pane-tools-back" onClick={() => setToolsView("home")}>‹ Tools</button>
+                <button type="button" className="pane-tools-back" onClick={() => setToolsView("home")}>‹ Scheduling</button>
                 <h3 className="pane-tools-heading">{timedHeading}</h3>
                 <form noValidate className="pane-tools-form" onSubmit={(event) => {
                   event.preventDefault();
@@ -649,7 +463,16 @@ export const TerminalPane = memo(function TerminalPane({
                     setTimedError("Choose a future date and time.");
                     return;
                   }
-                  if (!onScheduleTimedSend(node.term, { at, text: messageText }, editingTimedMessage ?? undefined)) {
+                  const session = agentSessions.get(node.term);
+                  if (minutes && (!session?.sessionId || !messageText.trim() || !Number.isInteger(deliveries) ||
+                    deliveries < 1 || deliveries > 24)) {
+                    setTimedError("Enter a message and choose 1 to 24 sends in an established agent thread.");
+                    return;
+                  }
+                  const repeat = minutes && session?.sessionId
+                    ? { minutes, remaining: deliveries, agent: session.agent, sessionId: session.sessionId }
+                    : undefined;
+                  if (!onScheduleTimedSend(node.term, { at, text: messageText, repeat }, editingTimedMessage ?? undefined)) {
                     setTimedError(at <= Date.now() ? "Choose a future date and time." : "This message is no longer pending.");
                     return;
                   }
@@ -666,8 +489,25 @@ export const TerminalPane = memo(function TerminalPane({
                     min={localDateTime(Date.now())}
                     onChange={(event) => { setTimedAt(event.target.value); setTimedError(""); }}
                   />
+                  {(agentUi || editingTimedMessage?.repeat) && (
+                    <div className="thread-repeat">
+                      <label>Repeat
+                        <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+                          <option value={0}>Once</option>
+                          {REPEAT_MINUTES.map(m =>
+                            <option key={m} value={m}>Every {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
+                        </select>
+                      </label>
+                      {minutes > 0 && <label>Total sends
+                        <input type="number" min="1" max="24" value={deliveries || ""}
+                          onChange={e => setDeliveries(Number(e.target.value))} />
+                      </label>}
+                    </div>
+                  )}
                   {timedError && <div className="pane-tools-form-error" role="alert">{timedError}</div>}
-                  <div className="pane-tools-form-hint">Duckweed must stay open to send scheduled messages.</div>
+                  <div className="pane-tools-form-hint">{minutes
+                    ? "Sends only when this thread is idle. Keep Duckweed open."
+                    : "Duckweed must stay open to send scheduled messages."}</div>
                   <button
                     type="submit"
                     className="pane-tools-submit"
@@ -681,34 +521,6 @@ export const TerminalPane = memo(function TerminalPane({
           document.body,
         )}
 
-      {titleMenu &&
-        createPortal(
-          <>
-            <div className="menu-backdrop" onPointerDown={() => setTitleMenu(null)} />
-            <div
-              className="menu pane-title-menu"
-              role="menu"
-              style={{
-                left: Math.max(8, Math.min(titleMenu.x, window.innerWidth - 170)),
-                top: Math.max(8, Math.min(titleMenu.y, window.innerHeight - 48)),
-              }}
-            >
-              <button
-                type="button"
-                className="menu-item menu-item-row"
-                role="menuitem"
-                autoFocus
-                onClick={() => {
-                  setTitleMenu(null);
-                  setEditingTitle(true);
-                }}
-              >
-                Rename terminal
-              </button>
-            </div>
-          </>,
-          document.body,
-        )}
     </div>
   );
 });

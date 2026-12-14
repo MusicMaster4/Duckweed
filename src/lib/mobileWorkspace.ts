@@ -183,7 +183,7 @@ export function mobileTerminalStatus(
     if (status === "starting") return "starting";
     if (status === "working") return "working";
     if (status === "waiting") return "waiting";
-    if (status === "exited" || status === "error") return "exited";
+    if (status === "exited" || status === "error") return status;
     return "idle";
   }
   if (activity.exited) return "exited";

@@ -1,0 +1,92 @@
+.terminal-controls {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.terminal-controls .command-input-hint {
+  min-width: 0;
+}
+
+.provider-picker {
+  position: relative;
+  flex: none;
+  align-self: flex-start;
+}
+
+.provider-picker .thread-icon:last-child {
+  width: 12px;
+  height: 12px;
+  opacity: 0.65;
+}
+
+.provider-picker .agent-control-menu.provider-menu {
+  bottom: calc(100% + 6px);
+  width: min(286px, 100cqw);
+}
+
+.agent-control-menu.provider-menu {
+  width: min(286px, calc(100cqw - 86px));
+  min-width: 0;
+  max-height: min(370px, 65dvh);
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  overscroll-behavior: contain;
+}
+
+.provider-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(122px, 100%), 1fr));
+  gap: 2px;
+}
+
+.agent-control-menu .provider-choices button {
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.provider-menu .agent-control-option-label,
+.provider-choices button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.provider-choices button[aria-pressed="true"] {
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.provider-choices button:hover,
+.provider-choices button:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.provider-menu .agent-control-options {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 52px;
+  border-top: 1px solid var(--border);
+  margin-top: 5px;
+  padding-top: 5px;
+}
+
+.provider-menu .agent-control-search {
+  padding: 6px 3px 0;
+}
+
+.agent-control-chip.is-model .agent-provider-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-control-chip.is-model:has(.agent-provider-icon) {
+  color: var(--text-dim);
+}

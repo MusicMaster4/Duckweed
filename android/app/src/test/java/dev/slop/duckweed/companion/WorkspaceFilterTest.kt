@@ -15,4 +15,54 @@ class WorkspaceFilterTest {
         assertFalse(WorkspaceFilter.conversation(target.copy(unread = false), "", ConversationFilter.UNREAD))
         assertFalse(WorkspaceFilter.conversation(target.copy(terminal = terminal.copy(status = "idle")), "", ConversationFilter.NEEDS_YOU))
     }
+
+    @Test fun inboxKeepsReadGraceAndAcceptsCompletionBeforeAWorkspaceUpdate() {
+        val idle = terminal.copy(status = "idle")
+        val read = target.copy(unread = false, terminal = idle)
+        assertFalse(WorkspaceFilter.inInbox(read))
+        assertTrue(WorkspaceFilter.inInbox(read.copy(terminal = idle.copy(inbox = true))))
+        assertTrue(WorkspaceFilter.inInbox(target.copy(terminal = idle.copy(inbox = false))))
+        assertTrue(WorkspaceFilter.inInbox(read.copy(terminal = idle.copy(status = "error"))))
+        assertTrue(WorkspaceFilter.inInbox(read.copy(terminal = terminal)))
+        assertTrue(WorkspaceFilter.inInbox(read.copy(terminal = idle.copy(
+            permission = RemotePermission("approval", "Approve", null, null, emptyList()),
+        ))))
+    }
+
+    @Test fun searchCombinesFolderBranchAliasAndProviderWithStatusFilters() {
+        val running = target.copy(projectPath = "C:/tools/lake", projectBranch = "feature/notifications",
+            terminal = terminal.copy(status = "starting", scheduled = """{"at":10}"""))
+        assertTrue(WorkspaceFilter.conversation(running, "mobile lake notif Codex", ConversationFilter.RUNNING))
+        assertTrue(WorkspaceFilter.conversation(running, "", ConversationFilter.SCHEDULED))
+        assertFalse(WorkspaceFilter.conversation(target, "", ConversationFilter.RUNNING))
+        assertFalse(WorkspaceFilter.conversation(target, "", ConversationFilter.SCHEDULED))
+        assertTrue(WorkspaceFilter.conversation(running.copy(terminal = terminal.copy(status = "working")), "", ConversationFilter.RUNNING))
+    }
+
+    @Test fun nextInboxDoesNotReopenTheSameThreadOrConfusePairedDesktops() {
+        val second = target.copy(pairId = "another")
+        val pending = target.copy(terminal = terminal.copy(id = "busy", pendingAction = PendingMobileAction(
+            "request", PendingMobileAction.CLOSE_TERMINAL, "p", createdAt = 1,
+        )))
+        assertEquals(second, WorkspaceFilter.nextInbox(listOf(target, pending, second), target))
+        assertEquals(second, WorkspaceFilter.nextInbox(listOf(second, target), target))
+        assertNull(WorkspaceFilter.nextInbox(listOf(pending, target), target))
+        assertNull(WorkspaceFilter.nextInbox(emptyList(), target))
+    }
+
+    @Test fun replySkipsNewArrivalsAndPrioritizesWorkOverReviewGrace() {
+        val grace = target.copy(unread = false, terminal = terminal.copy(id = "read", status = "idle", inbox = true))
+        val waiting = target.copy(unread = false, terminal = terminal.copy(id = "waiting"))
+        val arrived = target.copy(terminal = terminal.copy(id = "new"))
+        val order = listOf(target, grace, waiting).map { it.pairId to it.terminal.id }
+        assertEquals(waiting, WorkspaceFilter.nextInbox(listOf(target, arrived, grace, waiting), target, order))
+        assertEquals(grace, WorkspaceFilter.nextInbox(listOf(arrived, grace), target, order))
+        assertNull(WorkspaceFilter.nextInbox(listOf(target, arrived), target, order))
+    }
+
+    @Test fun filterPreferencesSurviveRestartAndUnknownVersions() {
+        assertEquals(ConversationFilter.INBOX, ConversationFilter.restore("INBOX"))
+        assertEquals(ConversationFilter.ALL, ConversationFilter.restore("unknown"))
+        assertEquals(ConversationFilter.ALL, ConversationFilter.restore(null))
+    }
 }

@@ -8,6 +8,13 @@ export interface AgentCompletionDetails {
   durationMs: number | null;
 }
 
+// Terminal ids survive a restart but the process counter restarts at zero.
+// Give every Inbox event (including shell exits without an agent turn) its own
+// phone receipt boundary. Date.now() is safe as both a JS integer and a Long.
+export function nextMobileCompletionSeq(previous = 0, now = Date.now()) {
+  return Math.max(previous + 1, now);
+}
+
 export const MOBILE_COMPLETION_DELAY_MS = 30_000;
 export const SELECTED_TERMINAL_IDLE_MS = 60_000;
 

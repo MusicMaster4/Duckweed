@@ -10,7 +10,7 @@ export interface MobileOutgoingMessage {
 /** Place local sends in the transcript while waiting for the desktop echo. */
 export function mobileConversationTimeline(items: AgentItem[], messages: MobileOutgoingMessage[]) {
   const outgoing = messages.filter(message =>
-    !items.some(item => item.kind === "user" && item.text.trim() === message.text.trim() && item.at >= message.at - 10_000));
+    message.state === "failed" || !items.some(item => item.kind === "user" && item.text.trim() === message.text.trim() && item.at >= message.at - 10_000));
   const visibleItems: AgentItem[] = [
     ...items,
     ...outgoing.map(message => ({ kind: "user" as const, id: message.id, at: message.at, text: message.text })),

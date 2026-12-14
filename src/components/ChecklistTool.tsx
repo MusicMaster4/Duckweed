@@ -110,7 +110,7 @@ export function ChecklistTool({ scope, scopeLabel }: Props) {
     return (
       <div className="tools-empty tools-empty-ambient">
         <AsciiAmbient surfaceId="checklist-no-tab" scene="pendulum" />
-        <p>No tab to keep a list for.</p>
+        <p>No thread to keep a list for.</p>
       </div>
     );
   }
@@ -208,8 +208,8 @@ export function ChecklistTool({ scope, scopeLabel }: Props) {
         <div className="check-head-top">
           <span className="tools-section-title">Checklist</span>
           <Tooltip
-            title="This list belongs to one tab"
-            detail={`Everything here is filed under "${scopeLabel}". Other tabs keep their own lists, and all of them survive restarts and updates.`}
+            title="This list belongs to one thread"
+            detail={`Everything here is filed under "${scopeLabel}". Other threads keep their own lists, and all of them survive restarts and updates.`}
           >
             <span className="check-scope">{scopeLabel}</span>
           </Tooltip>
@@ -267,7 +267,7 @@ export function ChecklistTool({ scope, scopeLabel }: Props) {
             <AsciiAmbient surfaceId={`checklist-blank-${scope}`} scene="pendulum" />
             <p className="check-blank-title">Nothing on the list</p>
             <p className="check-blank-body">
-              Write down what this tab is for. Items you check off stay for a day, then clear
+              Write down what this thread is for. Items you check off stay for a day, then clear
               themselves.
             </p>
           </div>
@@ -276,7 +276,7 @@ export function ChecklistTool({ scope, scopeLabel }: Props) {
             {open.map(row)}
 
             {open.length === 0 && (
-              <p className="check-cleared">All clear. Nothing left on this tab.</p>
+              <p className="check-cleared">All clear. Nothing left on this thread.</p>
             )}
 
             {done.length > 0 && (

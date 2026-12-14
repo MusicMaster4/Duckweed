@@ -1,35 +1,17 @@
 import type { Updater } from "../hooks/useUpdater";
 import * as terminals from "../lib/terminals";
-import type { DiffStats, ProjectInfo } from "../lib/types";
+import type { ProjectInfo } from "../lib/types";
 import { BranchMenu } from "./BranchMenu";
 
 interface Props {
   project: ProjectInfo | null;
-  paneCount: number;
-  tabCount: number;
   activeTerm: string | null;
   fontSize: number;
   onFontSize: (size: number) => void;
   updater: Updater;
-  /** Uncommitted work in the visible tab, or null when there is no repo. */
-  changes: DiffStats | null;
-  onOpenChanges: () => void;
   /** Re-read the active project after switching branches. */
   onProjectRefresh: () => void;
 }
-
-const FileIcon = () => (
-  <svg viewBox="0 0 16 16" aria-hidden="true">
-    <path
-      d="M4 2.5h4.5L12 6v7.5H4z"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinejoin="round"
-    />
-    <path d="M8.5 2.5V6H12" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-  </svg>
-);
 
 /** What the version chip says — it doubles as the update indicator. */
 function updateLabel({ status, version, channel }: Updater): string {
@@ -49,14 +31,10 @@ function updateLabel({ status, version, channel }: Updater): string {
 
 export function StatusBar({
   project,
-  paneCount,
-  tabCount,
   activeTerm,
   fontSize,
   onFontSize,
   updater,
-  changes,
-  onOpenChanges,
   onProjectRefresh,
 }: Props) {
   const meta = activeTerm ? terminals.getMeta(activeTerm) : null;
@@ -70,22 +48,6 @@ export function StatusBar({
       {project?.is_git && (
         <div className="status-git">
           <BranchMenu project={project} onSwitched={onProjectRefresh} />
-          {/* A clean tree says nothing: the chip appears the moment there is work
-              in it, which is the only time its numbers mean anything. */}
-          {changes && changes.files > 0 && (
-            <button
-              type="button"
-              className="status-diff"
-              title={`${changes.files} changed file${changes.files === 1 ? "" : "s"} — click to review the diff (Ctrl+Shift+G)`}
-              onClick={onOpenChanges}
-            >
-              <FileIcon />
-              <span className="status-diff-files">{changes.files}</span>
-              <span className="status-diff-dot">•</span>
-              <span className="status-diff-add">+{changes.insertions}</span>
-              <span className="status-diff-del">−{changes.deletions}</span>
-            </button>
-          )}
         </div>
       )}
       <span className="status-spacer" />
@@ -99,9 +61,6 @@ export function StatusBar({
           {meta.cols}×{meta.rows}
         </span>
       )}
-      <span className="status-item">
-        {paneCount} pane{paneCount === 1 ? "" : "s"} · {tabCount} tab{tabCount === 1 ? "" : "s"}
-      </span>
       <button
         type="button"
         className={`status-update ${alert ? "is-alert" : ""}`}

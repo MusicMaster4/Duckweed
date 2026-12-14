@@ -59,6 +59,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
@@ -142,9 +143,11 @@ class MainActivity : AppCompatActivity() {
         { openConversation(it, true) },
         ::requestCloseTerminal,
         ::showPendingNotice,
+        showProject = false,
     )
     private val conversationsAdapter = TerminalAdapter(
-        onOpen = { openConversation(it, false) },
+        onOpen = { openConversation(it, false, fromInbox = conversationFilter == ConversationFilter.INBOX) },
+        onClose = ::requestCloseTerminal,
         onPending = ::showPendingNotice,
     )
     private val conversationAdapter = ConversationAdapter(
@@ -164,6 +167,8 @@ class MainActivity : AppCompatActivity() {
     private var cachedExperienceHistoryKey: Triple<String, String, Long>? = null
     private var cachedExperienceHistoryJson: String? = null
     private val outgoingMessages = mutableMapOf<String, CompletionRecord>()
+    private val retrying = mutableSetOf<String>()
+    @Volatile private var rejectedCommands: Map<Pair<String, String>, String> = emptyMap()
     private lateinit var draftStore: DraftStore
     private var draftLoading = false
     private var draftGeneration = 0L
@@ -207,6 +212,8 @@ class MainActivity : AppCompatActivity() {
     private var projectQuery = ""
     private var conversationQuery = ""
     private var conversationFilter = ConversationFilter.ALL
+    private var openedFromInbox = false
+    private var visibleInbox: List<ConversationTarget> = emptyList()
     private var renderedSuggestions: List<SlashSuggestion>? = null
     private var renderedCommandEmpty: String? = null
     private val refreshTimeout = Runnable {
@@ -399,6 +406,13 @@ class MainActivity : AppCompatActivity() {
             conversationExperience.visibility = View.GONE
             refreshConversation(reloadHistory = false)
         }
+        findViewById<View>(R.id.conversation_mark_read).setOnClickListener {
+            val target = selectedTarget?.takeIf { it.unread } ?: return@setOnClickListener
+            markThreadRead(target, target.terminal.completionSeq)
+            selectedTarget = target.copy(unread = false)
+            refreshWorkspaces()
+            refreshConversation(reloadHistory = false)
+        }
         findViewById<View>(R.id.conversation_model).setOnClickListener { showAgentChoice("model") }
         findViewById<View>(R.id.conversation_effort).setOnClickListener { showAgentChoice("effort") }
         findViewById<View>(R.id.conversation_stop).setOnClickListener { sendAgentControl("interrupt") }
@@ -432,7 +446,13 @@ class MainActivity : AppCompatActivity() {
             tuneListMotion(this)
         }
         findViewById<RecyclerView>(R.id.project_list).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
+            val grid = GridLayoutManager(this@MainActivity, 1)
+            layoutManager = grid
+            addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+                val cellWidth = dp(154) * resources.configuration.fontScale.coerceAtLeast(1f)
+                val columns = ((right - left) / cellWidth).toInt().coerceIn(1, 5)
+                if (grid.spanCount != columns) grid.spanCount = columns
+            }
             adapter = projectAdapter
             tuneListMotion(this)
         }
@@ -886,36 +906,55 @@ class MainActivity : AppCompatActivity() {
         }
         bindSearch(R.id.project_search) { projectQuery = it }
         bindSearch(R.id.conversation_search) { conversationQuery = it }
+        conversationFilter = ConversationFilter.restore(getPreferences(MODE_PRIVATE).getString(FILTER_KEY, null))
         val filters = findViewById<LinearLayout>(R.id.conversation_filters)
-        for ((filter, label) in listOf(ConversationFilter.ALL to "All", ConversationFilter.NEEDS_YOU to "Needs you", ConversationFilter.UNREAD to "Unread")) {
+        for (filter in ConversationFilter.values()) {
             filters.addView(Button(this).apply {
-                text = label; textSize = 12f; isAllCaps = false
-                minWidth = 0; minimumWidth = 0
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.nav_item)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_dim))
+                text = filter.label
+                textSize = 13f
+                isAllCaps = false
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                setBackgroundResource(R.drawable.thread_filter)
+                setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.nav_item_color)!!)
                 isSelected = conversationFilter == filter
-                setPadding(dp(16), 0, dp(16), 0)
+                setPadding(dp(10), 0, dp(10), 0)
                 setOnClickListener {
-                    conversationFilter = filter
-                    for (i in 0 until filters.childCount) filters.getChildAt(i).isSelected = filters.getChildAt(i) === this
                     performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    refreshWorkspaces()
+                    selectFilter(filter)
                 }
-            }, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(4) })
+            }, LinearLayout.LayoutParams(-2, dp(48), 1f))
         }
+        revealFilter(filters.getChildAt(conversationFilter.ordinal))
         headerConnectionStatus.apply {
             minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             contentDescription = "Connection status. Tap to sync with desktop."
             setOnClickListener { requestRemoteRefresh() }
         }
-        for (refresh in listOf(responsesRefresh, projectsRefresh)) {
+        for (refresh in listOf(responsesRefresh, projectsRefresh, conversationsRefresh)) {
             refresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.duckweed_accent))
             refresh.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(this, R.color.duckweed_surface_high))
         }
     }
 
-    private fun updateEmptyStates(noTabs: Boolean, noConversations: Boolean) {
+    private fun revealFilter(button: View) {
+        button.post {
+            if (button.isSelected) button.requestRectangleOnScreen(android.graphics.Rect(0, 0, button.width, button.height))
+        }
+    }
+
+    private fun selectFilter(filter: ConversationFilter) {
+        conversationFilter = filter
+        getPreferences(MODE_PRIVATE).edit().putString(FILTER_KEY, filter.name).apply()
+        val filters = findViewById<LinearLayout>(R.id.conversation_filters)
+        for (index in 0 until filters.childCount) filters.getChildAt(index).isSelected = index == filter.ordinal
+        revealFilter(filters.getChildAt(filter.ordinal))
+        dismissKeyboard()
+        refreshWorkspaces()
+    }
+
+    private fun updateEmptyStates(noProjects: Boolean, noConversations: Boolean) {
         val paired = SecretStore.loadAll(this).isNotEmpty()
         fun update(container: View, actionId: Int, title: String, detail: String, action: String, run: () -> Unit) {
             val texts = (container as? ViewGroup)?.let { group ->
@@ -925,29 +964,31 @@ class MainActivity : AppCompatActivity() {
             texts.getOrNull(1)?.text = detail
             findViewById<Button>(actionId).apply { text = action; setOnClickListener { run() } }
         }
-        val projectsFiltered = !noTabs && projectQuery.isNotBlank()
+        val projectsFiltered = !noProjects && projectQuery.isNotBlank()
         update(projectsEmpty, R.id.projects_empty_action,
-            if (projectsFiltered) "No matching tabs" else "Your desktop tabs belong here",
-            if (projectsFiltered) "Try a tab name, folder, or agent." else "Connect your desktop to continue working from your phone.",
-            if (projectsFiltered) "Clear search" else if (paired) "Sync tabs" else "Connect desktop") {
+            if (projectsFiltered) "No matching projects" else "No projects yet",
+            if (projectsFiltered) "Try a project name, path or agent." else if (paired) "Open a folder on desktop to see it here." else "Connect your desktop to see your projects.",
+            if (projectsFiltered) "Clear search" else if (paired) "Sync projects" else "Connect desktop") {
             if (projectsFiltered) findViewById<EditText>(R.id.project_search).text.clear()
             else if (paired) requestRemoteRefresh() else navigateToPage(Page.SETTINGS)
         }
         val conversationsFiltered = !noConversations && (conversationQuery.isNotBlank() || conversationFilter != ConversationFilter.ALL)
         update(conversationsEmpty, R.id.conversations_empty_action,
-            if (conversationsFiltered) "Nothing matches this view" else "Continue a conversation",
-            if (conversationsFiltered) "Try another search or show all conversations." else "Open an agent or terminal on desktop, then sync it here.",
-            if (conversationsFiltered) "Show all conversations" else if (paired) "Sync conversations" else "Connect desktop") {
+            when {
+                !conversationsFiltered -> "No threads yet"
+                conversationQuery.isNotBlank() -> "No matching threads"
+                conversationFilter == ConversationFilter.INBOX -> "Inbox is clear"
+                else -> "No threads in this view"
+            },
+            if (conversationsFiltered) "Try another search or filter." else if (paired) "Start a thread from Projects or sync with desktop." else "Connect your desktop to see your threads.",
+            if (conversationsFiltered) "Show all threads" else if (paired) "Sync threads" else "Connect desktop") {
             if (conversationsFiltered) {
-                conversationFilter = ConversationFilter.ALL
                 findViewById<EditText>(R.id.conversation_search).text.clear()
-                val filters = findViewById<LinearLayout>(R.id.conversation_filters)
-                for (i in 0 until filters.childCount) filters.getChildAt(i).isSelected = i == 0
-                refreshWorkspaces()
+                selectFilter(ConversationFilter.ALL)
             } else if (paired) requestRemoteRefresh() else navigateToPage(Page.SETTINGS)
         }
         findViewById<Button>(R.id.activity_empty_action).apply {
-            text = if (paired) "Open conversations" else "Connect desktop"
+            text = if (paired) "Open threads" else "Connect desktop"
             setOnClickListener { navigateToPage(if (paired) Page.CONVERSATIONS else Page.SETTINGS) }
         }
     }
@@ -1446,7 +1487,7 @@ class MainActivity : AppCompatActivity() {
                     LoadedRemoteState(
                         snapshots,
                         store.latestForOpenAgents(openAgentTerminals, 50),
-                        store.unreadConversationKeys(),
+                        store.unreadConversationKeys(snapshots),
                         PromptTemplateStore(this).all(SecretStore.loadAll(this).map { it.pairId }.toSet()),
                     )
                 }
@@ -1536,6 +1577,7 @@ class MainActivity : AppCompatActivity() {
         unreadKeys: Set<Pair<String, String>>,
     ) {
         remoteStateReady = true
+        applyCommandRejections(snapshots)
         reconcilePendingActions(snapshots)
         cachedSnapshots = snapshots
         unreadConversationKeys = unreadKeys
@@ -1558,6 +1600,32 @@ class MainActivity : AppCompatActivity() {
             refreshOnLoad = false
             requestRemoteRefresh(showSpinner = refreshShowsFeedback)
         }
+    }
+
+    private fun applyCommandRejections(snapshots: List<WorkspaceSnapshot>) {
+        val errors = snapshots.flatMap { snapshot ->
+            snapshot.rejectedCommands.filter { it.deviceId == snapshot.pairId }
+                .map { (snapshot.pairId to it.commandId) to it.reason }
+        }.toMap()
+        rejectedCommands = errors
+        if (errors.isEmpty()) return
+        for ((key, reason) in errors) {
+            val (pairId, id) = key
+            val outgoing = outgoingMessages[id] ?: continue
+            if (outgoing.pairId == pairId) {
+                outgoingMessages[id] = outgoing.copy(deliveryState = "failed", deliveryError = reason, rejectedByDesktop = true)
+                deliveryChecks.remove(id)
+            }
+        }
+        // Scheduling and thread creation have no message bubble. Report their
+        // errors too, once per command, without navigating away from a draft.
+        if (!foreground || (isAppLockEnabled() && !appUnlocked)) return
+        val preferences = getPreferences(MODE_PRIVATE)
+        val seen = preferences.getStringSet("reported-refusals", emptySet()).orEmpty()
+        val fresh = errors.filterKeys { it.second !in seen }
+        if (fresh.isEmpty()) return
+        preferences.edit().putStringSet("reported-refusals", errors.keys.mapTo(mutableSetOf()) { it.second }).apply()
+        showNotice(fresh.values.distinct().joinToString("\n"), 7_000L)
     }
 
     private fun reconcilePendingActions(
@@ -1594,84 +1662,74 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
-        val visibleRows = rows.filter { WorkspaceFilter.project(it, projectQuery) }
+        val ordered = rows.sortedByDescending { it.project.pinned }
+        val visibleRows = ordered.filter { WorkspaceFilter.project(it, projectQuery) }
         projectAdapter.submit(visibleRows)
         projectsEmpty.visibility = if (visibleRows.isEmpty()) View.VISIBLE else View.GONE
-        val targets = rows.flatMap { row ->
-            row.project.terminals.map { terminal ->
-                ConversationTarget(
-                    row.pairId,
-                    row.project.id,
-                    row.project.name,
-                    row.project.color,
-                    terminal,
-                    Pair(row.pairId, terminal.id) in unreadKeys,
-                    row.desktopOnline,
-                )
-            }
-        }.sortedWith(
-            compareBy<ConversationTarget> {
-                when (it.terminal.status) {
-                    "waiting" -> 0
-                    "working" -> 1
-                    "idle" -> 2
-                    else -> 3
-                }
-            }.thenBy { it.projectName.lowercase() },
-        )
+        // Keep the same group order across status updates. An arriving result
+        // must never change the selected conversation or move a row mid-tap.
+        val targets = ordered.flatMap { row ->
+            row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys) }
+        }
+        val inboxCount = targets.count(WorkspaceFilter::inInbox)
+        findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).let { view ->
+            val label = if (inboxCount > 0) "Inbox $inboxCount" else "Inbox"
+            if (view is Button && view.text != label) view.text = label
+        }
         val visibleTargets = targets.filter { WorkspaceFilter.conversation(it, conversationQuery, conversationFilter) }
+        visibleInbox = if (conversationFilter == ConversationFilter.INBOX) visibleTargets else emptyList()
         conversationsAdapter.submitTargets(visibleTargets)
         conversationsEmpty.visibility = if (visibleTargets.isEmpty()) View.VISIBLE else View.GONE
         updateEmptyStates(rows.isEmpty(), targets.isEmpty())
 
         selectedProject?.let { current ->
-            selectedProject = rows.firstOrNull {
-                it.pairId == current.pairId && it.project.id == current.project.id
-            } ?: current.copy(project = current.project.copy(terminals = emptyList()))
-            selectedProject?.let { row ->
-                findViewById<TextView>(R.id.project_detail_title).text = row.project.name
-                findViewById<TextView>(R.id.project_detail_meta).text =
-                    "${row.project.terminals.size} open terminals" + (row.project.branch?.let { " \u00b7 $it" } ?: "")
-            }
-            terminalAdapter.submit(selectedProject, unreadKeys)
+            val row = rows.firstOrNull { it.pairId == current.pairId && it.project.id == current.project.id }
+                ?: rows.firstOrNull { it.pairId == current.pairId && it.project.id.startsWith("project:") &&
+                    it.project.path.isNotEmpty() && it.project.path == current.project.path }
+                ?: current.copy(project = current.project.copy(terminals = emptyList(), available = false))
+            selectedProject = row
+            bindProject(row, unreadKeys)
         }
         selectedTarget?.let { current ->
-            rows.firstOrNull {
-                it.pairId == current.pairId && it.project.id == current.projectId
-            }?.let { row ->
-                val matched = row.project.terminals.firstOrNull { it.id == current.terminal.id }
-                    ?: row.project.terminals.firstOrNull { terminal ->
-                        current.terminal.pendingAction?.kind == PendingMobileAction.CREATE_TERMINAL &&
-                            terminal.id !in current.terminal.pendingAction.baselineTerminalIds &&
-                            terminal.pendingAction == null
-                    }
-                if (matched != null) {
-                    selectedTarget = ConversationTarget(
-                        row.pairId,
-                        row.project.id,
-                        row.project.name,
-                        row.project.color,
-                        matched,
-                        Pair(row.pairId, matched.id) in unreadKeys,
-                        row.desktopOnline,
-                    )
-                } else {
-                    selectedTarget = current.copy(terminal = current.terminal.copy(status = "exited", permission = null))
+            // A desktop upgrade can replace tab IDs with project IDs. Follow
+            // the exact terminal on its original desktop through that change.
+            val matched = targets.firstOrNull { it.pairId == current.pairId && it.terminal.id == current.terminal.id }
+            val creation = current.terminal.pendingAction
+            val fallback = if (matched == null && creation?.kind == PendingMobileAction.CREATE_TERMINAL &&
+                !(current.projectId.startsWith("project:") && creation.terminalId != null)) {
+                targets.firstOrNull {
+                    it.pairId == current.pairId && it.projectId == current.projectId &&
+                        it.terminal.id !in creation.baselineTerminalIds && it.terminal.pendingAction == null
                 }
-            } ?: run { selectedTarget = current.copy(terminal = current.terminal.copy(status = "exited", permission = null)) }
+            } else null
+            selectedTarget = matched ?: fallback ?: current.copy(
+                terminal = current.terminal.copy(status = "exited", permission = null, pendingAction = null),
+            )
+        }
+    }
+
+    private fun bindProject(row: ProjectRow, unread: Set<Pair<String, String>>) {
+        val project = row.project
+        terminalAdapter.submit(row, unread)
+        findViewById<TextView>(R.id.project_detail_title).text = project.name
+        findViewById<TextView>(R.id.project_detail_meta).text = when {
+            project.available == false -> "Folder unavailable"
+            !row.desktopOnline -> "Desktop offline"
+            else -> listOfNotNull(threadCount(project.terminals.size), project.branch).joinToString(" \u00b7 ")
+        }
+        findViewById<TextView>(R.id.project_path).text = project.path
+        findViewById<View>(R.id.project_new_terminal).apply {
+            isEnabled = project.available != false && row.desktopOnline
+            alpha = if (isEnabled) 1f else .5f
         }
     }
 
     private fun openProject(row: ProjectRow) {
         persistCurrentDraft()
+        dismissKeyboard()
         MobileNotificationVisibility.hideConversation()
         selectedProject = row
-        terminalAdapter.submit(row, unreadConversationKeys)
-        findViewById<TextView>(R.id.project_detail_title).text = row.project.name
-        findViewById<TextView>(R.id.project_detail_meta).text = buildList {
-            add("${row.project.terminals.size} open terminals")
-            row.project.branch?.let { add(it) }
-        }.joinToString("  •  ")
+        bindProject(row, unreadConversationKeys)
         conversationDetail.visibility = View.GONE
         setDetailChrome(true)
         animateDetailIn(projectDetail)
@@ -1738,30 +1796,35 @@ class MainActivity : AppCompatActivity() {
             ?.firstOrNull()
     }
 
+    private fun markThreadRead(target: ConversationTarget, readCompletionSeq: Long?) {
+        val readAt = System.currentTimeMillis()
+        storageExecutor.execute {
+            val cleared = MessageStore(this).use {
+                it.markConversationRead(target.pairId, target.terminal.id, readCompletionSeq, at = readAt)
+            }
+            NotificationTools.cancelIds(this, cleared)
+            ReadSyncScheduler.enqueue(this)
+        }
+        messageAdapter.markConversationRead(target.pairId, target.terminal.id)
+        unreadConversationKeys = unreadConversationKeys - Pair(target.pairId, target.terminal.id)
+        terminalAdapter.markRead(target.pairId, target.terminal.id)
+        conversationsAdapter.markRead(target.pairId, target.terminal.id)
+    }
+
     private fun openConversation(
         target: ConversationTarget,
         returnToProject: Boolean,
         readCompletionSeq: Long? = target.terminal.completionSeq,
+        fromInbox: Boolean = false,
+        explicitOpen: Boolean = true,
     ) {
+        openedFromInbox = fromInbox
         persistCurrentDraft()
         val isPendingCreate = target.terminal.pendingAction?.kind == PendingMobileAction.CREATE_TERMINAL
-        if (!isPendingCreate) {
-            val readAt = System.currentTimeMillis()
-            storageExecutor.execute {
-                val cleared = MessageStore(this).use {
-                    it.markConversationRead(target.pairId, target.terminal.id, readCompletionSeq, at = readAt)
-                }
-                NotificationTools.cancelIds(this, cleared)
-                ReadSyncScheduler.enqueue(this)
-            }
-            messageAdapter.markConversationRead(target.pairId, target.terminal.id)
-            unreadConversationKeys = unreadConversationKeys - Pair(target.pairId, target.terminal.id)
-            terminalAdapter.markRead(target.pairId, target.terminal.id)
-            conversationsAdapter.markRead(target.pairId, target.terminal.id)
-        }
+        if (explicitOpen && !isPendingCreate) markThreadRead(target, readCompletionSeq)
         dismissKeyboard()
         if (!experienceUnavailable) conversationExperience.onResume()
-        selectedTarget = target.copy(unread = false)
+        selectedTarget = if (explicitOpen) target.copy(unread = false) else target
         legacyResponse = null
         MobileNotificationVisibility.showConversation(target.pairId, target.terminal.id)
         conversationReturnsToProject = returnToProject
@@ -1824,6 +1887,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeConversation() {
+        openedFromInbox = false
         dismissKeyboard()
         persistCurrentDraft()
         draftGeneration++
@@ -1880,8 +1944,9 @@ class MainActivity : AppCompatActivity() {
                             conversationHistory = messages
                             messages.forEach { message ->
                                 val optimistic = outgoingMessages[message.id]?.deliveryState
-                                if (optimistic != null && message.deliveryState != null &&
-                                    MobileSyncPolicy.nextDeliveryState(optimistic, message.deliveryState) == message.deliveryState) {
+                                if (message.rejectedByDesktop ||
+                                    (optimistic != null && message.deliveryState != null &&
+                                    MobileSyncPolicy.nextDeliveryState(optimistic, message.deliveryState) == message.deliveryState)) {
                                     outgoingMessages.remove(message.id)
                                 }
                             }
@@ -1917,6 +1982,9 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) return
         val legacy = legacyResponse
         if (legacy != null) {
+            findViewById<View>(R.id.conversation_mark_read).visibility = View.GONE
+            findViewById<View>(R.id.conversation_retry).visibility = View.GONE
+            findViewById<View>(R.id.conversation_schedule_notice).visibility = View.GONE
             findViewById<TextView>(R.id.conversation_title).text = legacy.agent
             findViewById<TextView>(R.id.conversation_status).text = legacy.project
             conversationAdapter.submit(listOf(ConversationTimelineItem.Message(legacy)))
@@ -1960,6 +2028,18 @@ class MainActivity : AppCompatActivity() {
         val stored = (cached + outgoingMessages.values.filter {
             it.pairId == target.pairId && it.terminalId == target.terminal.id
         }).associateBy { it.id }.values.sortedBy { it.sentAt }
+        findViewById<View>(R.id.conversation_mark_read).visibility = if (target.unread) View.VISIBLE else View.GONE
+        // The native fallback has retryable bubbles. WebView and raw shell
+        // sessions use a native control so no JS bridge is needed.
+        val failed = stored.lastOrNull { it.kind == "user" && it.deliveryState == "failed" }
+        findViewById<TextView>(R.id.conversation_retry).apply {
+            val standalone = terminalMode || (target.terminal.experience != null && !experienceUnavailable)
+            visibility = if (standalone && failed != null) View.VISIBLE else View.GONE
+            if (failed != null) {
+                text = "Retry message   " + (failed.deliveryError ?: "Message not sent.")
+                setOnClickListener { retryConversationMessage(failed) }
+            } else setOnClickListener(null)
+        }
         val messages = if (terminalMode) {
             emptyList()
         } else {
@@ -1982,9 +2062,11 @@ class MainActivity : AppCompatActivity() {
         val isAgent = target.terminal.agent != null
         val thinking = isAgent && target.terminal.status == "working"
         val desktopOnline = isDesktopOnline(target.pairId)
-        findViewById<TextView>(R.id.conversation_title).text = target.projectName
+        val threadTitle = target.terminal.title.takeIf { it.isNotBlank() && it != target.terminal.agent && it != "Terminal" }
+        findViewById<TextView>(R.id.conversation_title).text = threadTitle ?: target.projectName
         findViewById<TextView>(R.id.conversation_status).text = buildList {
-            add(target.terminal.agent ?: target.terminal.title)
+            if (threadTitle != null && target.projectName != threadTitle) add(target.projectName)
+            add(target.terminal.agent ?: target.terminal.shell)
             target.terminal.model?.let { add(it) }
             if (terminalMode && target.terminal.terminalColumns != null && target.terminal.terminalRows != null) {
                 add("${target.terminal.terminalColumns}×${target.terminal.terminalRows}")
@@ -1997,6 +2079,7 @@ class MainActivity : AppCompatActivity() {
                     thinking -> "Thinking"
                     target.terminal.status == "working" -> "Running"
                     target.terminal.status == "waiting" -> "Needs attention"
+                    target.terminal.status == "error" -> "Error"
                     target.terminal.status == "exited" -> "Closed"
                     else -> "Ready"
                 },
@@ -2045,7 +2128,7 @@ class MainActivity : AppCompatActivity() {
             conversationLatest.visibility = View.GONE
         }
         findViewById<TextView>(R.id.conversation_schedule_notice).apply {
-            val schedule = target.terminal.scheduled?.let { JSONObject(it) }
+            val schedule = target.terminal.scheduled?.let { runCatching { JSONObject(it) }.getOrNull() }
             visibility = if (schedule == null) View.GONE else View.VISIBLE
             text = schedule?.let {
                 if (it.has("at")) "Scheduled for ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it.optLong("at")))}"
@@ -2079,12 +2162,13 @@ class MainActivity : AppCompatActivity() {
     private fun optimisticAgentSpec(command: String): Triple<String, String, String>? {
         val token = command.trim().split(Regex("\\s+")).firstOrNull()?.lowercase(Locale.US) ?: return null
         return when (token) {
-            "codex", "claudex" -> Triple("codex", "Codex", "#10a37f")
+            "codex" -> Triple("codex", "Codex", "#8f9aa6")
+            "claudex" -> Triple("codex", "Claudex", "#dcc09d")
             "claude" -> Triple("claude", "Claude", "#d97757")
-            "grok" -> Triple("grok", "Grok", "#e5e7eb")
-            "cursor", "agent" -> Triple("cursor", "Cursor", "#8b5cf6")
-            "opencode" -> Triple("opencode", "OpenCode", "#38bdf8")
-            "antigravity", "agy" -> Triple("antigravity", "Antigravity", "#34d399")
+            "grok" -> Triple("grok", "Grok", "#7ea6ff")
+            "cursor", "agent" -> Triple("cursor", "Cursor", "#c7c7c7")
+            "opencode" -> Triple("opencode", "OpenCode", "#9ae66e")
+            "antigravity", "agy" -> Triple("antigravity", "Antigravity", "#58c7d9")
             else -> null
         }
     }
@@ -2153,7 +2237,8 @@ class MainActivity : AppCompatActivity() {
             val matched = action.terminalId?.let { requestedId ->
                 project.terminals.firstOrNull { it.id == requestedId && it.id !in claimedTerminalIds }
             } ?: project.terminals.firstOrNull {
-                it.id !in action.baselineTerminalIds && it.id !in claimedTerminalIds
+                !(project.id.startsWith("project:") && action.terminalId != null) &&
+                    it.id !in action.baselineTerminalIds && it.id !in claimedTerminalIds
             }
             matched?.let { terminal ->
                 claimedTerminalIds += terminal.id
@@ -2852,10 +2937,14 @@ class MainActivity : AppCompatActivity() {
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
     }
 
-    private fun showPendingNotice() {
+    private fun showPendingNotice() = showNotice("Please wait. The desktop is still updating.", 2_800L)
+
+    private fun showNotice(message: String, duration: Long) {
         if (!::pendingNotice.isInitialized) return
         pendingNotice.removeCallbacks(hidePendingNotice)
-        pendingNotice.text = "Please wait. The desktop is still updating."
+        pendingNotice.animate().cancel()
+        pendingNotice.maxLines = if (duration > 3_000L) 6 else 2
+        pendingNotice.text = message
         pendingNotice.visibility = View.VISIBLE
         pendingNotice.alpha = 0f
         pendingNotice.translationY = dp(10).toFloat()
@@ -2864,7 +2953,7 @@ class MainActivity : AppCompatActivity() {
             .translationY(0f)
             .setDuration(160L)
             .start()
-        pendingNotice.postDelayed(hidePendingNotice, 2_800L)
+        pendingNotice.postDelayed(hidePendingNotice, duration)
     }
 
     private val hidePendingNotice = Runnable {
@@ -3035,9 +3124,9 @@ class MainActivity : AppCompatActivity() {
             if (provider != "cursor") add("Conversation history" to "history")
             if (target.terminal.scheduled != null) add("Cancel scheduled message" to "cancel_schedule")
             add("New conversation" to "new_chat")
-            add("Close terminal" to "close")
+            add("Close thread" to "close")
         }
-        AlertDialog.Builder(this).setTitle("Conversation")
+        AlertDialog.Builder(this).setTitle("Thread")
             .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
                 when (val action = actions[index].second) {
                     "retry_message" -> (outgoingMessages.values + conversationHistory).lastOrNull {
@@ -3054,7 +3143,7 @@ class MainActivity : AppCompatActivity() {
                         if (target.terminal.status != "idle") {
                             Toast.makeText(this, "Stop the current turn before opening a new conversation.", Toast.LENGTH_LONG).show()
                         } else AlertDialog.Builder(this).setTitle("Start a new conversation?")
-                            .setMessage("This also starts a new conversation in the desktop tab. The current conversation stays in history.")
+                            .setMessage("This also starts a new conversation in the desktop thread. The current conversation stays in history.")
                             .setNegativeButton("Cancel", null).setPositiveButton("New conversation") { _, _ -> sendAgentControl("new_chat") }.show()
                     }
                     else -> sendAgentControl(action)
@@ -3085,7 +3174,7 @@ class MainActivity : AppCompatActivity() {
                 if (target.terminal.status != "idle") {
                     Toast.makeText(this, "Stop the current turn before resuming a conversation.", Toast.LENGTH_LONG).show()
                 } else AlertDialog.Builder(this).setTitle("Resume conversation?")
-                    .setMessage("Open this conversation in the desktop tab and on this phone?")
+                    .setMessage("Open this conversation in the desktop thread and on this phone?")
                     .setNegativeButton("Cancel", null).setPositiveButton("Resume") { _, _ ->
                         sendAgentControl("resume", value = rows[index].getString("id"))
                     }.show()
@@ -3141,11 +3230,12 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 result.onSuccess { command ->
+                    if (rejectedCommands.containsKey(target.pairId to command.id)) return@onSuccess
                     if (action == "history" && selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } == true) {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
-                    Toast.makeText(this, if (action == "schedule") "Schedule sent to desktop. Keep Duckweed open for delivery." else "Sent to desktop", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
                     scheduleFastSyncBurst()
@@ -3159,67 +3249,95 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCreateTerminalDialog() {
         val project = selectedProject ?: return
+        if (project.project.available == false) return
         if (!project.desktopOnline) { showDesktopOffline(); return }
-        val input = EditText(this).apply {
-            hint = "Optional command, e.g. codex or claude"
-            setSingleLine(true)
-        }
+        val choices = listOf(
+            "Terminal" to "",
+            "Claude Code" to "claude",
+            "Codex" to "codex",
+            "Antigravity" to "agy",
+            "Custom command" to null,
+        )
         AlertDialog.Builder(this)
-            .setTitle("New terminal split")
-            .setMessage("Open a new pane in ${project.project.name}.")
-            .setView(input)
+            .setTitle("New thread in ${project.project.name}")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, index ->
+                val command = choices[index].second
+                if (command != null) {
+                    createThread(project, command)
+                } else {
+                    val input = EditText(this).apply {
+                        hint = "Command to run on desktop"
+                        setSingleLine(true)
+                    }
+                    AlertDialog.Builder(this).setTitle("Custom command")
+                        .setView(input)
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open") { _, _ ->
+                            val text = input.text.toString()
+                            if (text.isNotBlank()) createThread(project, text)
+                        }.show()
+                }
+            }
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open split") { _, _ ->
-                val credentials = SecretStore.load(this, project.pairId) ?: return@setPositiveButton
-                val command = input.text.toString()
-                val clientTerminalId = "m_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-                val action = PendingMobileAction(
-                    id = UUID.randomUUID().toString(),
-                    kind = PendingMobileAction.CREATE_TERMINAL,
-                    pairId = project.pairId,
-                    projectId = project.project.id,
-                    terminalId = clientTerminalId,
-                    label = command.trim().takeIf { it.isNotEmpty() } ?: "New terminal",
-                    baselineTerminalIds = project.project.terminals
-                        .filter { it.pendingAction == null }
-                        .mapTo(mutableSetOf()) { it.id },
-                    createdAt = System.currentTimeMillis(),
-                )
-                val optimisticTerminal = optimisticTerminalForCreate(project.project, action, command)
-                val optimisticTarget = ConversationTarget(
-                    pairId = project.pairId,
-                    projectId = project.project.id,
-                    projectName = project.project.name,
-                    projectColor = project.project.color,
-                    terminal = optimisticTerminal,
-                    unread = false,
-                    desktopOnline = true,
-                )
-                beginPendingAction(action)
-                // Open the new terminal/chat surface immediately so the user can
-                // start typing and sending right away without waiting for round-trips.
-                openConversation(optimisticTarget, returnToProject = true, readCompletionSeq = null)
-                conversationInput.post {
-                    conversationInput.requestFocus()
-                    getSystemService(InputMethodManager::class.java)
-                        .showSoftInput(conversationInput, InputMethodManager.SHOW_IMPLICIT)
+            .show()
+    }
+
+    private fun createThread(requested: ProjectRow, command: String) {
+        val project = selectedProject ?: return
+        if (project.pairId != requested.pairId || project.project.id != requested.project.id ||
+            project.project.available == false || !isDesktopOnline(project.pairId)) {
+            showDesktopOffline()
+            return
+        }
+        val credentials = SecretStore.load(this, project.pairId) ?: return
+        val clientTerminalId = "m_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val action = PendingMobileAction(
+            id = UUID.randomUUID().toString(),
+            kind = PendingMobileAction.CREATE_TERMINAL,
+            pairId = project.pairId,
+            projectId = project.project.id,
+            terminalId = clientTerminalId,
+            label = command.trim().takeIf { it.isNotEmpty() } ?: "New terminal",
+            baselineTerminalIds = project.project.terminals
+                .filter { it.pendingAction == null }
+                .mapTo(mutableSetOf()) { it.id },
+            createdAt = System.currentTimeMillis(),
+        )
+        val optimisticTerminal = optimisticTerminalForCreate(project.project, action, command)
+        val optimisticTarget = ConversationTarget(
+            pairId = project.pairId,
+            projectId = project.project.id,
+            projectName = project.project.name,
+            projectColor = project.project.color,
+            terminal = optimisticTerminal,
+            unread = false,
+            desktopOnline = true,
+        )
+        beginPendingAction(action)
+        // Open the new terminal/chat surface immediately so the user can
+        // start typing and sending right away without waiting for round-trips.
+        openConversation(optimisticTarget, returnToProject = true, readCompletionSeq = null)
+        conversationInput.post {
+            if (selectedTarget?.terminal?.id != clientTerminalId || selectedTarget?.pairId != project.pairId) return@post
+            conversationInput.requestFocus()
+            getSystemService(InputMethodManager::class.java)
+                .showSoftInput(conversationInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+        // Run on commandExecutor (FIFO) so any message sent right after
+        // creation is always delivered strictly after create_terminal.
+        commandExecutor.execute {
+            runCatching { RelayClient.createTerminal(credentials, project.project.id, command, clientTerminalId, commandId = action.id) }
+                .onFailure { error -> runOnUiThread {
+                    removePendingAction(action.id)
+                    Toast.makeText(this, error.message ?: "Could not open terminal.", Toast.LENGTH_LONG).show()
+                } }
+                .onSuccess {
+                    runOnUiThread {
+                        requestRemoteRefresh(showSpinner = false)
+                        scheduleFastSyncBurst()
+                    }
                 }
-                // Run on commandExecutor (FIFO) so any message sent right after
-                // creation is always delivered strictly after create_terminal.
-                commandExecutor.execute {
-                    runCatching { RelayClient.createTerminal(credentials, project.project.id, command, clientTerminalId) }
-                        .onFailure { error -> runOnUiThread {
-                            removePendingAction(action.id)
-                            Toast.makeText(this, error.message ?: "Could not open terminal.", Toast.LENGTH_LONG).show()
-                        } }
-                        .onSuccess {
-                            runOnUiThread {
-                                requestRemoteRefresh(showSpinner = false)
-                                scheduleFastSyncBurst()
-                            }
-                        }
-                }
-            }.show()
+        }
     }
 
     private fun showCommandBrowser() {
@@ -3334,8 +3452,8 @@ class MainActivity : AppCompatActivity() {
     private fun requestCloseTerminal(target: ConversationTarget) {
         if (!target.desktopOnline) { showDesktopOffline(); return }
         AlertDialog.Builder(this)
-            .setTitle("Close terminal?")
-            .setMessage("Close ${target.terminal.agent ?: target.terminal.title} on the desktop?")
+            .setTitle("Close thread?")
+            .setMessage("Close ${target.terminal.title} in ${target.projectName} on the desktop?")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Close") { _, _ ->
                 val credentials = SecretStore.load(this, target.pairId) ?: return@setPositiveButton
@@ -3467,6 +3585,10 @@ class MainActivity : AppCompatActivity() {
         }
         val commandId = UUID.randomUUID().toString()
         val sentAt = System.currentTimeMillis()
+        val sentGeneration = draftGeneration
+        val inboxOrder = if (openedFromInbox && target.terminal.mode == "conversation") {
+            visibleInbox.map { it.pairId to it.terminal.id }
+        } else null
         conversationSend.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         val outgoing = CompletionRecord(
             id = commandId,
@@ -3482,6 +3604,7 @@ class MainActivity : AppCompatActivity() {
             durationMs = null,
             attachments = attachments,
             deliveryState = "sending",
+            expectedMode = target.terminal.mode,
         )
         outgoingMessages[commandId] = outgoing
         conversationInput.removeCallbacks(draftPersistRunnable)
@@ -3497,6 +3620,9 @@ class MainActivity : AppCompatActivity() {
         commandExecutor.execute {
             runCatching {
                 MessageStore(this).use { it.put(outgoing) }
+                target.terminal.pendingAction?.takeIf { it.kind == PendingMobileAction.CREATE_TERMINAL }?.let { creation ->
+                    rejectedCommands[target.pairId to creation.id]?.let { error(it) }
+                }
                 val credentials = SecretStore.load(this, target.pairId)
                     ?: error("Desktop pairing is no longer available. Pair this desktop again.")
                 RelayClient.sendCommand(
@@ -3507,17 +3633,32 @@ class MainActivity : AppCompatActivity() {
                     attachments,
                     commandId,
                     sentAt,
+                    expectedMode = target.terminal.mode,
                 )
             }.onSuccess {
                 MessageStore(this).use { it.updateOutgoingState(commandId, "sent") }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    outgoingMessages[commandId] = outgoing.copy(deliveryState = "sent")
-                    if (target.terminal.mode == "terminal") {
-                        findViewById<TextView>(R.id.conversation_status).text =
-                            "Input delivered. Waiting for terminal output..."
-                    } else {
+                    if (rejectedCommands.containsKey(target.pairId to commandId)) {
                         refreshConversation()
+                        return@runOnUiThread
+                    }
+                    outgoingMessages[commandId] = outgoing.copy(deliveryState = "sent")
+                    val current = selectedTarget
+                    if (sentGeneration == draftGeneration && current?.pairId == target.pairId &&
+                        current.terminal.id == target.terminal.id) {
+                        if (target.terminal.mode == "terminal") {
+                            findViewById<TextView>(R.id.conversation_status).text =
+                                "Waiting for terminal output..."
+                        } else if (inboxOrder != null && foreground && conversationInput.text.isEmpty() &&
+                            selectedDraftAttachment == null && current.terminal.permission == null &&
+                            current.terminal.completionSeq == target.terminal.completionSeq) {
+                            val next = WorkspaceFilter.nextInbox(visibleInbox, current, inboxOrder)
+                            if (next == null) closeConversation()
+                            else openConversation(next, returnToProject = false, fromInbox = true, explicitOpen = false)
+                        } else {
+                            refreshConversation()
+                        }
                     }
                     trackDelivery(
                         commandId,
@@ -3542,59 +3683,94 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun retryConversationMessage(message: CompletionRecord) {
-        if (message.kind != "user" || message.deliveryState != "failed") return
-        val pairId = message.pairId ?: return
-        val projectId = message.projectId ?: return
-        val terminalId = message.terminalId ?: return
-        if (!isDesktopOnline(pairId)) {
+        if (message.kind != "user" || message.deliveryState != "failed" || message.id in retrying) return
+        val target = selectedTarget ?: return
+        if (target.pairId != message.pairId || target.terminal.id != message.terminalId) return
+        if (!isDesktopOnline(target.pairId)) {
             showDesktopOffline()
             return
         }
-        val text = message.response.orEmpty()
-        if (text.isBlank() && message.attachments.none { it.dataUrl != null }) {
-            Toast.makeText(this, "This image is no longer available to retry.", Toast.LENGTH_LONG).show()
+        if (target.terminal.status == "exited" || (message.expectedMode != null && message.expectedMode != target.terminal.mode)) {
+            showNotice("This thread closed or changed mode. Open the original agent or terminal to retry.", 5_000L)
             return
         }
+        if (message.attachments.any { it.dataUrl == null } || (message.attachments.isNotEmpty() && target.terminal.mode != "conversation")) {
+            showNotice("The original image is unavailable. Attach it again in an agent thread.", 5_000L)
+            return
+        }
+        val text = message.response.orEmpty()
+        if (text.isBlank() && message.attachments.isEmpty()) return
+        // Old phone records lack an expected mode. Show the actual input and
+        // destination before explicitly retrying, especially for a live shell.
+        val shell = target.terminal.mode == "terminal"
+        AlertDialog.Builder(this)
+            .setTitle(if (shell) "Send input to this terminal?" else "Retry message?")
+            .setMessage(listOfNotNull(message.deliveryError, text.ifBlank { "Image attachment" }).joinToString("\n\n"))
+            .setPositiveButton(if (shell) "Send to terminal" else "Retry") { _, _ ->
+                val live = selectedTarget ?: return@setPositiveButton
+                if (live.pairId != target.pairId || live.terminal.id != target.terminal.id ||
+                    live.terminal.status == "exited" || live.terminal.mode != target.terminal.mode ||
+                    !isDesktopOnline(live.pairId)) {
+                    showNotice("This thread changed. Check the destination and try again.", 5_000L)
+                    return@setPositiveButton
+                }
+                retryConfirmed(message, live)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun retryConfirmed(message: CompletionRecord, target: ConversationTarget) {
+        if (!retrying.add(message.id)) return
+        val mode = message.expectedMode ?: target.terminal.mode
+        val pairId = target.pairId
+        val terminalId = target.terminal.id
+        val retry = message.copy(
+            id = if (message.rejectedByDesktop) UUID.randomUUID().toString() else message.id,
+            projectId = target.projectId, sentAt = System.currentTimeMillis(),
+            deliveryState = "sending", deliveryError = null, rejectedByDesktop = false, expectedMode = mode,
+        )
         conversationList.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         outgoingMessages[message.id] = message.copy(deliveryState = "sending", deliveryError = null)
         refreshConversation(reloadHistory = false)
         commandExecutor.execute {
-            runCatching {
-                MessageStore(this).use { it.updateOutgoingState(message.id, "sending") }
+            var ready = false
+            val result = runCatching {
                 val credentials = SecretStore.load(this, pairId)
                     ?: error("Desktop pairing is no longer available. Pair this desktop again.")
-                RelayClient.sendCommand(
-                    credentials,
-                    projectId,
-                    terminalId,
-                    text,
-                    message.attachments,
-                    message.id,
-                    System.currentTimeMillis(),
-                )
-            }.onSuccess {
-                MessageStore(this).use { it.updateOutgoingState(message.id, "sent") }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    outgoingMessages[message.id] = message.copy(deliveryState = "sent", deliveryError = null)
-                    refreshConversation()
-                    trackDelivery(
-                        message.id,
-                        pairId,
-                        awaitWorkspaceConfirmation = selectedTarget?.terminal?.let {
-                            it.id == terminalId && it.mode == "conversation"
-                        } ?: true,
+                MessageStore(this).use { store ->
+                    if (message.rejectedByDesktop) {
+                        check(store.replaceRejectedOutgoing(message.id, retry)) { "This message has already changed." }
+                    } else {
+                        check(store.message(message.id)?.deliveryState == "failed") { "This message has already changed." }
+                        store.put(retry)
+                    }
+                }
+                ready = true
+                RelayClient.sendCommand(credentials, target.projectId, terminalId, retry.response.orEmpty(),
+                    retry.attachments, retry.id, retry.sentAt, expectedMode = mode)
+            }
+            val error = result.exceptionOrNull()
+            if (ready) MessageStore(this).use {
+                it.updateOutgoingState(retry.id, if (error == null) "sent" else "failed", error?.message)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                retrying.remove(message.id)
+                outgoingMessages.remove(message.id)
+                if (ready) {
+                    conversationHistory = conversationHistory.filterNot { it.id == message.id }
+                    val refusal = rejectedCommands[pairId to retry.id]
+                    outgoingMessages[retry.id] = retry.copy(
+                        deliveryState = if (refusal != null || error != null) "failed" else "sent",
+                        deliveryError = refusal ?: error?.message, rejectedByDesktop = refusal != null,
                     )
-                }
-            }.onFailure { error ->
-                MessageStore(this).use {
-                    it.updateOutgoingState(message.id, "failed", error.message ?: "Could not send this message.")
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    outgoingMessages[message.id] = message.copy(deliveryState = "failed", deliveryError = error.message)
-                    refreshConversation()
-                }
+                    if (error == null && refusal == null) {
+                        trackDelivery(retry.id, pairId, awaitWorkspaceConfirmation = mode == "conversation")
+                        scheduleFastSyncBurst()
+                    }
+                } else showNotice(error?.message ?: "Could not retry this message.", 5_000L)
+                refreshConversation()
             }
         }
     }
@@ -3615,7 +3791,7 @@ class MainActivity : AppCompatActivity() {
         attempt: Int,
     ) {
         conversationList.postDelayed({
-            if (isFinishing || isDestroyed) {
+            if (isFinishing || isDestroyed || rejectedCommands.containsKey(pairId to messageId)) {
                 deliveryChecks.remove(messageId)
                 return@postDelayed
             }
@@ -3632,6 +3808,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     when {
+                        rejectedCommands.containsKey(pairId to messageId) -> deliveryChecks.remove(messageId)
                         delivered == true -> {
                             recoverPendingRelayMessages()
                             outgoingMessages.remove(messageId)
@@ -3708,8 +3885,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun animateDetailIn(view: View) {
-        if (view.visibility == View.VISIBLE && view.alpha == 1f) return
         view.animate().cancel()
+        if (view.visibility == View.VISIBLE && view.alpha == 1f && view.translationX == 0f) return
         view.visibility = View.VISIBLE
         view.alpha = 0f
         view.translationX = 22f * resources.displayMetrics.density
@@ -3794,6 +3971,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val FILTER_KEY = "thread-filter"
         private const val STATE_PAGE = "selected-page"
         private const val STATE_PAGE_HISTORY = "page-history"
         private const val CONNECTION_FRESH_MS = 75_000L

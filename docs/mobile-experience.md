@@ -1,6 +1,6 @@
 # Mobile experience
 
-The Android companion opens Conversations first. Tabs keep their desktop titles, and folder paths remain searchable. Leaving a conversation, switching tabs, or opening another page dismisses the keyboard and preserves the draft.
+The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Pinned projects and threads appear first within their lists. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
 
 ## Shared agent interface
 
@@ -8,7 +8,7 @@ Android bundles the desktop React timeline for Codex, Claude, Grok, Cursor, and 
 
 The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials or a JavaScript native bridge. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
 
-Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately, with delivery status and a retry action if sending fails.
+Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately. A desktop rejection replaces a relay acknowledgement with the reason and a retry action. The retry dialog shows the original text and checks the current destination. An agent prompt cannot be retried as shell input. When an older record lacks a mode, the dialog explicitly identifies the current destination before sending. A failed schedule leaves the draft intact.
 
 ## Agent controls
 
@@ -22,9 +22,13 @@ Incoming updates preserve scroll position. Jump to latest follows new content ag
 
 ## Finding work
 
-Search tabs by title, folder, branch, or agent. Search conversations by tab, terminal, agent, or model. Filter conversations to requests needing attention or unread responses. Empty views offer clear search, show all conversations, connect a desktop, or sync.
+Search by thread, project, path, branch, agent or model. Swipe the filter bar to reach Needs you and Unread alongside All, Running, Inbox and Scheduled. Unread titles are red. Active titles shimmer when device animations are enabled.
 
-List differences are calculated off the UI thread. Clearing a query cancels a pending filtered result. Renames update detail headers, and terminals closed on desktop become read-only on mobile. Conversations and Tabs both support pull to refresh.
+Inbox includes unread results, approvals, errors and recently reviewed threads within the desktop grace period. A completion in the visible thread stays unread until you tap Mark read or explicitly open that thread again. Automatic navigation does not mark it read. Replying from Inbox advances to another pending thread, then a reviewed one, without jumping to new arrivals while sending. Navigation is skipped if you switch threads or start a new draft during delivery.
+
+Open Projects to browse synced folders. Choose a project, then New thread to start a terminal, Claude Code, Codex, Antigravity or a custom command. A missing folder is muted and cannot start a thread. Availability, recent folders and review grace require an updated desktop.
+
+List differences are calculated off the UI thread. Clearing a query cancels a pending filtered result. Renames update detail headers, and terminals closed on desktop become read-only on mobile. Threads and Projects both support pull to refresh.
 
 ## Synchronization
 
@@ -48,6 +52,6 @@ The protocol additions are optional. Older snapshots still load with the native 
 
 Coverage includes transcript byte budgets, provider structure and streaming IDs, encrypted command validation, relay collapse and stale acknowledgement behavior, Firebase failure recovery, JSON compatibility, cross-desktop refresh baselines, and workspace filters.
 
-Android instrumentation checks all five bundled provider renderers and streamed updates, Conversations as the initial page, keyboard dismissal, search and filters, slash choices, closed-terminal handling, notifications, history, and optimistic sending. APK builds include the renderer assets.
+Android instrumentation checks all five bundled provider renderers and streamed updates, Threads as the initial page, keyboard dismissal, search and filters, slash choices, closed-terminal handling, notifications, history, and optimistic sending. APK builds include the renderer assets.
 
 Instrumentation uses emulator fixtures and a non-routable loopback relay endpoint. It does not measure physical phone-to-desktop latency against the production relay.

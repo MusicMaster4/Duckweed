@@ -37,6 +37,8 @@ import { workStatusLabel } from "../../lib/agentWorkDuration";
 import { confirmCloseRunning } from "../../lib/confirmClose";
 import { writeClipboardText } from "../../lib/clipboard";
 import { Tooltip } from "../Tooltip";
+import * as bus from "../../lib/bus";
+import { useDepartureFrame } from "../../hooks/useDepartureFrame";
 import { AgentComposer } from "./AgentComposer";
 import { AgentGoalIndicator } from "./AgentGoalIndicator";
 import { AgentImageAttachments } from "./AgentImageAttachments";
@@ -70,6 +72,7 @@ interface Props {
   /** Close the agent and hand the pane back to its shell. */
   onClose: () => void;
   /** Show copy feedback at the pointer after a right-click selection copy. */
+  onNewThread: () => void;
   onSelectionCopied: (x: number, y: number) => void;
 }
 
@@ -104,11 +107,12 @@ export function AgentSurface({
   onBeforeSubmit,
   onClose,
   onSelectionCopied,
+  onNewThread,
 }: Props) {
-  const session = useSyncExternalStore(
+  const session = useDepartureFrame(termId, useSyncExternalStore(
     useCallback((callback) => agents.subscribe(termId, callback), [termId]),
     useCallback(() => agents.get(termId), [termId]),
-  );
+  ));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -797,6 +801,24 @@ export function AgentSurface({
           </button>
           {conversationMenuOpen && (
             <div className="agent-conversation-popover" role="menu">
+              <button type="button" role="menuitem" title="Ctrl+Shift+D" onClick={() => {
+                setConversationMenuOpen(false);
+                onNewThread();
+              }}>
+                <svg viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M7 2v10M2 7h10" />
+                </svg>
+                <span>New thread with same settings</span>
+              </button>
+              {session.items.some(item => item.kind === "user") && (
+                <button type="button" role="menuitem" onClick={() => {
+                  setConversationMenuOpen(false);
+                  bus.emit("thread:open", { mode: "handoff", path: session.cwd, term: termId });
+                }}>
+                  <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1 4h11L9 1M13 10H2l3 3" /></svg>
+                  <span>Hand off to another agent</span>
+                </button>
+              )}
               {resumable && !ended && (
                 <button
                   type="button"

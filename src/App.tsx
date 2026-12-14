@@ -1,8 +1,9 @@
 import { startMobilePromptSync } from "./lib/mobilePromptSync";
 import { mobileAgentExperience, mobileExperienceOlderItems } from "./lib/mobileExperience";
 import * as mobileAgentHistory from "./lib/agents/history";
+import { mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects } from "./lib/mobileProjects";
+import { mobileInputRoute, type MobileInput } from "./lib/mobileInput";
 import { mobileSlashCommands } from "./lib/mobileWorkspace";
-import { arrangeTabGroups, assignTabGroup, updateTabGroup } from "./lib/tabGroups";
 import {
   useCallback,
   useEffect,
@@ -12,23 +13,33 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
-import { flushSync } from "react-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 
+import { ProjectEditor } from "./components/ProjectEditor";
+import { useProjectAppearance } from "./hooks/useProjectAppearance";
+import { ProjectHome } from "./components/ProjectHome";
+import { uniqueProjectPaths } from "./lib/recentProjects";
+import { useInbox } from "./hooks/useInbox";
+import { inboxNavigation, inboxTransition, nextInboxThread, type InboxProcess } from "./lib/inbox";
+import { minimizeThread } from "./lib/minimizeThread";
+import { ThreadHeader } from "./components/ThreadHeader";
+import { ThreadSidebar } from "./components/ThreadSidebar";
+import { ThreadLauncher } from "./components/ThreadLauncher";
+import { parseAgentLaunch } from "./lib/agents/launch";
+import { ThreadIcon } from "./components/ThreadIcon";
+import { useProjectCatalog } from "./hooks/useProjectCatalog";
+import { useProjectColors } from "./hooks/useProjectColors";
+import { continuationFrom, continuationPrompt, flattenThreads, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import "./threads.css";
 import { ChangesPanel } from "./components/ChangesPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { FileEditor } from "./components/FileEditor";
-import {
-  PaneTree,
-  type PaneLayoutMotion,
-  type PaneTreeShared,
-} from "./components/PaneTree";
+import { TerminalPane } from "./components/TerminalPane";
 import { PowerWatchBanner } from "./components/PowerWatchBanner";
 import { StatusBar } from "./components/StatusBar";
-import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { SettingsMenu } from "./components/SettingsMenu";
 import {
@@ -37,11 +48,9 @@ import {
   TOOLS_MIN_WIDTH,
   type SectionId as ToolsSectionId,
 } from "./components/ToolsPanel";
-import { ZoomRail } from "./components/ZoomRail";
 import { ConfirmCloseDialog } from "./components/ConfirmCloseDialog";
 import { DailyLimitLockout } from "./components/DailyLimitLockout";
 import { UpdateDialog } from "./components/UpdateDialog";
-import { useDragPane, type DragState } from "./hooks/useDragPane";
 import { useGitChanges } from "./hooks/useGitChanges";
 import { useUpdater } from "./hooks/useUpdater";
 import { useDailyUsage } from "./hooks/useDailyUsage";
@@ -84,6 +93,7 @@ import { clearGreetings } from "./lib/greetings";
 import * as suggestFeedback from "./lib/suggestFeedback";
 import { observeDesktopActivity } from "./lib/desktopActivity";
 import {
+  createWorktree,
   frontendReady,
   agentAutomaticApproval,
   listShells,
@@ -106,52 +116,36 @@ import {
   type AppPort,
   type LaunchIntent,
   type MobileScheduledCompletionDelivery,
+  type MobileRejectedCommand,
+  type MobileRemoteCommand,
   type ShellIntegrationStatus,
 } from "./lib/ipc";
 import { cKeyAction, isFullscreenHotkey } from "./lib/platform";
-import {
-  balance,
-  findLeaf,
-  insertBeside,
-  leaf,
-  leaves,
-  nextLeaf,
-  preferredLeaf,
-  removeLeaf,
-  removeLeafFromSplit,
-  setSizes,
-  swapLeaves,
-  touchPaneMru,
-  uid,
-} from "./lib/layout";
+import { findLeaf, leaf, leaves, uid } from "./lib/layout";
 import {
   captureLayout,
   getDefaultLayout,
+  templateCommands,
   instantiateLayout,
   type LayoutDraft,
   type LayoutTemplate,
 } from "./lib/layouts";
 import { tabColorHex } from "./lib/tabColors";
-import {
-  moveTerminalToSlot,
-  toggleLeafPin,
-  zoomRailEntries,
-  type ZoomRailEntry,
-} from "./lib/zoomRail";
 import { toggleFullscreen } from "./lib/window";
 import { DEFAULT_TOOLS_WIDTH, load, pushRecent, rehydrate, save } from "./lib/persist";
 import { flushDurableStorage } from "./lib/durableStorage";
 import { workspaceRecovery } from "./lib/workspaceRecovery";
-import { deliverDueMessageQueues } from "./lib/scheduledSend";
+import {
+  deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination, matchesScheduleDestination,
+  scheduleDestination, triggerScheduledSends, validRepeat,
+} from "./lib/scheduledSend";
 import {
   shouldPlayCompletionSound,
   isSessionExited,
-  shouldSignalCompletion,
-  type ProcessState,
 } from "./lib/processActivity";
 import { setCompletionTaskbarBadge } from "./lib/taskbarCompletion";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "./lib/scheduledSend";
-import { mobileCompletionDelay } from "./lib/mobileCompletion";
+import { mobileCompletionDelay, nextMobileCompletionSeq } from "./lib/mobileCompletion";
 import {
   fitMobileWorkspaceSnapshot,
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
@@ -163,11 +157,6 @@ import {
   truncateUtf8Tail,
   utf8ByteLength,
 } from "./lib/mobileWorkspace";
-import {
-  adjustSettingsIndexOnAppend,
-  adjustSettingsIndexOnClose,
-  applyStripReorder,
-} from "./lib/tabReorder";
 import * as terminals from "./lib/terminals";
 import {
   cachedUsage,
@@ -176,11 +165,9 @@ import {
 } from "./lib/usage";
 import type {
   EditorReveal,
-  LeafNode,
   ProjectInfo,
   ProjectSearchTarget,
   ShellInfo,
-  SplitNode,
   Tab,
 } from "./lib/types";
 
@@ -197,33 +184,8 @@ interface OpenFileState {
 
 const DEFAULT_FONT_SIZE = 13.5;
 const QUICK_MOTION_MS = 140;
-const PANE_MOTION_MS = 180;
 const TAURI_RUNTIME = "__TAURI_INTERNALS__" in window;
 
-function findSplit(root: Tab["root"], splitId: string): SplitNode | null {
-  if (root.kind === "leaf") return null;
-  if (root.id === splitId) return root;
-  for (const child of root.children) {
-    const found = findSplit(child, splitId);
-    if (found) return found;
-  }
-  return null;
-}
-
-function findLeafOwner(
-  root: Tab["root"],
-  leafId: string,
-): { split: SplitNode; index: number; cellId: string } | null {
-  if (root.kind === "leaf") return null;
-  const index = root.children.findIndex((child) => findLeaf(child, leafId));
-  if (index < 0) return null;
-  const found = findLeafOwner(root.children[index], leafId);
-  if (found) return found;
-  if (root.children.length > 1) {
-    return { split: root, index, cellId: root.children[index].id };
-  }
-  return null;
-}
 
 async function confirmUpdateWithRunningProcesses(): Promise<boolean> {
   const hasRunningProcesses = await terminals.anyHasCloseBlockingWork(
@@ -254,9 +216,45 @@ function provisionalProject(path: string): ProjectInfo {
   return { path, name: basename(path), branch: null, is_git: false };
 }
 
-/** True for a title nobody chose, so pointing the tab at a folder may rename it. */
+// A handoff can start before React has mounted its destination. Only the
+// currently visible destination may take the user back to Projects.
+function handoffAccepted(termId: string) {
+  const seq = terminals.getMeta(termId)?.completionSeq;
+  requestAnimationFrame(() => {
+    // An immediate answer can arrive before this view has even painted.
+    if (seq === terminals.getMeta(termId)?.completionSeq) bus.emit("thread:sent", { termId });
+  });
+}
+
+const projectPinsKey = "duckweed:pinned-projects";
+function loadProjectPins(): string[] {
+  try {
+    const pins: unknown = JSON.parse(localStorage.getItem(projectPinsKey) ?? "[]");
+    return Array.isArray(pins) ? uniqueProjectPaths(pins) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isEmptyWorkspace(tabs: Tab[]) {
+  const tab = tabs[0];
+  if (tabs.length !== 1 || tab.project || tab.pinned || tab.root.kind !== "leaf" || !isAutoTitle(tab)) return false;
+  const term = tab.root.term;
+  const meta = terminals.getMeta(term);
+  return !meta?.ran && !meta?.busy && !meta?.exited && !meta?.agentUi && !terminals.getDraft(term) &&
+    !workspaceRecovery.get(term)?.agent;
+}
+
 function isAutoTitle(tab: Tab): boolean {
   return /^Terminal \d+$/.test(tab.title) || tab.title === tab.project?.name;
+}
+
+function threadName(tab: Tab, term: string) {
+  const session = agentSessions.get(term);
+  const meta = terminals.getMeta(term);
+  const title = threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
+    session?.label ?? meta?.agent, meta?.shellLabel);
+  return tab.project ? tab.project.name + " / " + title : title;
 }
 
 function boot() {
@@ -284,7 +282,7 @@ function boot() {
     const startupTab = tabs[index];
     // A template can seed a legacy layout-only save, but must never replace
     // recoverable panes, drafts or schedules.
-    if (startupLayout && startupTab.project &&
+    if (startupLayout && startupTab.root.kind === "leaf" && startupTab.project &&
         !leaves(startupTab.root).some((node) => workspaceRecovery.get(node.term))) {
       const root = instantiateLayout(startupLayout.root, (command) => {
         const term = terminals.newTermId();
@@ -298,10 +296,10 @@ function boot() {
       tabs[index] = { ...startupTab, root, activeLeaf: leaves(root)[0].id, zoomedLeaf: null };
     }
     return {
-      tabs,
+      tabs: flattenThreads(tabs, term => workspaceRecovery.get(term)?.title),
       activeTabId: tabs[index].id,
       lastProject: saved.project,
-      recents: saved.recents,
+      recents: uniqueProjectPaths([...saved.recents, ...tabs.flatMap(tab => tab.project ? [tab.project.path] : [])]),
       fontSize: saved.fontSize,
       shell: saved.shell,
       highlight: saved.highlight,
@@ -334,7 +332,7 @@ function boot() {
     tabs: [tab],
     activeTabId: tab.id,
     lastProject: null as string | null,
-    recents: [] as string[],
+    recents: saved?.recents ?? [],
     fontSize: DEFAULT_FONT_SIZE,
     shell: null as string | null,
     highlight: true,
@@ -353,11 +351,6 @@ function boot() {
     startupSpawns,
   };
 }
-
-/** Stable empty set so hiding completion marks does not churn PaneTree memos. */
-const NO_UNREAD_TERMS: ReadonlySet<string> = new Set();
-/** Stable empty map used while focused completion flashes are hidden. */
-const NO_COMPLETION_FLASHES: ReadonlyMap<string, CompletionFlash> = new Map();
 
 /**
  * True for a field the user is typing into. xterm's hidden helper textarea is
@@ -416,12 +409,41 @@ export default function App() {
     null,
   );
   const [booted, setBooted] = useState(false);
+  const [threadsOpen, setThreadsOpen] = useState(() => localStorage.getItem("duckweed:sidebar") !== "hidden");
+  const [launcher, setLauncher] = useState<ThreadRequest | null>(null);
+  useEffect(() => {
+    localStorage.setItem("duckweed:sidebar", threadsOpen ? "visible" : "hidden");
+  }, [threadsOpen]);
+  // Projects is a view. Keep the last thread selected underneath for D/E,
+  // but don't focus its input or acknowledge completions behind this page.
+  const [home, setHome] = useState(true);
+  const homeRef = useRef(true);
+  // A view transition may be skipped or superseded before its update callback.
+  // Only navigation that actually commits changes the current view.
+  const navigationVersion = useRef(0);
+  const opening = useRef(false);
+  const [openingProject, setOpeningProject] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [settingsTabOpen, setSettingsTabOpen] = useState(false);
   const [settingsActive, setSettingsActive] = useState(false);
-  /** Where Settings sits among strip items (0..tabs.length). */
-  const [settingsTabIndex, setSettingsTabIndex] = useState(0);
   const [changesOpen, setChangesOpen] = useState(false);
+  const showProjects = useCallback(() => {
+    navigationVersion.current++;
+    if (homeRef.current) document.querySelector<HTMLInputElement>(".project-home-search input")?.select();
+    terminals.clearAllBlockSelections();
+    homeRef.current = true;
+    setHome(true);
+    setChangesOpen(false);
+    setThreadError(null);
+  }, []);
+  const showThread = useCallback((id: string) => {
+    navigationVersion.current++;
+    homeRef.current = false;
+    setHome(false);
+    setSettingsActive(false);
+    setThreadError(null);
+    setActiveTabId(id);
+  }, []);
   const [toolsOpen, setToolsOpen] = useState(initial.toolsOpen);
   const [toolsMounted, setToolsMounted] = useState(initial.toolsOpen);
   const [sharedPortActive, setSharedPortActive] = useState(false);
@@ -433,23 +455,9 @@ export default function App() {
     },
     () => false,
   );
-  /** Keeps the fullscreen switcher on screen while it slides shut. */
-  const [zoomRailMounted, setZoomRailMounted] = useState(false);
-  const [paneMotion, setPaneMotion] = useState<PaneLayoutMotion | null>(null);
-  const paneMotionRef = useRef<PaneLayoutMotion | null>(null);
-  const paneMotionFinishRef = useRef<(() => string | null) | null>(null);
-  const paneTransitionSequence = useRef(0);
-  const paneMotionFrames = useRef<[number, number]>([0, 0]);
-  const paneMotionTimer = useRef(0);
   /** Kept here because the dock unmounts while Settings is up: the tool the
       user left open has to be the one waiting when they switch back. */
   const [toolsSection, setToolsSection] = useState<ToolsSectionId>("files");
-  const [exitedTermIds, setExitedTermIds] = useState<Set<string>>(() => new Set());
-  const [unreadTermIds, setUnreadTermIds] = useState<Set<string>>(() => new Set());
-  // Selected panes do not get a desktop unread outline. Once their idle grace
-  // period really expires, keep the matching phone alert unread until local
-  // activity or a mobile read receipt acknowledges it.
-  const [mobileAlertTermIds, setMobileAlertTermIds] = useState<Set<string>>(() => new Set());
   const [completionFlashes, setCompletionFlashes] = useState<Map<string, CompletionFlash>>(
     () => new Map(),
   );
@@ -472,11 +480,6 @@ export default function App() {
       return messages.length ? [[node.term, messages] as const] : [];
     }))),
   );
-  const unreadTermIdsRef = useRef(unreadTermIds);
-  unreadTermIdsRef.current = unreadTermIds;
-  const mobileAlertTermIdsRef = useRef(mobileAlertTermIds);
-  mobileAlertTermIdsRef.current = mobileAlertTermIds;
-  const readCompletionSeqsRef = useRef(new Map<string, number>());
   const completionFlashesRef = useRef(completionFlashes);
   completionFlashesRef.current = completionFlashes;
   const [toolsWidth, setToolsWidth] = useState(
@@ -497,10 +500,6 @@ export default function App() {
   activeTabIdRef.current = activeTabId;
   const settingsActiveRef = useRef(settingsActive);
   settingsActiveRef.current = settingsActive;
-  const settingsTabOpenRef = useRef(settingsTabOpen);
-  settingsTabOpenRef.current = settingsTabOpen;
-  const settingsTabIndexRef = useRef(settingsTabIndex);
-  settingsTabIndexRef.current = settingsTabIndex;
   const shellRef = useRef(shell);
   shellRef.current = shell;
   const completionSoundEnabledRef = useRef(completionSoundEnabled);
@@ -513,25 +512,20 @@ export default function App() {
     termId: string;
     selected: boolean;
   }>());
-  const lastDesktopInteractionAt = useRef<number | null>(null);
   const scheduledSendsRef = useRef(scheduledSends);
   scheduledSendsRef.current = scheduledSends;
   const timedSendsRef = useRef(timedSends);
   timedSendsRef.current = timedSends;
   /** Dirty flag for the lifted file editor (file switches confirm through this). */
   const editorDirtyRef = useRef(false);
-  const processState = useRef(new Map<string, ProcessState>());
+  const processState = useRef(new Map<string, InboxProcess>());
   const mobileWorkspaceSnapshotRef = useRef("");
   const mobileHasPairedRef = useRef(false);
   const mobileAllGzipRef = useRef(false);
   const mobileFocusedTerminalsRef = useRef(new Map<string, string>());
   const mobileSentHistoryRef = useRef(new Map<string, string>());
-  const pendingMobileInputsRef = useRef(
-    new Map<string, Array<{
-      text: string;
-      images: import("./lib/ipc").MobileRemoteCommand["images"];
-    }>>(),
-  );
+  const rejectedCommands = useRef<MobileRejectedCommand[]>([]);
+  const mobileRawLaunches = useRef(new Map<string, number>());
   const mobileHistoryRef = useRef(new Map<string, { rows: import("./lib/ipc").AgentSessionSummary[]; error: string | null; requestId: string }>());
   /** Last folder opened in any tab — only ever used to seed the folder picker. */
   const lastProject = useRef<string | null>(initial.lastProject);
@@ -540,6 +534,18 @@ export default function App() {
   const spawnOpts = useRef(new Map<string, SpawnOpts>(initial.startupSpawns));
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const activeNode = activeTab && findLeaf(activeTab.root, activeTab.activeLeaf);
+  const activeTerm = activeNode?.term ?? null;
+  const termIds = useMemo(
+    () => tabs.flatMap((tab) => leaves(tab.root).map((node) => node.term)),
+    [tabs],
+  );
+  const termIdsKey = termIds.join("\0");
+
+  const {
+    reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
+  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -551,10 +557,53 @@ export default function App() {
     readActiveChecklistItems,
   );
   const project = activeTab?.project ?? null;
+  useEffect(() => {
+    if (home || !project) return;
+    lastProject.current = project.path;
+    setRecents(prev => prev[0] === project.path ? prev : pushRecent(prev, project.path));
+  }, [home, project?.path]);
+  const [projectPins, setProjectPins] = useState(loadProjectPins);
+  const pinnedKeys = useMemo(() => new Set(projectPins.map(projectKey)), [projectPins]);
+  const openPaths = useMemo(() => tabs.flatMap(tab => tab.project ? [tab.project.path] : []), [tabs]);
+  const openKeys = useMemo(() => new Set(openPaths.map(projectKey)), [openPaths]);
+  const orderedTabs = useMemo(() => navigationOrder(tabs, projectPins), [tabs, projectPins]);
+  // Include pinned and restored folders from older workspaces, too.
+  const projectPaths = useMemo(() => uniqueProjectPaths(
+    [...projectPins, ...recents, ...openPaths],
+  ), [projectPins, recents, openPaths]);
+  const appearance = useProjectAppearance(tabs);
+  const { catalog, settings: projectSettings, check: checkProjects } = useProjectCatalog(
+    projectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
+  );
+  const [colors, changeColor] = useProjectColors(tabs, projectPaths);
+  const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);
+  const projectColor = project ? colors[projectKey(project.path)] : undefined;
+  // The relay subscriptions follow terminal lifetimes, not every edit to a project.
+  const mobileInfo = useCallback((path: string) => {
+    const key = projectKey(path);
+    const status = catalog.entries.get(key)?.status;
+    return {
+      name: appearance.name(path),
+      color: tabColorHex(colors[key]),
+      icon: appearance.saved.get(key)?.icon ?? null,
+      pinned: pinnedKeys.has(key),
+      available: status && status !== "available" ? false : undefined,
+    };
+  }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
+  const mobileView = useRef({ mobileInfo, projectPaths, reviews });
+  mobileView.current = { mobileInfo, projectPaths, reviews };
+  const toggleProjectPin = useCallback((path: string) => {
+    const key = projectKey(path);
+    setProjectPins(prev => prev.some(item => projectKey(item) === key)
+      ? prev.filter(item => projectKey(item) !== key) : [path, ...prev]);
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem(projectPinsKey, JSON.stringify(projectPins)); }
+    catch { /* Still retain pins for this window. */ }
+  }, [projectPins]);
   const toolStats = useMemo(
     () => ({
-      tabs: tabs.length,
-      panes: tabs.reduce((count, tab) => count + leaves(tab.root).length, 0),
+      threads: tabs.length,
       projects: new Set(
         tabs.map((tab) => tab.project?.path).filter((path): path is string => Boolean(path)),
       ).size,
@@ -565,23 +614,26 @@ export default function App() {
     const unique = new Map<string, ProjectSearchTarget>();
     for (const tab of tabs) {
       if (tab.project && !unique.has(tab.project.path)) {
-        unique.set(tab.project.path, { path: tab.project.path, name: tab.project.name });
+        unique.set(tab.project.path, { path: tab.project.path, name: appearance.name(tab.project.path) });
       }
     }
     return [...unique.values()];
-  }, [tabs]);
+  }, [tabs, appearance.name]);
   const portOwnerNames = useMemo(() => {
     const names = new Map<string, string>();
     if (!activeTab) return names;
-    const panes = leaves(activeTab.root);
-    panes.forEach((node, index) => {
-      names.set(
-        node.term,
-        panes.length > 1 ? `${activeTab.title}, pane ${index + 1}` : activeTab.title,
-      );
-    });
+    for (const { term } of leaves(activeTab.root)) names.set(term, threadName(activeTab, term));
     return names;
   }, [activeTab]);
+  const otherPortOwners = useMemo(() => {
+    const owners = new Map<string, string>();
+    if (!project) return owners;
+    for (const tab of tabs) {
+      if (tab === activeTab || !tab.project || projectKey(tab.project.path) !== projectKey(project.path)) continue;
+      for (const { term } of leaves(tab.root)) owners.set(term, threadName(tab, term));
+    }
+    return owners;
+  }, [tabs, activeTab, project]);
   const changes = useGitChanges(project);
 
   const currentTab = useCallback(
@@ -602,47 +654,9 @@ export default function App() {
     }
   }, []);
 
-  /** Most-recent pane focus per tab, used when the active pane is closed. */
-  const paneMruRef = useRef(new Map<string, string[]>());
-
-  const rememberPaneFocus = useCallback(
-    (tabId: string, nextActive: string, root: Tab["root"], previousActive?: string) => {
-      const prev = paneMruRef.current.get(tabId) ?? [];
-      paneMruRef.current.set(tabId, touchPaneMru(prev, nextActive, root, previousActive));
-    },
-    [],
-  );
-
-  const updateTab = useCallback(
-    (tabId: string, fn: (tab: Tab) => Tab) => {
-      setTabs((prev) =>
-        prev.map((t) => {
-          if (t.id !== tabId) return t;
-          const next = fn(t);
-          if (next.activeLeaf !== t.activeLeaf) {
-            rememberPaneFocus(tabId, next.activeLeaf, next.root, t.activeLeaf);
-          } else if (next.root !== t.root) {
-            // Drop closed leaves from the history without changing focus order.
-            rememberPaneFocus(tabId, next.activeLeaf, next.root);
-          }
-          return next;
-        }),
-      );
-    },
-    [rememberPaneFocus],
-  );
-
-  const setMobileAlertUnread = useCallback((termId: string, unread: boolean) => {
-    setMobileAlertTermIds((previous) => {
-      if (previous.has(termId) === unread) return previous;
-      const next = new Set(previous);
-      if (unread) next.add(termId);
-      else next.delete(termId);
-      mobileAlertTermIdsRef.current = next;
-      return next;
-    });
+  const updateTab = useCallback((tabId: string, fn: (tab: Tab) => Tab) => {
+    setTabs(prev => prev.map(tab => tab.id === tabId ? fn(tab) : tab));
   }, []);
-
   const cancelPendingMobileCompletionsForTerm = useCallback((termId: string) => {
     let hadPending = false;
     for (const [key, completion] of pendingMobileCompletions.current) {
@@ -661,8 +675,6 @@ export default function App() {
     let hadPending = false;
     for (const [key, completion] of pendingMobileCompletions.current) {
       if (!completion.selected) continue;
-      const seq = terminals.getMeta(completion.termId)?.completionSeq;
-      if (seq !== undefined) readCompletionSeqsRef.current.set(completion.termId, seq);
       pendingMobileCompletions.current.delete(key);
       hadPending = true;
     }
@@ -670,35 +682,41 @@ export default function App() {
       void mobileCancelSelectedCompletions().catch((error) => {
         console.error("cancel selected mobile completion notification", error);
       });
-      window.dispatchEvent(new Event("duckweed:mobile-read"));
     }
   }, []);
 
   const acknowledgeTerm = useCallback((termId: string) => {
-    const completionSeq = terminals.getMeta(termId)?.completionSeq;
+    const completionSeq = mobileCompletionSeqs.current.get(termId);
     if (completionSeq !== undefined) readCompletionSeqsRef.current.set(termId, completionSeq);
     cancelPendingMobileCompletionsForTerm(termId);
-    setMobileAlertUnread(termId, false);
-    setUnreadTermIds((prev) => {
-      const next = acknowledgeCompletion(prev, termId);
-      if (next === prev) return prev;
-      unreadTermIdsRef.current = next;
-      return next;
-    });
+    updateUnread(acknowledgeCompletion(unreadTermIdsRef.current, termId));
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [cancelPendingMobileCompletionsForTerm, setMobileAlertUnread]);
+  }, [cancelPendingMobileCompletionsForTerm, updateUnread]);
+
+  const reviewTerm = useCallback((termId: string) => {
+    if (unreadTermIdsRef.current.has(termId)) review(termId);
+    acknowledgeTerm(termId);
+  }, [acknowledgeTerm, review]);
+
+  // A reply consumes an Inbox item even when it was submitted by a phone
+  // or a schedule. Only a local send may also change the visible thread.
+  const resolveInbox = useCallback((termId: string) => {
+    inboxAttention.current.delete(termId);
+    dismiss(termId);
+    if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
+  }, [acknowledgeTerm, dismiss]);
 
   const acknowledgeTermFromMobile = useCallback((termId: string, completionSeq: number | null) => {
     const meta = terminals.getMeta(termId);
     // A delayed receipt for an older notification must not clear a newer
     // completion that arrived before the desktop drained the relay queue.
-    if (!shouldAcknowledgeMobileCompletion(meta?.completionSeq ?? null, completionSeq)) return;
+    if (!meta || !shouldAcknowledgeMobileCompletion(mobileCompletionSeqs.current.get(termId) ?? 0, completionSeq)) return;
     const unread = unreadTermIdsRef.current;
-    if (!unread.has(termId) && !mobileAlertTermIdsRef.current.has(termId)) return;
+    if (!unread.has(termId)) return;
     const clearsLastBackgroundBadge = unread.size === 1 && completionFlashesRef.current.size === 0;
-    acknowledgeTerm(termId);
+    reviewTerm(termId);
     if (clearsLastBackgroundBadge) setCompletionTaskbarBadge(false);
-  }, [acknowledgeTerm]);
+  }, [reviewTerm]);
 
   const flashCompletion = useCallback((termId: string, kind: CompletionFlash["kind"]) => {
     const previousTimer = completionFlashTimers.current.get(termId);
@@ -727,6 +745,7 @@ export default function App() {
 
   /** Active leaf of the active tab. */
   const isSelectedTerm = useCallback((termId: string): boolean => {
+    if (homeRef.current) return false;
     const tab = tabsRef.current.find((candidate) =>
       leaves(candidate.root).some((node) => node.term === termId),
     );
@@ -734,22 +753,10 @@ export default function App() {
     return findLeaf(tab.root, tab.activeLeaf)?.term === termId;
   }, []);
 
-  useEffect(() => {
-    return observeDesktopActivity(window, () => document.hasFocus(), () => {
-      lastDesktopInteractionAt.current = Date.now();
-      cancelPendingSelectedMobileCompletions();
-      for (const termId of mobileAlertTermIdsRef.current) {
-        const seq = terminals.getMeta(termId)?.completionSeq;
-        if (seq !== undefined) readCompletionSeqsRef.current.set(termId, seq);
-      }
-      setMobileAlertTermIds((previous) => {
-        if (previous.size === 0) return previous;
-        const next = new Set<string>();
-        mobileAlertTermIdsRef.current = next;
-        return next;
-      });
-    });
-  }, [cancelPendingSelectedMobileCompletions]);
+  // Suppress redundant phone pushes when the user is active on desktop.
+  // This does not review the selected completion in either Inbox.
+  useEffect(() => observeDesktopActivity(window, () => document.hasFocus(), cancelPendingSelectedMobileCompletions),
+    [cancelPendingSelectedMobileCompletions]);
 
   useEffect(() => {
     let disposed = false;
@@ -757,19 +764,10 @@ export default function App() {
     void listen<MobileScheduledCompletionDelivery>(
       "mobile:completion-delivered",
       ({ payload }) => {
-        const wasPending = pendingMobileCompletions.current.delete(payload.key);
+        pendingMobileCompletions.current.delete(payload.key);
         if (payload.result.failed > 0) {
           console.error("mobile completion notification", payload.result.errors.join("; "));
         }
-        if (
-          !wasPending ||
-          !payload.selected ||
-          payload.result.sent === 0 ||
-          !terminals.getMeta(payload.terminalId) ||
-          (lastDesktopInteractionAt.current !== null &&
-            lastDesktopInteractionAt.current >= payload.completedAt)
-        ) return;
-        setMobileAlertUnread(payload.terminalId, true);
       },
     ).then((stop) => {
       if (disposed) stop();
@@ -779,12 +777,12 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [setMobileAlertUnread]);
+  }, []);
 
-  /** Selected pane while the user is actually looking at the window (flash vs unread). */
+  /** Focus only affects the flash and the phone notification delay. */
   const isFocusedTerm = useCallback(
     (termId: string): boolean => {
-      if (!document.hasFocus() || settingsActiveRef.current) return false;
+      if (!document.hasFocus() || settingsActiveRef.current || dailyLockedRef.current) return false;
       return isSelectedTerm(termId);
     },
     [isSelectedTerm],
@@ -800,45 +798,6 @@ export default function App() {
       setCompletionTaskbarBadge(false);
     };
   }, [syncTaskbarCompletionBadge]);
-
-  const reviewSelectedCompletion = useCallback(() => {
-    if (settingsActiveRef.current) return;
-    const tab = currentTab();
-    const term = tab ? (findLeaf(tab.root, tab.activeLeaf)?.term ?? null) : null;
-    if (!shouldFlashCompletionReview(unreadTermIdsRef.current, term, true)) return;
-    if (completionHighlightsRef.current && term) flashCompletion(term, "review");
-    if (term) acknowledgeTerm(term);
-  }, [acknowledgeTerm, currentTab, flashCompletion]);
-
-  useEffect(() => {
-    let reviewTimer: number | null = null;
-
-    const cancelPendingReview = () => {
-      if (reviewTimer === null) return;
-      window.clearTimeout(reviewTimer);
-      reviewTimer = null;
-    };
-    const onFocus = () => {
-      cancelPendingReview();
-      // A taskbar or keyboard restore has no pointer event in the document.
-      // Defer one tick so a click directly into the window can cancel this and
-      // let the pane under the pointer be the only completion that is reviewed.
-      reviewTimer = window.setTimeout(() => {
-        reviewTimer = null;
-        reviewSelectedCompletion();
-      }, 0);
-    };
-
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", cancelPendingReview);
-    window.addEventListener("pointerdown", cancelPendingReview, true);
-    return () => {
-      cancelPendingReview();
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", cancelPendingReview);
-      window.removeEventListener("pointerdown", cancelPendingReview, true);
-    };
-  }, [reviewSelectedCompletion]);
 
   useEffect(() => {
     syncTaskbarCompletionBadge();
@@ -896,9 +855,18 @@ export default function App() {
       setTimedSends(nextTimedSends);
     }
     spawnOpts.current.delete(term);
-    pendingMobileInputsRef.current.delete(term);
+    mobileRawLaunches.current.delete(term);
+    inboxAttention.current.delete(term);
+    mobileCompletionSeqs.current.delete(term);
+    readCompletionSeqsRef.current.delete(term);
+    mobileHistoryRef.current.delete(term);
+    for (const [device, focused] of mobileFocusedTerminalsRef.current) {
+      if (focused === term) mobileFocusedTerminalsRef.current.delete(device);
+    }
+    for (const key of mobileSentHistoryRef.current.keys()) {
+      if (key.endsWith(":" + term)) mobileSentHistoryRef.current.delete(key);
+    }
     processState.current.delete(term);
-    setExitedTermIds((previous) => acknowledgeCompletion(previous, term));
     const previousSchedules = scheduledSendsRef.current;
     const nextSchedules = new Map(previousSchedules);
     for (const [sourceTermId, scheduled] of previousSchedules) {
@@ -921,25 +889,24 @@ export default function App() {
       return next;
     });
     acknowledgeTerm(term);
+    dismiss(term);
     clearGreetings(term);
-  }, [acknowledgeTerm]);
+  }, [acknowledgeTerm, dismiss]);
 
-  const termIds = useMemo(
-    () => tabs.flatMap((tab) => leaves(tab.root).map((node) => node.term)),
-    [tabs],
-  );
-  const termIdsKey = termIds.join("\0");
-
-  const scheduleSend = useCallback((termId: string, target: AgentTarget) => {
-    if (termId === target.termId) return;
+  const scheduleSend = useCallback((termId: string, target: AgentTarget, payload?: ScheduledSend["payload"]) => {
+    const meta = terminals.getMeta(termId);
+    const agent = agentSessions.get(termId);
+    if (termId === target.termId || dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    if (payload && (!agent || !hasSendablePayload(payload.text, payload.images))) return false;
     const targetLabel = `${target.label} · ${target.detail}`;
-    const current = scheduledSendsRef.current.get(termId);
-    if (current?.targetTermId === target.termId && current.targetLabel === targetLabel) return;
     const next = new Map(scheduledSendsRef.current);
-    next.set(termId, { targetTermId: target.termId, targetLabel });
+    next.set(termId, {
+      targetTermId: target.termId, targetLabel, payload, destination: scheduleDestination(agent, meta.agent),
+    });
     workspaceRecovery.update(termId, { scheduled: next.get(termId) });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
+    return true;
   }, []);
 
   const cancelSchedule = useCallback((termId: string) => {
@@ -952,7 +919,12 @@ export default function App() {
   }, []);
 
   const scheduleTimedSend = useCallback((termId: string, send: TimedSend, original?: TimedSend): boolean => {
-    if (!Number.isFinite(send.at) || send.at <= Date.now()) return false;
+    if (!Number.isFinite(send.at) || send.at <= Date.now() || !validRepeat(send)) return false;
+    const meta = terminals.getMeta(termId);
+    const agent = agentSessions.get(termId);
+    if (dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    if (!matchesRepeatDestination(send, agent)) return false;
+    if (original && !matchesScheduleDestination(original, agent, meta.agent)) return false;
     const pending = [...(timedSendsRef.current.get(termId) ?? [])];
     const index = original ? pending.indexOf(original) : pending.length;
     if (index < 0) return false;
@@ -963,6 +935,7 @@ export default function App() {
       ...original,
       ...send,
       id: original?.id ?? crypto.randomUUID(),
+      destination: scheduleDestination(agent, meta.agent),
       text: hasCustomMessage ? (send.text ?? "") : undefined,
       images: hasCustomMessage ? images : undefined,
     };
@@ -999,7 +972,10 @@ export default function App() {
       if (agent) {
         if (agent.status === "exited" || agent.status === "error") return false;
         if (!agentSessions.submit(termId, text, images, delivery, { preserveDraft })) return false;
-        agentSessions.flushRecovery();
+        if (!text.trimStart().startsWith("/")) {
+          resolveInbox(termId);
+          if (!preserveDraft) agentSessions.setContinuation(termId);
+        }
         if (!preserveDraft) bus.emit("term:clear-draft", { termId });
         return true;
       }
@@ -1016,10 +992,11 @@ export default function App() {
         terminals.submitCommand(termId, text);
         if (preserveDraft) terminals.setDraft(termId, draft);
       }
+      resolveInbox(termId);
       if (!preserveDraft) bus.emit("term:clear-draft", { termId });
       return true;
     },
-    [],
+    [resolveInbox],
   );
 
   useEffect(() => {
@@ -1030,7 +1007,13 @@ export default function App() {
       const next = deliverDueMessageQueues(previous, Date.now(), (termId, send) => {
         if (dailyLockedRef.current || !terminals.readyForScheduledSend(termId)) return false;
         const agent = agentSessions.get(termId);
-        const text = send.text ?? (agent ? agentSessions.getDraft(termId) : terminals.getDraft(termId));
+        const meta = terminals.getMeta(termId);
+        if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
+        if (!agent && meta?.busy && !meta.agent) return false;
+        if (send.repeat && agent?.pending.length) return false;
+        const text = send.text ?? (agent
+          ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
+          : terminals.getDraft(termId));
         const images = send.text !== undefined ? send.images ?? [] : agent ? agentSessions.getDraftImages(termId) : [];
         return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", send.text !== undefined);
       });
@@ -1040,11 +1023,12 @@ export default function App() {
         }
         timedSendsRef.current = next;
         setTimedSends(next);
+        agentSessions.flushRecovery();
       }
       const nextAt = Math.min(...[...timedSendsRef.current.values()].flatMap((messages) => messages.map(send => send.at)));
       window.clearTimeout(timer);
       if (Number.isFinite(nextAt)) {
-        timer = window.setTimeout(checkDue, Math.max(250, Math.min(nextAt - Date.now(), 30_000)));
+        timer = window.setTimeout(checkDue, nextAt <= Date.now() ? 1_000 : Math.min(nextAt - Date.now(), 30_000));
       }
     };
     checkDue();
@@ -1067,46 +1051,58 @@ export default function App() {
         : terminals.hasPendingAgentTurn(targetTermId);
       if (targetStillWorking) return;
 
-      const waiting = [...scheduledSendsRef.current].filter(
-        ([, scheduled]) => scheduled.targetTermId === targetTermId,
-      );
-      for (const [sourceTermId, scheduled] of waiting) {
-        if (!scheduled.triggered) {
-          const next = new Map(scheduledSendsRef.current);
-          next.set(sourceTermId, { ...scheduled, triggered: true });
-          workspaceRecovery.update(sourceTermId, { scheduled: next.get(sourceTermId) });
-          scheduledSendsRef.current = next;
-          setScheduledSends(next);
-        }
-        if (!terminals.readyForScheduledSend(sourceTermId)) continue;
-        const sourceAgent = agentSessions.get(sourceTermId);
-        const text = sourceAgent
-          ? agentSessions.getDraft(sourceTermId)
-          : terminals.getDraft(sourceTermId);
-        const images = sourceAgent ? agentSessions.getDraftImages(sourceTermId) : [];
-        if (!hasSendablePayload(text, images) || !sendDraftNow(sourceTermId, text, images)) continue;
-        const next = new Map(scheduledSendsRef.current);
-        next.delete(sourceTermId);
-        workspaceRecovery.update(sourceTermId, { scheduled: null });
-        scheduledSendsRef.current = next;
-        setScheduledSends(next);
+      const previous = scheduledSendsRef.current;
+      const next = triggerScheduledSends(previous, targetTermId);
+      if (next === previous) return;
+      for (const [termId, scheduled] of next) {
+        if (previous.get(termId) !== scheduled) workspaceRecovery.update(termId, { scheduled });
       }
+      scheduledSendsRef.current = next;
+      setScheduledSends(next);
     },
-    [sendDraftNow],
+    [],
   );
 
   useEffect(() => {
-    if (![...scheduledSends.values()].some((send) => send.triggered)) return;
-    const retry = () => {
-      if (dailyLockedRef.current) return;
-      for (const send of scheduledSendsRef.current.values()) {
-        if (send.triggered) completeScheduledSendsForTarget(send.targetTermId);
-      }
+    if (dailyLocked || ![...scheduledSends.values()].some((send) => send.triggered)) return;
+    let timer = 0;
+    const wake = () => {
+      if (!timer) timer = window.setTimeout(retry, 500);
     };
-    const timer = window.setInterval(retry, 500);
+    const retry = () => {
+      timer = 0;
+      const pending = scheduledSendsRef.current;
+      const waiting = deliverTriggeredSends(pending, dailyLockedRef.current, (termId, send) => {
+        const agent = agentSessions.get(termId);
+        const meta = terminals.getMeta(termId);
+        if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
+        if (scheduledSendsRef.current.get(termId) !== send || !terminals.readyForScheduledSend(termId)) return false;
+        if (!agent && meta?.busy && !meta.agent) return false;
+        const text = send.payload?.text ?? (agent
+          ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
+          : terminals.getDraft(termId));
+        const images = send.payload?.images ?? (agent ? agentSessions.getDraftImages(termId) : []);
+        return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", !!send.payload);
+      }, cancelSchedule);
+      if (pending !== scheduledSendsRef.current) agentSessions.flushRecovery();
+      if (waiting) wake();
+    };
+    // Live draft edits do not publish events, so keep retrying compatible
+    // schedules. An incompatible destination sleeps until the owner returns.
+    const off: Array<() => void> = [];
+    for (const [termId, send] of scheduledSends) {
+      if (!send.triggered) continue;
+      const changed = () => {
+        if (!timer && matchesScheduleDestination(send, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) wake();
+      };
+      off.push(agentSessions.subscribe(termId, changed), terminals.subscribeSession(termId, changed));
+    }
     retry();
-    return () => window.clearInterval(timer);
-  }, [scheduledSends, completeScheduledSendsForTarget]);
+    return () => {
+      window.clearTimeout(timer);
+      off.forEach(stop => stop());
+    };
+  }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow]);
 
   const beforeScheduledSubmit = useCallback(
     (
@@ -1116,24 +1112,22 @@ export default function App() {
       delivery: SubmitDelivery,
     ): boolean => {
       const scheduled = scheduledSendsRef.current.get(termId);
-      if (!scheduled || !hasSendablePayload(text, images)) return false;
+      if (!scheduled || scheduled.payload || !hasSendablePayload(text, images)) return false;
+      if (!matchesScheduleDestination(scheduled, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) return false;
 
       void confirmCloseRunning({
         title: "Send scheduled message now?",
         message: `This terminal is scheduled to send when ${scheduled.targetLabel} finishes. Send the message now instead?`,
         confirmLabel: "Send now",
       }).then((ok) => {
-        if (!ok) return;
-        const current = scheduledSendsRef.current.get(termId);
-        if (
-          !current ||
-          current.targetTermId !== scheduled.targetTermId ||
-          current.targetLabel !== scheduled.targetLabel
-        ) {
-          return;
-        }
+        if (!ok || dailyLockedRef.current || scheduledSendsRef.current.get(termId) !== scheduled) return;
+        if (!matchesScheduleDestination(scheduled, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) return;
+        if (!sendDraftNow(termId, text, images, delivery)) return;
         cancelSchedule(termId);
-        sendDraftNow(termId, text, images, delivery);
+        agentSessions.flushRecovery();
+        if (agentSessions.get(termId) && !text.trimStart().startsWith("/")) {
+          bus.emit("thread:sent", { termId });
+        }
       });
       return true;
     },
@@ -1143,6 +1137,73 @@ export default function App() {
   useEffect(() => {
     if (TAURI_RUNTIME) return startMobilePromptSync();
   }, []);
+
+  const createMobileThread = useCallback(async (command: MobileRemoteCommand) => {
+    if (!command.projectId || dailyLockedRef.current) return false;
+    // Accept both current project ids and legacy tab ids. Never interpret a
+    // remote id as a local path. Check the folder again if it is no longer open.
+    const owner = tabsRef.current.find(tab => mobileProjectId(tab) === command.projectId || tab.id === command.projectId);
+    const path = owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
+    if (!path) return false;
+    const folder = await projectInfo(path).catch(() => null);
+    if (!folder || dailyLockedRef.current) return false;
+    const requested = command.terminalId;
+    if (requested && !/^[A-Za-z0-9_-]{4,64}$/.test(requested)) return false;
+    if (requested && (spawnOpts.current.has(requested) || terminals.getMeta(requested) ||
+        tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === requested)))) {
+      return tabsRef.current.some(tab => tab.project && projectKey(tab.project.path) === projectKey(path) &&
+        leaves(tab.root).some(node => node.term === requested));
+    }
+    const text = (command.text ?? command.agent ?? "").trim();
+    let launch = parseAgentLaunch(text);
+    const bareProgram = launch?.program === text;
+    // The quick picker uses a canonical name. A desktop may have another
+    // supported binary for this provider (for example agy vs antigravity).
+    if (launch && bareProgram && !agentSessions.isAvailable(launch)) {
+      launch = AGENTS[launch.agent].binaries.map(parseAgentLaunch)
+        .find(candidate => candidate && agentSessions.isAvailable(candidate)) ?? launch;
+    }
+    const structured = launch && terminals.getAgentUi(launch.agent) && agentSessions.isAvailable(launch) ? launch : null;
+    if (launch && !agentSessions.isAvailable(launch)) return false;
+    const startup = bareProgram && launch ? launch.program : text;
+    const term = createTerm({ cwd: folder.path, termId: requested, command: structured ? null : startup });
+    if (launch && !structured) mobileRawLaunches.current.set(term, Date.now() + 15_000);
+    try {
+      if (structured) terminals.openThread(term, spawnFor(term), structured, "");
+      else terminals.restore(term, spawnFor(term));
+    } catch (error) {
+      releaseTerm(term);
+      throw error;
+    }
+    const root = leaf(term);
+    const next: Tab = {
+      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id, zoomedLeaf: null,
+    };
+    // Only the initiating phone changes focus. Keep the desktop user's place.
+    mobileFocusedTerminalsRef.current.set(command.deviceId, term);
+    setTabs(prev => [...prev, next]);
+    setRecents(prev => pushRecent(prev, folder.path));
+    return true;
+  }, [createTerm, releaseTerm, spawnFor]);
+
+  const deliverMobileInput = useCallback((term: string, input: MobileInput) => {
+    const meta = terminals.getMeta(term);
+    const known = !!meta || spawnOpts.current.has(term) ||
+      tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === term));
+    const startingRaw = (mobileRawLaunches.current.get(term) ?? 0) > Date.now();
+    const route = mobileInputRoute(input, meta, !!agentSessions.get(term), known, startingRaw);
+    if (route === "wait") return "wait";
+    mobileRawLaunches.current.delete(term);
+    if (route === "agent") {
+      if (!agentSessions.submit(term, input.text, input.images, "default", { preserveDraft: true })) return "rejected";
+    } else if (route === "shell") {
+      const draft = terminals.getDraft(term);
+      terminals.submitTerminalInput(term, input.text);
+      if (draft) terminals.setDraft(term, draft);
+    } else return "rejected";
+    if (!input.text.trimStart().startsWith("/")) resolveInbox(term);
+    return "sent";
+  }, [resolveInbox]);
 
   // Keep a compact remote workspace on paired phones. Structured agents send
   // conversation rows; ordinary shells and raw agent TUIs send a bounded tail
@@ -1158,24 +1219,6 @@ export default function App() {
     const usageDays = loadUsageSettings().days;
     let usageLimits = mobileUsageLimits(cachedUsage(usageDays)?.quotas ?? []);
     let hasPairedDevice = mobileHasPairedRef.current;
-
-    const flushPendingMobileInputs = (termId: string) => {
-      const queued = pendingMobileInputsRef.current.get(termId);
-      if (!queued || queued.length === 0) return;
-      const meta = terminals.getMeta(termId);
-      if (!meta || meta.exited) return;
-      const session = agentSessions.get(termId);
-      pendingMobileInputsRef.current.delete(termId);
-      for (const entry of queued) {
-        if (session) {
-          agentSessions.submit(termId, entry.text, entry.images);
-        } else if (entry.text) {
-          terminals.submitTerminalInput(termId, entry.text);
-        }
-      }
-    };
-
-    for (const termId of termIds) flushPendingMobileInputs(termId);
 
     const publish = (urgent = false) => {
       // An unpaired desktop has no recipient for this expensive projection.
@@ -1198,12 +1241,14 @@ export default function App() {
 
       const snapshot = {
         usageLimits,
-        projects: tabsRef.current.map((tab) => ({
-          id: tab.id,
-          name: tab.title,
+        rejectedCommands: rejectedCommands.current.length ? rejectedCommands.current : undefined,
+        projects: mobileProjects(tabsRef.current.map((tab) => ({
+          id: mobileProjectId(tab),
           path: tab.project?.path ?? "",
           branch: tab.project?.branch ?? null,
-          color: tabColorHex(tab.color) ?? tabColorHex(tab.group?.color),
+          ...(tab.project ? mobileView.current.mobileInfo(tab.project.path) : {
+            name: "Workspace", color: tabColorHex(tab.color) ?? tabColorHex(tab.group?.color),
+          }),
           terminals: leaves(tab.root).flatMap((node) => {
             const meta = terminals.getMeta(node.term);
             if (!meta) return [];
@@ -1214,7 +1259,7 @@ export default function App() {
               agent: meta.agent,
               busy: meta.busy,
               pendingAgentTurn: terminals.hasPendingAgentTurn(node.term),
-              structuredStatus:
+              structuredStatus: session?.authenticationRequired ? "waiting" :
                 session?.status === "idle" && hasActiveSubagents(session.items)
                   ? "working"
                   : (session?.status ?? null),
@@ -1282,7 +1327,11 @@ export default function App() {
             }
             return [{
               id: node.term,
-              title: meta.title || session?.label || meta.shellLabel || "Terminal",
+              title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
+                session?.label ?? rawAgent, meta.shellLabel),
+              pinned: !!tab.pinned,
+              inbox: unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term) ||
+                status === "waiting" || status === "error",
               shell: meta.shellLabel || "Terminal",
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
@@ -1293,10 +1342,8 @@ export default function App() {
               terminalOutput: !session
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
-              unreadOnDesktop:
-                unreadTermIdsRef.current.has(node.term) ||
-                mobileAlertTermIdsRef.current.has(node.term),
-              completionSeq: meta.completionSeq,
+              unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
+              completionSeq: mobileCompletionSeqs.current.get(node.term) ?? 0,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
               experience,
               history: mobileHistoryRef.current.get(node.term)?.rows,
@@ -1338,9 +1385,10 @@ export default function App() {
                 : null,
             }];
           }),
-        })),
+        }))),
       };
-      const boundedSnapshot = fitMobileWorkspaceSnapshot(snapshot, snapshotBudget);
+      const boundedSnapshot = withRecentMobileProjects(fitMobileWorkspaceSnapshot(snapshot, snapshotBudget),
+        snapshotBudget, mobileView.current.projectPaths, mobileView.current.mobileInfo);
       const serialized = JSON.stringify(boundedSnapshot);
       const sendMissingFocusedHistory = () => {
         for (const [deviceId, focusedTermId] of mobileFocusedTerminalsRef.current) {
@@ -1432,13 +1480,9 @@ export default function App() {
       });
     };
     const offAgents = agentSessions.subscribeAll(() => {
-      for (const termId of pendingMobileInputsRef.current.keys()) {
-        flushPendingMobileInputs(termId);
-      }
       schedule(120);
     });
     const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => {
-      flushPendingMobileInputs(termId);
       schedule(140);
     }));
     const offTerminalOutput = termIds.map((termId) =>
@@ -1539,7 +1583,7 @@ export default function App() {
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, mobileAlertTermIds, scheduledSends, timedSends]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1549,12 +1593,18 @@ export default function App() {
     let polling = false;
     const handling = new Set<string>();
     const applied = new Set<string>();
+    // Leave the encrypted input on the relay until its recipient is ready.
+    // This also survives a WebView reload during agent startup.
+    const waitingSince = new Map<string, number>();
 
     const poll = async () => {
       if (stopped || polling) return;
       polling = true;
       try {
         const commands = await mobilePollCommands();
+        if (stopped) return;
+        const commandKeys = new Set(commands.map(command => command.deviceId + ":" + command.commandId));
+        for (const key of waitingSince.keys()) if (!commandKeys.has(key)) waitingSince.delete(key);
         if (commands.some((command) => command.supportsGzip) && !mobileAllGzipRef.current) {
           void mobileStatus().then((status) => {
             if (!stopped && status.devices.length > 0) {
@@ -1569,6 +1619,14 @@ export default function App() {
           const key = `${command.deviceId}:${command.commandId}`;
           if (handling.has(key)) continue;
           handling.add(key);
+          const reject = (reason: string) => {
+            const { deviceId, commandId } = command;
+            rejectedCommands.current = [
+              ...rejectedCommands.current.filter(item => item.deviceId !== deviceId || item.commandId !== commandId),
+              { deviceId, commandId, reason },
+            ].slice(-64);
+            triggerWorkspaceRefresh = true;
+          };
           try {
             if (!applied.has(key)) {
               if (command.kind === "refresh") {
@@ -1582,6 +1640,7 @@ export default function App() {
                 }
               } else if (command.kind === "agent_control" && command.terminalId) {
                 const session = agentSessions.get(command.terminalId);
+                if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
                 if (session) {
                   const action = command.action;
                   if (action === "interrupt") agentSessions.interrupt(command.terminalId);
@@ -1609,32 +1668,24 @@ export default function App() {
                   } else if (action === "schedule" && (command.text?.trim() || command.images.length > 0)) {
                     const timed = command.scheduledAt && command.scheduledAt > Date.now() && command.scheduledAt < Date.now() + 31 * 86_400_000;
                     const triggered = command.targetTerminalId && command.targetTerminalId !== command.terminalId && terminals.getMeta(command.targetTerminalId);
-                    if (timed || triggered) {
-                      cancelSchedule(command.terminalId);
-                      if (!timed) cancelTimedSend(command.terminalId);
-                      if (timed) scheduleTimedSend(command.terminalId, { at: command.scheduledAt!, text: command.text ?? "", images: command.images });
+                    let accepted = false;
+                    if (timed || (triggered && !triggered.exited)) {
+                      if (timed) accepted = scheduleTimedSend(command.terminalId, { at: command.scheduledAt!, text: command.text ?? "", images: command.images });
                       else if (command.targetTerminalId) {
-                        // Completion-triggered schedules send the live composer draft.
-                        // Timed messages keep their payload only in timedMessages.
-                        agentSessions.setDraft(command.terminalId, command.text ?? "");
-                        agentSessions.setDraftImages(command.terminalId, command.images);
+                        // A mobile prompt has its own payload. Never replace a local draft.
                         const target = agentSessions.get(command.targetTerminalId);
-                        scheduleSend(command.terminalId, { termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "" });
+                        accepted = scheduleSend(command.terminalId, {
+                          termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "",
+                        }, { text: command.text ?? "", images: command.images });
                       }
-                      agentSessions.flushRecovery();
                     }
+                    if (accepted) agentSessions.flushRecovery();
+                    else reject("Schedule not saved. Check the time and make sure the target thread is available.");
                   }
                 }
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "create_terminal" && command.projectId) {
-                window.dispatchEvent(new CustomEvent("duckweed:mobile-create-terminal", {
-                  detail: {
-                    projectId: command.projectId,
-                    command: command.text ?? command.agent ?? "",
-                    terminalId: command.terminalId ?? null,
-                    deviceId: command.deviceId,
-                  },
-                }));
+                if (!await createMobileThread(command)) reject("Could not start the thread. Check the folder, agent and desktop lock.");
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "close_terminal" && command.terminalId) {
                 window.dispatchEvent(new CustomEvent("duckweed:mobile-close-terminal", {
@@ -1699,33 +1750,29 @@ export default function App() {
                 command.terminalId &&
                 (command.text || command.images.length > 0)
               ) {
-                const meta = terminals.getMeta(command.terminalId);
-                if (meta && !meta.exited) {
-                  const session = agentSessions.get(command.terminalId);
-                  if (session) {
-                    agentSessions.submit(command.terminalId, command.text ?? "", command.images);
-                  } else if (command.text) {
-                    terminals.submitTerminalInput(command.terminalId, command.text);
+                const result = deliverMobileInput(command.terminalId, {
+                  text: command.text ?? "", images: command.images, expectedMode: command.expectedMode,
+                });
+                if (result === "wait") {
+                  const since = waitingSince.get(key) ?? Date.now();
+                  if (Date.now() - since < 15_000) {
+                    waitingSince.set(key, since);
+                    handling.delete(key);
+                    continue;
                   }
-                  triggerWorkspaceRefresh = true;
-                } else if (
-                  spawnOpts.current.has(command.terminalId) ||
-                  tabsRef.current.some((tab) => leaves(tab.root).some((node) => node.term === command.terminalId))
-                ) {
-                  // A message sent right after opening a new terminal can arrive
-                  // before React mounts the new pane. Queue it until mount completes.
-                  const existing = pendingMobileInputsRef.current.get(command.terminalId) ?? [];
-                  existing.push({ text: command.text ?? "", images: command.images });
-                  pendingMobileInputsRef.current.set(command.terminalId, existing);
-                  triggerWorkspaceRefresh = true;
                 }
+                waitingSince.delete(key);
+                if (result !== "sent") reject("Message not sent. Check that the original agent or terminal is ready, then retry.");
+                triggerWorkspaceRefresh = true;
               }
               applied.add(key);
             }
             toAck.push({ deviceId: command.deviceId, commandId: command.commandId, key });
           } catch (error) {
+            // A malformed or transiently failing command cannot strand earlier
+            // acknowledgements or block commands from other devices in this batch.
             handling.delete(key);
-            throw error;
+            console.error("mobile command failed", command.kind, error);
           }
         }
         if (triggerFullRefresh) {
@@ -1758,7 +1805,7 @@ export default function App() {
       stopped = true;
       void syncTick.then((off) => off());
     };
-  }, []);
+  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend]);
 
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.
@@ -1808,8 +1855,9 @@ export default function App() {
     const readState = (termId: string) => {
       const meta = terminals.getMeta(termId);
       if (!meta) {
+        // Restoring a window can subscribe before the PTY is attached. Only
+        // releaseTerm removes the persisted Inbox state of a closed thread.
         processState.current.delete(termId);
-        acknowledgeTerm(termId);
         return;
       }
 
@@ -1818,6 +1866,8 @@ export default function App() {
       const current = {
         busy: meta.busy,
         exited: isSessionExited(meta.exited, agentState?.status),
+        needsAttention: agentState?.status === "waiting" || agentState?.status === "error" ||
+          !!agentState?.authenticationRequired,
         completionSeq: meta.completionSeq,
         completionStartedAt: meta.completionStartedAt,
         agent: meta.agent,
@@ -1825,25 +1875,21 @@ export default function App() {
         processStartedAt: meta.processStartedAt,
       };
       processState.current.set(termId, current);
-      if (previous?.exited !== current.exited) {
-        setExitedTermIds((previousIds) => {
-          const next = new Set(previousIds);
-          if (current.exited) next.add(termId);
-          else next.delete(termId);
-          return next;
-        });
-      }
       if (!previous) return;
 
       if (current.completionSeq > previous.completionSeq) {
         completeScheduledSendsForTarget(termId);
       }
 
+      const transition = inboxTransition(previous, current,
+        hasPendingAutomaticApproval(agentState, automaticApprovalRef.current), inboxAttention.current.has(termId));
+      if (transition === "resolved") resolveInbox(termId);
+      if (transition !== "completed") return;
+      if (current.needsAttention) inboxAttention.current.add(termId);
+      else inboxAttention.current.delete(termId);
+      const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(termId));
+      mobileCompletionSeqs.current.set(termId, receipt);
       const sessionExited = !previous.exited && current.exited;
-      if (!sessionExited && !shouldSignalCompletion(previous, current)) return;
-      // Record the sequence above so automatic permission prompts cannot leak a
-      // delayed sound, unread marker, or phone notification after approval.
-      if (!sessionExited && hasPendingAutomaticApproval(agentState, automaticApprovalRef.current)) return;
       const completionCue =
         !dailyLockedRef.current &&
         completionSoundEnabledRef.current &&
@@ -1863,15 +1909,15 @@ export default function App() {
         const agent = details?.label ??
           (rawAgent ? rawAgent.charAt(0).toUpperCase() + rawAgent.slice(1) : "Agent");
         const startedAt = current.completionStartedAt ?? previous.processStartedAt;
-        const project = owner?.project?.name ??
+        const project = owner?.project ? mobileView.current.mobileInfo(owner.project.path).name :
           (meta.cwd.trim() ? basename(meta.cwd) : owner?.title ?? "Duckweed");
         const unreadAtCompletion = !isFocusedTerm(termId);
         const completedAt = Date.now();
-        const completionKey = `${termId}:${current.completionSeq}`;
+        const completionKey = `${termId}:${receipt}`;
         const message = {
           agent,
           project,
-          projectId: owner?.id ?? null,
+          projectId: owner ? mobileProjectId(owner) : null,
           terminalId: termId,
           terminalTitle: meta.title || null,
           kind: details?.needsAttention ? "attention" : "completed",
@@ -1883,7 +1929,7 @@ export default function App() {
           // A completion that survives the desktop grace period is unread on
           // the phone, including an unattended selected terminal.
           unreadOnDesktop: true,
-          completionSeq: current.completionSeq,
+          completionSeq: receipt,
         } as const;
         const selected = !unreadAtCompletion;
         pendingMobileCompletions.current.set(completionKey, { termId, selected });
@@ -1908,17 +1954,15 @@ export default function App() {
       // coalesces simultaneous finishes, so several agents returning together
       // do not stack copies of the effect.
       if (completionCue !== null) playCompletionSound(completionCue, sessionExited ? -12 : 0);
-      if (!sessionExited && isFocusedTerm(termId)) {
-        if (completionHighlightsRef.current) flashCompletion(termId, "focused");
-        return;
+      if (!sessionExited && isFocusedTerm(termId) && completionHighlightsRef.current) {
+        flashCompletion(termId, "focused");
       }
-      setUnreadTermIds((prev) => {
-        if (prev.has(termId)) return prev;
-        const next = new Set(prev);
-        next.add(termId);
-        unreadTermIdsRef.current = next;
-        return next;
-      });
+      // The selected thread may be open behind a draft or another window.
+      // Every completion starts a fresh unread cycle, including this one.
+      dismiss(termId);
+      // A second completion can supersede one that is still unread. Publish
+      // the new receipt even when membership did not change.
+      updateUnread(new Set(unreadTermIdsRef.current).add(termId));
     };
 
     const unsubscribers = termIds.map((termId) => {
@@ -1934,12 +1978,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     termIdsKey,
-    acknowledgeTerm,
+    inboxAttention,
+    resolveInbox,
+    dismiss,
     completeScheduledSendsForTarget,
     flashCompletion,
     isFocusedTerm,
     isSelectedTerm,
-    setMobileAlertUnread,
+    updateUnread,
   ]);
 
   // ---------------------------------------------------------- power watch
@@ -1962,10 +2008,10 @@ export default function App() {
     const entries: powerWatch.BusyEntry[] = [];
     for (const tab of tabsRef.current) {
       const panes = leaves(tab.root);
-      panes.forEach((node, index) => {
+      panes.forEach(node => {
         const meta = terminals.getMeta(node.term);
         if (!meta || meta.exited) return;
-        const where = panes.length > 1 ? `${tab.title} · pane ${index + 1}` : tab.title;
+        const where = threadName(tab, node.term);
 
         const agent = agentSessions.get(node.term);
         if (agent) {
@@ -2008,13 +2054,13 @@ export default function App() {
     const activeIds = new Set(active.map((entry) => entry.termId));
     for (const tab of tabsRef.current) {
       const panes = leaves(tab.root);
-      panes.forEach(({ term }, index) => {
+      panes.forEach(({ term }) => {
         if (activeIds.has(term)) return;
         const scheduled = scheduledSendsRef.current.has(term) || (timedSendsRef.current.get(term)?.length ?? 0) > 0;
         const preparing = agentSessions.isPreparingPrompt(term);
         if (!scheduled && !preparing) return;
 
-        const where = panes.length > 1 ? `${tab.title} · pane ${index + 1}` : tab.title;
+        const where = threadName(tab, term);
         const agentLabel = agentSessions.get(term)?.label ?? terminals.getMeta(term)?.agent;
         entries.push({
           termId: term,
@@ -2047,26 +2093,12 @@ export default function App() {
           leaves(candidate.root).some((node) => node.term === termId),
         );
         if (!tab) return;
-        const leafNode = leaves(tab.root).find((node) => node.term === termId);
-        if (!leafNode) return;
-
-        acknowledgeTerm(termId);
-        setSettingsActive(false);
-        setActiveTabId(tab.id);
-        const zoomedLeaf = tab.zoomedLeaf === null ? null : leafNode.id;
-        if (tab.activeLeaf !== leafNode.id || tab.zoomedLeaf !== zoomedLeaf) {
-          if (tab.activeLeaf !== leafNode.id) terminals.clearAllBlockSelections();
-          updateTab(tab.id, (t) => ({
-            ...t,
-            activeLeaf: leafNode.id,
-            zoomedLeaf,
-          }));
-        } else {
-          // Same pane already selected: still put OS focus back on it.
-          terminals.focus(termId);
-        }
+        if (tab.id !== activeTabIdRef.current) terminals.clearAllBlockSelections();
+        reviewTerm(termId);
+        showThread(tab.id);
+        terminals.focus(termId);
       }),
-    [acknowledgeTerm, updateTab],
+    [reviewTerm, showThread],
   );
 
   // Once the daily allowance is spent, keep the underlying terminals mounted
@@ -2177,109 +2209,98 @@ export default function App() {
     window.close();
   }, []);
 
-  const finishPaneMotion = useCallback(
-    (token: number) => {
-      const motion = paneMotionRef.current;
-      if (!motion || motion.token !== token || motion.stage !== "to") return;
-
-      cancelAnimationFrame(paneMotionFrames.current[0]);
-      cancelAnimationFrame(paneMotionFrames.current[1]);
-      window.clearTimeout(paneMotionTimer.current);
-      const finish = paneMotionFinishRef.current;
-      paneMotionRef.current = null;
-      paneMotionFinishRef.current = null;
-
-      let termToRelease: string | null = null;
-      flushSync(() => {
-        if (motion.phase === "leaving" && finish) termToRelease = finish();
-        setPaneMotion(null);
-      });
-      if (termToRelease) releaseTerm(termToRelease);
-    },
-    [releaseTerm],
-  );
-
-  const runPaneTransition = useCallback(
-    (
-      plan: Omit<PaneLayoutMotion, "token" | "stage">,
-      update: () => void,
-      finish?: () => string | null,
-      onMotionStart?: () => void,
-    ) => {
-      if (paneMotionRef.current) return false;
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        update();
-        onMotionStart?.();
-        if (plan.phase === "leaving") {
-          let term: string | null = null;
-          flushSync(() => {
-            term = finish?.() ?? null;
-          });
-          if (term) releaseTerm(term);
-        }
-        return true;
-      }
-
-      const token = ++paneTransitionSequence.current;
-      const motion: PaneLayoutMotion = { ...plan, token, stage: "from" };
-      paneMotionRef.current = motion;
-      paneMotionFinishRef.current = finish ?? null;
-
-      flushSync(() => {
-        setPaneMotion(motion);
-        update();
-      });
-
-      paneMotionFrames.current[0] = requestAnimationFrame(() => {
-        paneMotionFrames.current[1] = requestAnimationFrame(() => {
-          if (paneMotionRef.current?.token !== token) return;
-          const next = { ...motion, stage: "to" as const };
-          paneMotionRef.current = next;
-          flushSync(() => {
-            setPaneMotion(next);
-            onMotionStart?.();
-          });
-          paneMotionTimer.current = window.setTimeout(
-            () => finishPaneMotion(token),
-            PANE_MOTION_MS + 80,
-          );
-        });
-      });
-      return true;
-    },
-    [finishPaneMotion, releaseTerm],
-  );
-
-  // ---------------------------------------------------------------- tabs
-
-  // Like Warp's default new-tab action, this opens a fresh shell in the
-  // configured default directory (the backend resolves null to the user's
-  // home). Choosing a project is an explicit action on this tab.
-  const newTab = useCallback(
-    (shellId?: string | null) => {
-      const previousCount = tabsRef.current.length;
-      const term = createTerm({ cwd: null, shell: shellId ?? shellRef.current });
-      const root = leaf(term);
-      const tab: Tab = {
-        id: uid("tab"),
-        title: `Terminal ${previousCount + 1}`,
-        root,
-        activeLeaf: root.id,
-        zoomedLeaf: null,
-        project: null,
+  const openSibling = useCallback((kind: "agent" | "terminal", shellId?: string) => {
+    const source = currentTab();
+    if (!source || dailyLockedRef.current) return;
+    const sourceId = findLeaf(source.root, source.activeLeaf)?.term;
+    const sourceAgent = sourceId && agentSessions.get(sourceId);
+    const cwd = sourceAgent ? sourceAgent.cwd : inheritCwd();
+    const launch = kind === "agent" && sourceId ? agentSessions.freshLaunch(sourceId) : null;
+    if (!cwd || (!source.project && !sourceAgent && homeRef.current)) {
+      const path = lastProject.current ?? recents[0];
+      if (path) bus.emit("thread:open", { mode: "new", path });
+      else showProjects();
+      return;
+    }
+    const folder = source.project ?? provisionalProject(cwd);
+    const shell = shellId ?? shellRef.current;
+    const term = createTerm({ cwd, shell });
+    const root = leaf(term);
+    const next: Tab = {
+      id: uid("tab"), title: folder.name, root, activeLeaf: root.id,
+      zoomedLeaf: null, project: folder,
+    };
+    if (launch) {
+      terminals.openThread(term, { cwd, shell }, launch, "", { exactSettings: true });
+    } else {
+      terminals.restore(term, spawnFor(term));
+    }
+    setTabs(prev => [...prev, next]);
+    showThread(next.id);
+  }, [currentTab, createTerm, inheritCwd, spawnFor, showProjects, showThread, recents]);
+  const removeThreads = useCallback((closing: Tab[], wholeProject: boolean) => {
+    const latest = tabsRef.current;
+    const ids = new Set(closing.map(tab => tab.id));
+    const terms = new Set(closing.flatMap(tab => leaves(tab.root).map(node => node.term)));
+    // Tear down cross-thread triggers before stopping any agents. A shutdown
+    // notification must never deliver a message from a project being closed.
+    for (const [source, send] of scheduledSendsRef.current) {
+      if (terms.has(source) || terms.has(send.targetTermId)) cancelSchedule(source);
+    }
+    for (const term of terms) releaseTerm(term);
+    const remaining = latest.filter(tab => !ids.has(tab.id));
+    if (!remaining.length) {
+      const root = leaf(createTerm({ cwd: null }));
+      const fresh: Tab = {
+        id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, zoomedLeaf: null, project: null,
       };
-      setTabs([...tabsRef.current, tab]);
-      setActiveTabId(tab.id);
-      setSettingsActive(false);
-      if (settingsTabOpenRef.current) {
-        setSettingsTabIndex((i) => adjustSettingsIndexOnAppend(i, previousCount));
-      }
-    },
-    [createTerm],
-  );
+      setTabs([fresh]);
+      setActiveTabId(fresh.id);
+      showProjects();
+      return;
+    }
+    setTabs(remaining);
+    const active = activeTabIdRef.current;
+    if (!ids.has(active)) return;
+    const order = inboxNavigation(navigationOrder(latest, projectPins), inboxOrder.current);
+    const index = order.findIndex(tab => tab.id === active);
+    const next = order.slice(index + 1).find(tab => !ids.has(tab.id))
+      ?? order.slice(0, index).reverse().find(tab => !ids.has(tab.id));
+    setActiveTabId((next ?? remaining[0]).id);
+    if (wholeProject || !next) showProjects();
+  }, [cancelSchedule, createTerm, inboxOrder, projectPins, releaseTerm, showProjects]);
+
+  const closeProject = useCallback(async (path: string) => {
+    const key = projectKey(path);
+    const matching = () => tabsRef.current.filter(tab => tab.project && projectKey(tab.project.path) === key);
+    const closing = matching();
+    if (!closing.length) return;
+    const terms = new Set(closing.flatMap(tab => leaves(tab.root).map(node => node.term)));
+    const pinned = closing.filter(tab => tab.pinned).length;
+    const schedules = [...terms].reduce((n, term) => n + (timedSendsRef.current.get(term)?.length ?? 0), 0)
+      + [...scheduledSendsRef.current].filter(([source, send]) => terms.has(source) || terms.has(send.targetTermId)).length;
+    const count = closing.length;
+    const ok = await confirmCloseRunning({
+      title: "Close " + appearance.name(path) + "?",
+      message: [
+        "Close " + count + (count === 1 ? " thread" : " threads") +
+          (pinned ? " (" + pinned + " pinned)" : "") + " in " + path + "?",
+        "This stops running agents and terminals and discards unsent drafts.",
+        schedules ? "This also cancels " + schedules + (schedules === 1 ? " linked schedule." : " linked schedules.") : "",
+        "Files and project pins stay in place.",
+      ].filter(Boolean).join(" "),
+      confirmLabel: "Close project",
+    });
+    if (!ok) return;
+    // A mobile client can add threads while confirmation is open. Only close
+    // the sessions actually covered by the confirmation.
+    const confirmed = matching().filter(tab => leaves(tab.root).every(node => terms.has(node.term)));
+    if (confirmed.length) removeThreads(confirmed, true);
+  }, [removeThreads, appearance.name]);
+  const projects = { appearance, pinned: pinnedKeys, open: openKeys, togglePin: toggleProjectPin, close: closeProject };
 
   const closeTab = useCallback(
-    async (tabId: string, skipTerms: string[] = []) => {
+    async (tabId: string) => {
       const prev = tabsRef.current;
       const tab = prev.find((t) => t.id === tabId);
       if (!tab) return;
@@ -2287,25 +2308,23 @@ export default function App() {
       // Pinned tabs always ask first — they are sticky by design.
       if (tab.pinned) {
         const ok = await confirmCloseRunning({
-          title: "Close pinned tab?",
+          title: "Close pinned thread?",
           message: `“${tab.title}” is pinned. Close it anyway?`,
           confirmLabel: "Yes, close",
         });
         if (!ok) return;
       }
 
-      const termsToCheck = leaves(tab.root)
-        .map((n) => n.term)
-        .filter((t) => !skipTerms.includes(t));
+      const termsToCheck = leaves(tab.root).map(n => n.term);
       if (await terminals.anyHasCloseBlockingWork(termsToCheck)) {
         const agent = terminals.runningAgentLabel(termsToCheck);
         const ok = await confirmCloseRunning({
-          title: "Close tab?",
+          title: "Close thread?",
           message: agent
-            ? `${agent} is still open in this tab. Closing ends the session.`
+            ? `${agent} is still open in this thread. Closing ends the session.`
             : termsToCheck.length === 1
-              ? "You have a process running in this tab."
-              : "You have processes running in this tab.",
+              ? "You have a process running in this thread."
+              : "You have processes running in this thread.",
           confirmLabel: "Yes, close",
           allowDontShowAgain: true,
         });
@@ -2315,71 +2334,13 @@ export default function App() {
       // Re-read after the dialog — the user may have restructured tabs meanwhile.
       const latest = tabsRef.current;
       const still = latest.find((t) => t.id === tabId);
-      if (!still) return;
+      if (!still || leaves(still.root).some(node => !termsToCheck.includes(node.term))) return;
 
-      for (const node of leaves(still.root)) {
-        if (!skipTerms.includes(node.term)) releaseTerm(node.term);
-      }
-      const index = latest.findIndex((t) => t.id === tabId);
-      const remaining = latest.filter((t) => t.id !== tabId);
-
-      if (settingsTabOpenRef.current && index >= 0) {
-        setSettingsTabIndex((i) => adjustSettingsIndexOnClose(i, index));
-      }
-
-      paneMruRef.current.delete(tabId);
-
-      if (remaining.length === 0) {
-        // The window keeps one neutral tab open in the default directory.
-        const term = createTerm({ cwd: null });
-        const root = leaf(term);
-        const fresh: Tab = {
-          id: uid("tab"),
-          title: "Terminal 1",
-          root,
-          activeLeaf: root.id,
-          zoomedLeaf: null,
-          project: null,
-        };
-        setTabs([fresh]);
-        setActiveTabId(fresh.id);
-        // Settings can only sit at 0 or 1 with a single tab left.
-        if (settingsTabOpenRef.current) setSettingsTabIndex((i) => Math.min(i, 1));
-        return;
-      }
-
-      setTabs(remaining);
-      if (activeTabIdRef.current === tabId) {
-        setActiveTabId(remaining[Math.min(index, remaining.length - 1)].id);
-      }
+      removeThreads([still], false);
     },
-    [createTerm, releaseTerm],
+    [removeThreads],
   );
 
-  const reorderTabs = useCallback((from: number, to: number) => {
-    const prev = tabsRef.current;
-    const settingsOpen = settingsTabOpenRef.current;
-    const settingsIndex = settingsTabIndexRef.current;
-    const pinnedCount = prev.filter((t) => t.pinned).length;
-    const result = applyStripReorder(
-      prev.map((t) => t.id),
-      settingsOpen,
-      settingsIndex,
-      from,
-      to,
-      pinnedCount,
-    );
-    if (!result) return;
-
-    const byId = new Map(prev.map((t) => [t.id, t]));
-    const nextTabs = result.tabIds
-      .map((id) => byId.get(id))
-      .filter((t): t is Tab => t !== undefined);
-    setTabs(arrangeTabGroups(nextTabs));
-    if (settingsOpen) setSettingsTabIndex(result.settingsIndex);
-  }, []);
-
-  /** Pin moves the tab to the leftmost free pin slot (after other pins); unpin leaves it. */
   const pinTab = useCallback((tabId: string) => {
     setTabs((prev) => {
       const index = prev.findIndex((t) => t.id === tabId);
@@ -2396,67 +2357,8 @@ export default function App() {
     });
   }, []);
 
-  const colorTab = useCallback((tabId: string, colorId: string | null) => {
-    updateTab(tabId, (t) => ({ ...t, color: colorId }));
-  }, [updateTab]);
-
-  const iconTab = useCallback((tabId: string, iconId: string | null) => {
-    updateTab(tabId, (t) => ({ ...t, icon: iconId }));
-  }, [updateTab]);
-
-  const closeOtherTabs = useCallback(
-    async (keepId: string) => {
-      const snapshot = tabsRef.current;
-      const others = snapshot.filter((t) => t.id !== keepId);
-      if (others.length === 0) return;
-
-      const pinnedOthers = others.filter((t) => t.pinned);
-      if (pinnedOthers.length > 0) {
-        const n = pinnedOthers.length;
-        const ok = await confirmCloseRunning({
-          title: n === 1 ? "Close pinned tab?" : "Close pinned tabs?",
-          message:
-            n === 1
-              ? `“${pinnedOthers[0].title}” is pinned. Close other tabs anyway?`
-              : `${n} of those tabs are pinned. Close them anyway?`,
-          confirmLabel: "Yes, close",
-        });
-        if (!ok) return;
-      }
-
-      // One prompt for the whole batch — "this tab" wording is wrong here because
-      // the tabs being closed are the other ones, not the focused tab.
-      const termsToCheck = others.flatMap((t) => leaves(t.root).map((n) => n.term));
-      if (await terminals.anyHasCloseBlockingWork(termsToCheck)) {
-        const n = others.length;
-        const ok = await confirmCloseRunning({
-          title: n === 1 ? "Close other tab?" : "Close other tabs?",
-          message:
-            n === 1
-              ? "That tab has a process running."
-              : "Some of those tabs have processes running.",
-          confirmLabel: n === 1 ? "Yes, close" : "Yes, close all",
-          allowDontShowAgain: true,
-        });
-        if (!ok) return;
-      }
-
-      // Re-read after the dialog; keep only the tab that still exists.
-      const latest = tabsRef.current;
-      const keep = latest.find((t) => t.id === keepId);
-      if (!keep) return;
-      const stillOthers = latest.filter((t) => t.id !== keepId);
-      for (const tab of stillOthers) {
-        for (const node of leaves(tab.root)) releaseTerm(node.term);
-      }
-      setTabs([keep]);
-      setActiveTabId(keep.id);
-    },
-    [releaseTerm],
-  );
-
   const selectTab = useCallback((id: string) => {
-    const viewChanged = settingsActiveRef.current || id !== activeTabIdRef.current;
+    const viewChanged = homeRef.current || settingsActiveRef.current || id !== activeTabIdRef.current;
     if (id !== activeTabIdRef.current) terminals.clearAllBlockSelections();
     const tab = tabsRef.current.find((candidate) => candidate.id === id);
     const term = tab ? (findLeaf(tab.root, tab.activeLeaf)?.term ?? null) : null;
@@ -2467,12 +2369,12 @@ export default function App() {
     ) {
       flashCompletion(term, "review");
     }
-    if (term) acknowledgeTerm(term);
-    setSettingsActive(false);
-    setActiveTabId(id);
-  }, [acknowledgeTerm, flashCompletion]);
+    if (term) reviewTerm(term);
+    if (tab) showThread(id);
+  }, [reviewTerm, flashCompletion, showThread]);
 
   const openSettings = useCallback(() => {
+    navigationVersion.current++;
     terminals.clearAllBlockSelections();
     // Warm Usage only when Settings is actually entered. The frontend cache
     // coalesces repeated clicks and keeps quick reopenings from touching disk
@@ -2480,467 +2382,25 @@ export default function App() {
     void prefetchUsage(loadUsageSettings().days, 60_000).catch(() => {
       // The Usage panel owns the visible retry/error state.
     });
-    // Fresh open lands at the end of the strip; refocus keeps the last seat.
-    if (!settingsTabOpenRef.current) {
-      setSettingsTabIndex(tabsRef.current.length);
-    }
-    setSettingsTabOpen(true);
     setSettingsActive(true);
   }, []);
 
   const closeSettings = useCallback(() => {
-    setSettingsTabOpen(false);
     setSettingsActive(false);
   }, []);
 
   const selectTabIndex = useCallback((index: number) => {
-    const tab = tabsRef.current[index];
+    const tab = inboxNavigation(orderedTabs, inboxOrder.current)[index];
     if (tab) selectTab(tab.id);
-  }, [selectTab]);
+  }, [inboxOrder, selectTab, orderedTabs]);
 
   const cycleTab = useCallback((step: 1 | -1) => {
-    const prev = tabsRef.current;
-    const index = prev.findIndex((t) => t.id === activeTabIdRef.current);
-    if (index < 0) return;
-    selectTab(prev[(index + step + prev.length) % prev.length].id);
-  }, [selectTab]);
-
-  // --------------------------------------------------------------- panes
-
-  const splitPane = useCallback(
-    (
-      leafId: string,
-      zone: "left" | "right" | "top" | "bottom",
-      options: {
-        tabId?: string;
-        cwd?: string | null;
-        command?: string | null;
-        termId?: string | null;
-        immediate?: boolean;
-        revealSplit?: boolean;
-      } = {},
-    ): string | null => {
-      const tab = options.tabId
-        ? tabsRef.current.find((candidate) => candidate.id === options.tabId) ?? null
-        : currentTab();
-      if (!tab || paneMotionRef.current) return null;
-      const target = findLeaf(tab.root, leafId);
-      if (!target) return null;
-      const targetMeta = terminals.getMeta(target.term);
-      const cwd = options.cwd !== undefined
-        ? options.cwd
-        : targetMeta?.cwd || tab.project?.path || null;
-      const node = leaf(createTerm({ cwd, command: options.command ?? null, termId: options.termId ?? null }));
-      const nextRoot = insertBeside(tab.root, leafId, node, zone);
-
-      // Fullscreen is a mode, not a one-off: splitting inside it opens the new
-      // terminal fullscreen too, and the switcher on the right is where the
-      // pane it was split from went. Only the user leaves fullscreen. The
-      // split animation is skipped because the split itself is not on screen.
-      if (tab.zoomedLeaf && !options.revealSplit) {
-        updateTab(tab.id, (t) => ({
-          ...t,
-          root: nextRoot,
-          activeLeaf: node.id,
-          zoomedLeaf: node.id,
-        }));
-        return node.term;
-      }
-
-      // Remote mobile actions do not need a transition on a possibly hidden
-      // tab. Commit the real split first, then let the caller reveal its tab.
-      if (options.immediate) {
-        updateTab(tab.id, (t) => ({
-          ...t,
-          root: nextRoot,
-          activeLeaf: node.id,
-          zoomedLeaf: null,
-        }));
-        return node.term;
-      }
-
-      const owner = findLeafOwner(nextRoot, node.id);
-      if (!owner) {
-        releaseTerm(node.term);
-        return null;
-      }
-      const previousSplit = findSplit(tab.root, owner.split.id);
-      const fromSizes = owner.split.children.map((child) => {
-        if (child.id === node.id) return 0;
-        if (!previousSplit) return 1;
-        const previousIndex = previousSplit.children.findIndex(
-          (candidate) => candidate.id === child.id,
-        );
-        return previousIndex >= 0 ? (previousSplit.sizes[previousIndex] ?? 0) : 0;
-      });
-      runPaneTransition(
-        {
-          tabId: tab.id,
-          splitId: owner.split.id,
-          leafId: node.id,
-          cellId: owner.cellId,
-          termId: node.term,
-          phase: "entering",
-          fromSizes,
-          toSizes: owner.split.sizes,
-          dividerIndex: owner.index === 0 ? 0 : owner.index - 1,
-          fromDividerPx: 0,
-          toDividerPx: 3,
-        },
-        () =>
-          updateTab(tab.id, (t) => ({
-            ...t,
-            root: nextRoot,
-            activeLeaf: node.id,
-            zoomedLeaf: null,
-          })),
-      );
-      return node.term;
-    },
-    [createTerm, currentTab, releaseTerm, runPaneTransition, updateTab],
-  );
-
-  const closePane = useCallback(
-    async (leafId: string, options: { tabId?: string } = {}) => {
-      const tab = options.tabId
-        ? tabsRef.current.find((candidate) => candidate.id === options.tabId) ?? null
-        : currentTab();
-      if (!tab || paneMotionRef.current) return;
-      const node = findLeaf(tab.root, leafId);
-      if (!node) return;
-
-      if (await terminals.hasCloseBlockingWork(node.term)) {
-        const agent = terminals.runningAgentLabel([node.term]);
-        const ok = await confirmCloseRunning({
-          title: "Close pane?",
-          message: agent
-            ? `${agent} is still open in this pane. Closing ends the session.`
-            : "You have a process running in this pane.",
-          confirmLabel: "Yes, close",
-          allowDontShowAgain: true,
-        });
-        if (!ok) return;
-      }
-
-      // Re-read after the dialog — the layout may have changed while it was open.
-      const tabNow = tabsRef.current.find((candidate) => candidate.id === tab.id) ?? null;
-      if (!tabNow) return;
-      const nodeNow = findLeaf(tabNow.root, leafId);
-      if (!nodeNow) return;
-
-      const nextRoot = removeLeaf(tabNow.root, leafId);
-
-      if (!nextRoot) {
-        // Closing the last pane resets its shell instead of closing the tab.
-        // Create the replacement first so it inherits the current directory
-        // while the outgoing session is still available.
-        const replacementTerm = createTerm();
-        releaseTerm(nodeNow.term);
-        updateTab(tabNow.id, (t) => ({
-          ...t,
-          root: { ...nodeNow, term: replacementTerm },
-          activeLeaf: nodeNow.id,
-          // The fresh shell takes the window over, the same way the mode
-          // survives every other close.
-          zoomedLeaf: t.zoomedLeaf === null ? null : nodeNow.id,
-        }));
-        return;
-      }
-
-      // In fullscreen the closing pane's siblings are not on screen, so there
-      // is no cell to animate away: hand the window straight to the terminal
-      // that comes next and stay in the mode.
-      if (tabNow.zoomedLeaf) {
-        const mru = paneMruRef.current.get(tabNow.id) ?? [tabNow.activeLeaf];
-        const survivor = preferredLeaf(nextRoot, mru) ?? leaves(nextRoot)[0].id;
-        releaseTerm(nodeNow.term);
-        updateTab(tabNow.id, (t) => ({
-          ...t,
-          root: nextRoot,
-          activeLeaf: findLeaf(nextRoot, t.activeLeaf) ? t.activeLeaf : survivor,
-          zoomedLeaf: t.zoomedLeaf === leafId ? survivor : t.zoomedLeaf,
-        }));
-        return;
-      }
-
-      const owner = findLeafOwner(tabNow.root, leafId);
-      if (!owner) return;
-      const removedShare = owner.split.sizes[owner.index] ?? 0;
-      const remainingShare = Math.max(0.0001, 1 - removedShare);
-      const toSizes = owner.split.sizes.map((size, index) =>
-        index === owner.index ? 0 : size / remainingShare,
-      );
-      const openingMru = paneMruRef.current.get(tabNow.id) ?? [tabNow.activeLeaf];
-      const openingFallback = preferredLeaf(nextRoot, openingMru) ?? leaves(nextRoot)[0].id;
-      runPaneTransition(
-        {
-          tabId: tabNow.id,
-          splitId: owner.split.id,
-          leafId,
-          cellId: owner.cellId,
-          termId: nodeNow.term,
-          phase: "leaving",
-          fromSizes: owner.split.sizes,
-          toSizes,
-          dividerIndex: owner.index === 0 ? 0 : owner.index - 1,
-          fromDividerPx: 3,
-          toDividerPx: 0,
-        },
-        () => undefined,
-        () => {
-          const latest = tabsRef.current.find((candidate) => candidate.id === tabNow.id);
-          if (!latest) return null;
-          const latestNode = findLeaf(latest.root, leafId);
-          if (!latestNode || latestNode.term !== nodeNow.term) return null;
-          const latestRoot = removeLeafFromSplit(latest.root, leafId, owner.split.id);
-          if (!latestRoot || findLeaf(latestRoot, leafId)) return null;
-          const mru = paneMruRef.current.get(latest.id) ?? [latest.activeLeaf];
-          const fallback = preferredLeaf(latestRoot, mru) ?? leaves(latestRoot)[0].id;
-          updateTab(latest.id, (t) => ({
-            ...t,
-            root: latestRoot,
-            activeLeaf: findLeaf(latestRoot, t.activeLeaf) ? t.activeLeaf : fallback,
-            zoomedLeaf: t.zoomedLeaf === leafId ? null : t.zoomedLeaf,
-          }));
-          return latestNode.term;
-        },
-        () =>
-          updateTab(tabNow.id, (current) => ({
-            ...current,
-            activeLeaf:
-              current.activeLeaf === leafId ? openingFallback : current.activeLeaf,
-            zoomedLeaf: current.zoomedLeaf === leafId ? null : current.zoomedLeaf,
-          })),
-      );
-    },
-    [createTerm, currentTab, releaseTerm, runPaneTransition, updateTab],
-  );
-
-  const activatePane = useCallback(
-    (leafId: string) => {
-      const tab = currentTab();
-      if (!tab) return;
-      const node = findLeaf(tab.root, leafId);
-      if (!node) return;
-      acknowledgeTerm(node.term);
-      const zoomedLeaf = tab.zoomedLeaf === null ? null : leafId;
-      if (tab.activeLeaf === leafId && tab.zoomedLeaf === zoomedLeaf) return;
-      // Leaving a pane (or tab leaf) drops its chunk selection — only one
-      // terminal may own a selected block, and clicking another pane clears it.
-      if (tab.activeLeaf !== leafId) terminals.clearAllBlockSelections();
-      updateTab(tab.id, (t) => ({ ...t, activeLeaf: leafId, zoomedLeaf }));
-    },
-    [acknowledgeTerm, currentTab, updateTab],
-  );
-
-  const toggleZoom = useCallback(
-    (leafId: string) => {
-      const tab = currentTab();
-      if (!tab) return;
-      const node = findLeaf(tab.root, leafId);
-      if (node) acknowledgeTerm(node.term);
-      if (tab.activeLeaf !== leafId) terminals.clearAllBlockSelections();
-      updateTab(tab.id, (t) => ({
-        ...t,
-        activeLeaf: leafId,
-        zoomedLeaf: t.zoomedLeaf === leafId ? null : leafId,
-      }));
-    },
-    [acknowledgeTerm, currentTab, updateTab],
-  );
-
-  const balancePanes = useCallback(() => {
-    const tab = currentTab();
-    if (!tab) return;
-    updateTab(tab.id, (t) => ({ ...t, root: balance(t.root), zoomedLeaf: null }));
-  }, [currentTab, updateTab]);
-
-  const resizeSplitSizes = useCallback(
-    (splitId: string, sizes: number[]) => {
-      const tab = currentTab();
-      if (!tab) return;
-      updateTab(tab.id, (t) => ({ ...t, root: setSizes(t.root, splitId, sizes) }));
-    },
-    [currentTab, updateTab],
-  );
-
-  const focusDirection = useCallback(
-    (direction: "left" | "right" | "up" | "down") => {
-      const tab = currentTab();
-      if (!tab) return;
-      const panes = [...document.querySelectorAll<HTMLElement>("[data-pane-id]")];
-      const current = panes.find((el) => el.dataset.paneId === tab.activeLeaf);
-      if (!current) return;
-      const from = current.getBoundingClientRect();
-      const cx = from.left + from.width / 2;
-      const cy = from.top + from.height / 2;
-
-      let best: { id: string; score: number } | null = null;
-      for (const el of panes) {
-        const id = el.dataset.paneId;
-        if (!id || id === tab.activeLeaf) continue;
-        const rect = el.getBoundingClientRect();
-        const dx = rect.left + rect.width / 2 - cx;
-        const dy = rect.top + rect.height / 2 - cy;
-        const forward =
-          direction === "right" ? dx : direction === "left" ? -dx : direction === "down" ? dy : -dy;
-        if (forward <= 1) continue;
-        const off = direction === "left" || direction === "right" ? Math.abs(dy) : Math.abs(dx);
-        const score = forward + off * 3;
-        if (!best || score < best.score) best = { id, score };
-      }
-      if (best) {
-        activatePane(best.id);
-      }
-    },
-    [activatePane, currentTab],
-  );
-
-  const cyclePane = useCallback(
-    (step: 1 | -1) => {
-      const tab = currentTab();
-      if (!tab) return;
-      const next = nextLeaf(tab.root, tab.activeLeaf, step);
-      if (!next || next === tab.activeLeaf) return;
-      activatePane(next);
-    },
-    [activatePane, currentTab],
-  );
-
-  // ---------------------------------------------------------- drag & drop
-
-  const moveToTab = useCallback(
-    (drag: DragState, targetTabId: string | null) => {
-      const prev = tabsRef.current;
-      const source = prev.find((t) => findLeaf(t.root, drag.leafId));
-      if (!source || source.id === targetTabId) return;
-
-      const sourceLeaf = findLeaf(source.root, drag.leafId);
-      if (!sourceLeaf) return;
-      const moved = { ...leaf(drag.term), pinned: sourceLeaf.pinned };
-      const restRoot = removeLeaf(source.root, drag.leafId);
-
-      let next = prev.map((t) => {
-        if (t.id === source.id && restRoot) {
-          const mru = paneMruRef.current.get(t.id) ?? [t.activeLeaf];
-          const fallback = preferredLeaf(restRoot, mru) ?? leaves(restRoot)[0].id;
-          const activeLeaf = findLeaf(restRoot, t.activeLeaf) ? t.activeLeaf : fallback;
-          rememberPaneFocus(t.id, activeLeaf, restRoot, t.activeLeaf);
-          return {
-            ...t,
-            root: restRoot,
-            activeLeaf,
-            zoomedLeaf: null,
-          };
-        }
-        if (targetTabId && t.id === targetTabId) {
-          const root = insertBeside(t.root, t.activeLeaf, moved, "right");
-          rememberPaneFocus(t.id, moved.id, root, t.activeLeaf);
-          return {
-            ...t,
-            root,
-            activeLeaf: moved.id,
-            zoomedLeaf: null,
-          };
-        }
-        return t;
-      });
-
-      if (!restRoot) {
-        const removedIndex = next.findIndex((t) => t.id === source.id);
-        next = next.filter((t) => t.id !== source.id);
-        paneMruRef.current.delete(source.id);
-        if (settingsTabOpenRef.current && removedIndex >= 0) {
-          setSettingsTabIndex((i) => adjustSettingsIndexOnClose(i, removedIndex));
-        }
-      }
-
-      let focus = targetTabId;
-      if (!targetTabId) {
-        // The pane is still the same shell in the same folder — it just lives in
-        // its own tab now, so the project comes with it.
-        const previousCount = next.length;
-        const created: Tab = {
-          id: uid("tab"),
-          title: source.project?.name ?? `Terminal ${next.length + 1}`,
-          root: moved,
-          activeLeaf: moved.id,
-          zoomedLeaf: null,
-          project: source.project,
-        };
-        next = [...next, created];
-        focus = created.id;
-        rememberPaneFocus(created.id, moved.id, moved);
-        if (settingsTabOpenRef.current) {
-          setSettingsTabIndex((i) => adjustSettingsIndexOnAppend(i, previousCount));
-        }
-      }
-
-      setTabs(next);
-      if (focus) setActiveTabId(focus);
-    },
-    [rememberPaneFocus],
-  );
-
-  const handleDrop = useCallback(
-    (drag: DragState) => {
-      const target = drag.target;
-      if (!target) return;
-
-      if (target.kind === "newTab") {
-        moveToTab(drag, null);
-        return;
-      }
-      if (target.kind === "tab") {
-        moveToTab(drag, target.tabId);
-        return;
-      }
-
-      const tab = currentTab();
-      if (!tab) return;
-      if (target.paneId === drag.leafId) return;
-
-      if (target.zone === "center") {
-        updateTab(tab.id, (t) => ({
-          ...t,
-          root: swapLeaves(t.root, drag.leafId, target.paneId),
-          activeLeaf: target.paneId,
-        }));
-        return;
-      }
-
-      const zone = target.zone;
-      updateTab(tab.id, (t) => {
-        const sourceLeaf = findLeaf(t.root, drag.leafId);
-        if (!sourceLeaf) return t;
-        const base = removeLeaf(t.root, drag.leafId);
-        if (!base || !findLeaf(base, target.paneId)) return t;
-        const moved = { ...leaf(drag.term), pinned: sourceLeaf.pinned };
-        return {
-          ...t,
-          root: insertBeside(base, target.paneId, moved, zone),
-          activeLeaf: moved.id,
-          zoomedLeaf: null,
-        };
-      });
-    },
-    [currentTab, moveToTab, updateTab],
-  );
-
-  const { drag, startDrag } = useDragPane(handleDrop);
-
-  const onStartDrag = useCallback(
-    (e: React.PointerEvent, node: LeafNode) => {
-      const meta = terminals.getMeta(node.term);
-      activatePane(node.id);
-      startDrag(e, {
-        leafId: node.id,
-        term: node.term,
-        label: meta?.title || meta?.shellLabel || "terminal",
-      });
-    },
-    [activatePane, startDrag],
-  );
+    const visible = inboxNavigation(orderedTabs, inboxOrder.current);
+    if (!visible.length) return;
+    const index = visible.findIndex(tab => tab.id === activeTabIdRef.current);
+    const start = index < 0 && step === -1 ? 0 : index;
+    selectTab(visible[(start + step + visible.length) % visible.length].id);
+  }, [inboxOrder, selectTab, orderedTabs]);
 
   // ------------------------------------------------------------- project
 
@@ -2961,8 +2421,7 @@ export default function App() {
       return;
     }
     if (await terminals.hasRunningProcess(term)) return;
-    // Blank panes keep the welcome duck (like a fresh split); used panes get a
-    // normal `cd` in the grid. Quoting is shell-specific (see buildCdCommand).
+    // Preserve the welcome screen until the first command.
     terminals.changeDirectory(term, path);
   }, []);
 
@@ -2976,15 +2435,15 @@ export default function App() {
       try {
         info = await projectInfo(path);
       } catch (error) {
-        console.error("failed to open project", error);
-        setRecents((prev) => prev.filter((p) => p !== path));
+        setThreadError("Could not open " + path + ". Check the folder and try again.");
+        void checkProjects([path]);
         return;
       }
 
       lastProject.current = info.path;
       setRecents((prev) => pushRecent(prev, info.path));
 
-      if (options.newTab) {
+      if (options.newTab && !isEmptyWorkspace(tabsRef.current)) {
         // Spawning straight into the folder beats spawning then `cd`-ing.
         const term = createTerm({ cwd: info.path });
         const root = leaf(term);
@@ -2996,8 +2455,8 @@ export default function App() {
           zoomedLeaf: null,
           project: info,
         };
-        setTabs([...tabsRef.current, tab]);
-        setActiveTabId(tab.id);
+        setTabs(prev => [...prev, tab]);
+        showThread(tab.id);
         return;
       }
 
@@ -3011,9 +2470,157 @@ export default function App() {
         ),
       );
       for (const node of leaves(tab.root)) void cdPane(node.term, info.path);
+      showThread(tab.id);
     },
-    [cdPane, createTerm, currentTab],
+    [cdPane, checkProjects, createTerm, currentTab, showThread],
   );
+
+  const startThread = async ({ path, agent, draft, resume, send, worktree, destination, switchFrom }: ThreadStart) => {
+    if (!TAURI_RUNTIME) throw new Error("Opening a local thread requires the desktop app.");
+    if (dailyLockedRef.current) return;
+    if (destination) {
+      const target = agentSessions.get(destination.term);
+      if (!target || target.sessionId !== destination.sessionId || target.agent !== agent ||
+        projectKey(target.cwd) !== projectKey(path) || !draft || target.authenticationRequired ||
+        target.loadingHistory || !["idle", "working"].includes(target.status) ||
+        !agentSessions.submit(destination.term, draft, [], "default", { preserveDraft: true })) {
+        throw new Error("This conversation is no longer available. Choose another thread.");
+      }
+      agentSessions.flushRecovery();
+      bus.emit("term:reveal", { termId: destination.term });
+      handoffAccepted(destination.term);
+      return;
+    }
+    const installed = agent ? await agentSessions.probeAvailability() : null;
+    const program = agent && (AGENTS[agent].binaries.find(binary => installed?.has(binary)) ?? AGENTS[agent].binaries[0]);
+    const launch = program ? parseAgentLaunch(program) : null;
+    if (agent && !customAgentUi[agent]) {
+      throw new Error("Enable Custom Agent UI for " + AGENTS[agent].label + " in Settings.");
+    }
+    if (agent && (!launch || !agentSessions.isAvailable(launch))) {
+      throw new Error(AGENTS[agent].label + " was not found on PATH.");
+    }
+    if (dailyLockedRef.current) return;
+    const info = worktree ? await createWorktree(path, worktree) : await projectInfo(path);
+    if (dailyLockedRef.current) return;
+    const tab = currentTab();
+    const candidate = tab?.root.kind === "leaf" ? tab.root : null;
+    const meta = candidate && terminals.getMeta(candidate.term);
+    if (resume && agent) {
+      const existing = agentSessions.activeTermIds().find(id => {
+        const session = agentSessions.get(id);
+        return session?.agent === agent && session.sessionId === resume.id &&
+          projectKey(session.cwd) === projectKey(info.path);
+      });
+      if (existing) {
+        bus.emit("term:reveal", { termId: existing });
+        return;
+      }
+    }
+    // A provider switch is an editable draft, never a command or an automatic
+    // send. Re-read after probing so a slow lookup cannot steal a different tab.
+    if (switchFrom && (candidate?.term !== switchFrom || !isSelectedTerm(switchFrom) ||
+        settingsActiveRef.current || !meta || !launch)) return;
+    const source = switchFrom ? agentSessions.get(switchFrom) : null;
+    if (switchFrom && meta?.agentUi && !source) throw new Error("Wait for this agent to finish starting.");
+    if (source && source.agent === agent) return;
+    if (source?.loadingHistory) throw new Error("Wait for the conversation to finish loading.");
+    if (switchFrom) draft = source ? agentSessions.getDraft(switchFrom) : terminals.getDraft(switchFrom);
+    const bound = candidate && (scheduledSendsRef.current.has(candidate.term) ||
+      timedSendsRef.current.has(candidate.term) ||
+      [...scheduledSendsRef.current.values()].some(send => send.targetTermId === candidate.term));
+    const available = !!tab && !!candidate && !bound && !tab.pinned && !tab.group && isAutoTitle(tab);
+    const sameFolder = !!tab?.project && projectKey(tab.project.path) === projectKey(info.path);
+    // Never dispose of an established agent, a used shell, or a target of a
+    // schedule. An unused agent can be exchanged without accumulating rows.
+    const swapBlank = available && sameFolder && source && source.status === "idle" &&
+      !source.pending.length && !source.permission && !source.goal && !source.sideConversation &&
+      !source.items.some(item => item.kind !== "notice") && !meta?.ran && !meta?.busy &&
+      !terminals.getDraft(candidate.term);
+    const reuseShell = available && !meta?.agentUi && !meta?.busy && !meta?.ran && !meta?.exited &&
+      (!terminals.getDraft(candidate.term) || switchFrom === candidate.term) &&
+      (isEmptyWorkspace(tabsRef.current) || (launch && sameFolder && meta && projectKey(meta.cwd) === projectKey(info.path)));
+    const root = reuseShell ? candidate : leaf(createTerm({ cwd: info.path }));
+    if (reuseShell && !tab.project) await cdPane(root.term, info.path);
+    if (launch) {
+      try {
+        terminals.openThread(root.term, { cwd: info.path, shell: shellRef.current },
+          { ...launch, resumeId: resume?.id ?? null, prompt: send ? draft ?? null : null }, draft ?? "", {
+            images: source && switchFrom ? agentSessions.getDraftImages(switchFrom) : undefined,
+            continuation: continuationFrom(source),
+            onPromptAccepted: send ? handoffAccepted : undefined,
+          });
+        if (reuseShell && switchFrom) terminals.setDraft(root.term, "");
+      } catch (reason) {
+        if (!reuseShell) releaseTerm(root.term);
+        throw reason;
+      }
+    }
+    const title = resume?.title.trim().slice(0, 110) || info.name;
+    if (reuseShell || swapBlank) {
+      if (swapBlank) releaseTerm(candidate.term);
+      updateTab(tab.id, t => ({ ...t, project: info, title, root, activeLeaf: root.id }));
+      showThread(tab.id);
+    } else {
+      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, zoomedLeaf: null, project: info };
+      setTabs(prev => [...prev, next]);
+      showThread(next.id);
+    }
+    lastProject.current = info.path;
+    setRecents(prev => pushRecent(prev, info.path));
+  };
+
+  function reportOpenError(reason: unknown) {
+    setThreadError(reason instanceof Error ? reason.message : String(reason));
+  }
+
+  function openDirect(options: ThreadStart) {
+    if (opening.current || dailyLockedRef.current) return;
+    opening.current = true;
+    setOpeningProject(true);
+    setThreadError(null);
+    void startThread(options).catch(error => {
+      reportOpenError(error);
+      void checkProjects([options.path]);
+    }).finally(() => {
+      opening.current = false;
+      setOpeningProject(false);
+    });
+  }
+
+  useEffect(() => {
+    const offOpen = bus.on("thread:open", request => {
+      if (dailyLockedRef.current || settingsActiveRef.current) return;
+      if (request.mode !== "new") setLauncher(request);
+      else if (request.path) openDirect({ path: request.path, agent: request.agent ?? null,
+        switchFrom: request.agent ? request.term : undefined });
+      else showProjects();
+    });
+    const offProvider = bus.on("thread:provider", ({ termId, agent }) => {
+      if (!isSelectedTerm(termId) || settingsActiveRef.current) return;
+      const path = agentSessions.get(termId)?.cwd ?? inheritCwd();
+      if (path) openDirect({ path, agent, switchFrom: termId });
+      else showProjects();
+    });
+    const offSent = bus.on("thread:sent", ({ termId }) => {
+      if (!isSelectedTerm(termId) || settingsActiveRef.current || dailyLockedRef.current) return;
+      const order = inboxOrder.current;
+      const replying = !!order?.includes(termId);
+      const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
+      const title = threadTitle(activeTab, first?.text, activeTitle);
+      resolveInbox(termId);
+      const departure = ++navigationVersion.current;
+      minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
+        if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
+            settingsActiveRef.current || dailyLockedRef.current) return;
+        const next = order && nextInboxThread(order, termId, reviews, inboxOrder.current ?? []);
+        const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
+        if (target) selectTab(target.id);
+        else showProjects();
+      });
+    });
+    return () => { offOpen(); offProvider(); offSent(); };
+  });
 
   /** Explorer / CLI asked for this folder — always as a dedicated project tab. */
   const handleLaunchIntent = useCallback(
@@ -3031,7 +2638,7 @@ export default function App() {
       const selected = await openDialog({
         directory: true,
         multiple: false,
-        title: options.newTab ? "Choose a folder for the new tab" : "Choose a folder for this tab",
+        title: "Open project folder",
         defaultPath: target?.project?.path ?? lastProject.current ?? undefined,
       });
       if (typeof selected !== "string") return;
@@ -3122,9 +2729,7 @@ export default function App() {
               setTabs((prev) => prev.map((t) => (t.project?.path === path ? { ...t, project: info } : t)));
             }
           } catch {
-            // Folder is gone — the tab keeps the name, and opening a new one is
-            // the user's move to make.
-            if (!cancelled) setRecents((prev) => prev.filter((p) => p !== path));
+            // Keep the path and the provisional tab. The catalog rechecks availability.
           }
         }),
       );
@@ -3137,8 +2742,8 @@ export default function App() {
   // The window title follows the tab you are looking at.
   useEffect(() => {
     if (!TAURI_RUNTIME) return;
-    void getCurrentWindow().setTitle(project ? `Duckweed — ${project.name}` : "Duckweed");
-  }, [project]);
+    void getCurrentWindow().setTitle(displayProject ? `Duckweed - ${displayProject.name}` : "Duckweed");
+  }, [displayProject]);
 
   // Watch only the visible project. Shell edits, checkouts and external tools
   // arrive as one debounced event rather than two permanent polling loops.
@@ -3239,6 +2844,7 @@ export default function App() {
   const saveWorkspaceRef = useRef<() => void>(() => {});
   saveWorkspaceRef.current = () => {
     if (!booted) return;
+    checkpointInbox();
     save({
       project: lastProject.current,
       recents,
@@ -3293,7 +2899,9 @@ export default function App() {
     workspaceRecovery.prune(termIds);
     if (dailyLocked) return;
     for (const termId of termIds) {
-      if (workspaceRecovery.get(termId)) terminals.restore(termId, spawnFor(termId));
+      if (workspaceRecovery.get(termId) || initial.startupSpawns.has(termId)) {
+        terminals.restore(termId, spawnFor(termId));
+      }
     }
   }, [booted, dailyLocked, termIdsKey, spawnFor]);
 
@@ -3313,8 +2921,9 @@ export default function App() {
   }, [toolsOpen, toolsWidth]);
 
   // Keep the OS focus on the terminal the UI considers active.
-  const focusKey = activeTab ? `${activeTab.id}:${activeTab.activeLeaf}` : "";
+  const focusKey = !home && !settingsActive && activeTab ? `${activeTab.id}:${activeTab.activeLeaf}` : "";
   useEffect(() => {
+    if (!focusKey) return;
     const tab = currentTab();
     if (!tab) return;
     const node = findLeaf(tab.root, tab.activeLeaf);
@@ -3465,6 +3074,20 @@ export default function App() {
   // --------------------------------------------------------- tools panel
 
   const toolsVisible = toolsOpen && !settingsActive;
+  const compact = useMemo(() => window.matchMedia("(max-width: 980px)"), []);
+  const narrow = useSyncExternalStore(useCallback((notify: () => void) => {
+    compact.addEventListener("change", notify);
+    return () => compact.removeEventListener("change", notify);
+  }, [compact]), () => compact.matches);
+  const sidebarVisible = threadsOpen && !dailyLocked && !settingsActive && !(narrow && toolsOpen);
+  const toggleSidebar = useCallback(() => {
+    if (narrow && toolsOpen) {
+      setToolsOpen(false);
+      setThreadsOpen(true);
+    } else {
+      setThreadsOpen(open => !open);
+    }
+  }, [narrow, toolsOpen]);
 
   const observePorts = useCallback((ports: readonly AppPort[]) => {
     setSharedPortActive(ports.some((port) => port.forward !== null));
@@ -3504,104 +3127,23 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toolsVisible]);
 
-  // ---------------------------------------------------- fullscreen switcher
-
-  /**
-   * A zoomed pane hides its siblings, so the rail on the right becomes the only
-   * way to see — and reach — the terminals that are still running. It carries
-   * every tab's panes, not just the visible tab's: switching to another tab's
-   * terminal takes its tab with it.
-   */
-  const zoomedLeafId = activeTab?.zoomedLeaf ?? null;
-  const zoomRailVisible = zoomedLeafId !== null && !settingsActive && !dailyLocked;
-
-  useEffect(() => {
-    if (zoomRailVisible) {
-      setZoomRailMounted(true);
-      return;
-    }
-    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? 0
-      : QUICK_MOTION_MS;
-    const timer = window.setTimeout(() => setZoomRailMounted(false), delay);
-    return () => window.clearTimeout(timer);
-  }, [zoomRailVisible]);
-
-  const railEntries = useMemo(
-    () =>
-      zoomRailMounted ? zoomRailEntries(tabs, activeTabId, (tab) => tabColorHex(tab.color) ?? tabColorHex(tab.group?.color)) : [],
-    [activeTabId, tabs, zoomRailMounted],
-  );
-
-  /** Hand the window to another terminal, bringing its tab along when needed. */
-  const selectZoomTarget = useCallback(
-    (entry: ZoomRailEntry) => {
-      const target = tabsRef.current.find((tab) => tab.id === entry.tabId);
-      if (!target || !findLeaf(target.root, entry.leafId)) return;
-      // Only one terminal may own a block selection, and this click moves the
-      // keyboard elsewhere. Switching tabs already clears it.
-      if (target.id !== activeTabIdRef.current) selectTab(target.id);
-      else if (target.activeLeaf !== entry.leafId) terminals.clearAllBlockSelections();
-      acknowledgeTerm(entry.termId);
-      updateTab(target.id, (tab) => ({
-        ...tab,
-        activeLeaf: entry.leafId,
-        zoomedLeaf: entry.leafId,
-      }));
-    },
-    [acknowledgeTerm, selectTab, updateTab],
-  );
-
-  /**
-   * Drop a terminal into another slot of its own tab. The terminals move
-   * between the panes the layout already has, so the geometry the user set up
-   * survives the reorder — and the window follows the terminal it was showing,
-   * not the slot that terminal used to sit in.
-   */
-  const reorderZoomTarget = useCallback(
-    (moved: ZoomRailEntry, target: ZoomRailEntry) => {
-      if (moved.tabId !== target.tabId || moved.leafId === target.leafId) return;
-      updateTab(moved.tabId, (tab) => {
-        const root = moveTerminalToSlot(tab.root, moved.leafId, target.leafId);
-        if (root === tab.root) return tab;
-        const follow = (leafId: string): string => {
-          const term = findLeaf(tab.root, leafId)?.term;
-          return leaves(root).find((node) => node.term === term)?.id ?? leafId;
-        };
-        return {
-          ...tab,
-          root,
-          activeLeaf: follow(tab.activeLeaf),
-          zoomedLeaf: tab.zoomedLeaf === null ? null : follow(tab.zoomedLeaf),
-        };
-      });
-    },
-    [updateTab],
-  );
-
-  const toggleZoomTargetPin = useCallback(
-    (entry: ZoomRailEntry) => {
-      updateTab(entry.tabId, (tab) => ({ ...tab, root: toggleLeafPin(tab.root, entry.leafId) }));
-    },
-    [updateTab],
-  );
-
-  const exitZoom = useCallback(() => {
-    const tab = currentTab();
-    if (!tab?.zoomedLeaf) return;
-    updateTab(tab.id, (current) => ({ ...current, zoomedLeaf: null }));
-  }, [currentTab, updateTab]);
-
   /** Hand a path from the explorer to the prompt of the focused pane. */
   const insertPath = useCallback(
     (path: string) => {
       const tab = currentTab();
       const node = tab ? findLeaf(tab.root, tab.activeLeaf) : null;
-      if (!node) return;
+      if (!node || !tab) return;
+      if (homeRef.current) {
+        selectTab(tab.id);
+        requestAnimationFrame(() => {
+          if (isSelectedTerm(node.term)) terminals.paste(node.term, /\s/.test(path) ? '"' + path + '"' : path);
+        });
+        return;
+      }
       terminals.paste(node.term, /\s/.test(path) ? `"${path}"` : path);
       terminals.focus(node.term);
     },
-    [currentTab],
+    [currentTab, isSelectedTerm, selectTab],
   );
 
   /** `cd` the focused pane, the same way opening a project moves its panes. */
@@ -3609,7 +3151,8 @@ export default function App() {
     (path: string) => {
       const tab = currentTab();
       const node = tab ? findLeaf(tab.root, tab.activeLeaf) : null;
-      if (node) void cdPane(node.term, path);
+      if (homeRef.current) bus.emit("thread:open", { mode: "new", path });
+      else if (node) void cdPane(node.term, path);
     },
     [cdPane, currentTab],
   );
@@ -3642,16 +3185,13 @@ export default function App() {
   // ----------------------------------------------------------- shortcuts
 
   const actions = {
-    splitPane,
-    closePane,
-    toggleZoom,
-    balancePanes,
-    newTab,
+    toggleSidebar,
+    showProjects,
+    openSibling,
+    closeSettings,
     closeTab,
     cycleTab,
     selectTabIndex,
-    cyclePane,
-    focusDirection,
     openProject,
     applyFontSize,
     toggleHighlight,
@@ -3667,7 +3207,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const a = actionsRef.current;
       const tab = a.currentTab();
-      const activeLeaf = tab?.activeLeaf ?? null;
+      const activeLeaf = homeRef.current ? null : tab?.activeLeaf ?? null;
       const activeTerm = tab && activeLeaf ? (findLeaf(tab.root, activeLeaf)?.term ?? null) : null;
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
@@ -3677,7 +3217,7 @@ export default function App() {
         e.stopPropagation();
       };
 
-      // OS window fullscreen. Pane zoom is Ctrl+Shift+Z. Handle this before
+      // OS window fullscreen. Handle this before
       // the daily lockout swallows keys, and keep it out of the terminal.
       if (isFullscreenHotkey(e)) {
         void toggleFullscreen();
@@ -3690,7 +3230,32 @@ export default function App() {
         if (lockoutControl) return;
         return take();
       }
+      if (document.querySelector(".approval-consent-backdrop, .confirm-backdrop, .update-backdrop")) return;
+      if (settingsActiveRef.current) {
+        if (key === "escape" || (ctrl && e.shiftKey && key === "w")) {
+          a.closeSettings();
+          return take();
+        }
+        return;
+      }
 
+      // Let native dialog fields and the sidebar search own editing shortcuts.
+      if (document.querySelector("dialog[open], .pane-tools-menu, .palette-backdrop, .file-editor-backdrop, .changes-backdrop, .layout-modal, .confirm-backdrop, .thread-rename")) return;
+      if (e.target instanceof Element && e.target.closest(".thread-search") && !(ctrl && e.shiftKey)) return;
+      if (ctrl && e.shiftKey && key === "n") {
+        a.showProjects();
+        return take();
+      }
+      if (ctrl && e.shiftKey && key === "l") {
+        a.toggleSidebar();
+        return take();
+      }
+      if (ctrl && e.shiftKey && key === "j") {
+        if (window.innerWidth <= 980) a.setToolsOpen(false);
+        setThreadsOpen(true);
+        requestAnimationFrame(() => bus.emit("thread:search", undefined));
+        return take();
+      }
       // Zoom and tab selection go by physical key so they survive non-US layouts.
       if (ctrl) {
         if (e.code === "Equal" || e.code === "NumpadAdd") {
@@ -3710,7 +3275,7 @@ export default function App() {
           return take();
         }
         if (e.shiftKey && (e.code === "BracketRight" || e.code === "BracketLeft")) {
-          a.cyclePane(e.code === "BracketRight" ? 1 : -1);
+          a.cycleTab(e.code === "BracketRight" ? 1 : -1);
           return take();
         }
         if (e.key === "Tab") {
@@ -3793,29 +3358,18 @@ export default function App() {
       if (ctrl && e.shiftKey) {
         switch (key) {
           case "d":
-            if (activeLeaf) a.splitPane(activeLeaf, "right");
+            if (!e.repeat) a.openSibling("agent");
             return take();
           case "e":
-            if (activeLeaf) a.splitPane(activeLeaf, "bottom");
+          case "t":
+            if (!e.repeat) a.openSibling("terminal");
             return take();
           case "w":
-            if (activeLeaf) void a.closePane(activeLeaf);
-            return take();
-          case "z":
-            if (activeLeaf) a.toggleZoom(activeLeaf);
-            return take();
-          case "b":
-            a.balancePanes();
-            return take();
-          case "t":
-            // Empty tabs without a folder can't run commands — don't spawn more.
-            if (tab?.project) a.newTab(null);
-            return take();
           case "q":
-            if (tab) void a.closeTab(tab.id);
+            if (tab && !homeRef.current) void a.closeTab(tab.id);
             return take();
           case "o":
-            void a.openProject();
+            void a.openProject({ newTab: !!tab?.project });
             return take();
           case "p":
             a.setPaletteOpen(true);
@@ -3823,7 +3377,7 @@ export default function App() {
           case "g":
             // Only a repo has changes to review; in anything else the key does
             // nothing rather than opening an empty panel.
-            if (tab?.project?.is_git) a.setChangesOpen((open) => !open);
+            if (!homeRef.current && tab?.project?.is_git) a.setChangesOpen((open) => !open);
             return take();
           case "x":
             a.setToolsOpen((open) => !open);
@@ -3855,19 +3409,6 @@ export default function App() {
         }
       }
 
-      if (e.altKey && !ctrl) {
-        const map: Record<string, "left" | "right" | "up" | "down"> = {
-          arrowleft: "left",
-          arrowright: "right",
-          arrowup: "up",
-          arrowdown: "down",
-        };
-        const direction = map[key];
-        if (direction) {
-          a.focusDirection(direction);
-          return take();
-        }
-      }
     };
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -3875,12 +3416,13 @@ export default function App() {
   }, []);
 
   // A paste nobody claimed — the keystroke arrived while the focus sat on the
-  // tab strip, a pane header or the body, so it never reached a terminal. xterm
+  // sidebar or the body, so it never reached a terminal. xterm
   // stops propagation on the pastes it does handle, so anything that gets this
   // far belongs to the active terminal by default.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (isTextField(e.target)) return;
+      if (homeRef.current || settingsActiveRef.current || dailyLockedRef.current || isTextField(e.target) ||
+          document.querySelector("dialog[open]")) return;
       const text = e.clipboardData?.getData("text/plain");
       if (!text) return;
       const tab = actionsRef.current.currentTab();
@@ -3900,21 +3442,30 @@ export default function App() {
     const activeLeaf = tab?.activeLeaf ?? null;
     const actions: PaletteAction[] = [
       {
-        id: "project.open",
-        group: "Project",
-        title: "Open project folder in this tab…",
-        subtitle: "Each tab has its own project",
-        hint: "Ctrl+Shift+O",
-        run: () => void openProject(),
+        id: "threads.new", group: "Project", title: "Choose a project", hint: "Ctrl+Shift+N",
+        run: showProjects,
       },
       {
-        id: "project.open.tab",
+        id: "threads.history", group: "Project", title: "Resume a conversation",
+        run: () => setLauncher({ mode: "history", path: project?.path }),
+      },
+      {
+        id: "threads.view", group: "View", title: "Toggle thread sidebar", hint: "Ctrl+Shift+L",
+        run: toggleSidebar,
+      },
+      {
+        id: "project.open",
         group: "Project",
-        title: "Open project folder in a new tab…",
-        run: () => void openProject({ newTab: true }),
+        title: "Open project folder…",
+        hint: "Ctrl+Shift+O",
+        run: () => void openProject({ newTab: !!project }),
       },
       ...(project?.is_git
         ? [
+            {
+              id: "git.worktree", group: "Git", title: "Create a Git worktree", subtitle: project.path,
+              run: () => setLauncher({ mode: "worktree", path: project.path }),
+            },
             {
               id: "git.changes",
               group: "Git",
@@ -3927,79 +3478,30 @@ export default function App() {
             },
           ]
         : []),
-      ...(project
-        ? [{ id: "tab.new", group: "Tab", title: "New tab", hint: "Ctrl+Shift+T", run: () => newTab(null) }]
-        : []),
       {
-        id: "tab.close",
-        group: "Tab",
-        title: "Close tab",
-        hint: "Ctrl+Shift+Q",
-        run: () => {
-          if (tab) void closeTab(tab.id);
-        },
+        id: "threads.same", group: "Project", title: "New thread with the same agent",
+        hint: "Ctrl+Shift+D", run: () => openSibling("agent"),
       },
       {
-        id: "pane.right",
-        group: "Pane",
-        title: "Split right",
-        hint: "Ctrl+Shift+D",
-        run: () => activeLeaf && splitPane(activeLeaf, "right"),
+        id: "threads.terminal", group: "Project", title: "New terminal in this folder",
+        hint: "Ctrl+Shift+E", run: () => openSibling("terminal"),
       },
-      {
-        id: "pane.down",
-        group: "Pane",
-        title: "Split down",
-        hint: "Ctrl+Shift+E",
-        run: () => activeLeaf && splitPane(activeLeaf, "bottom"),
-      },
-      {
-        id: "pane.left",
-        group: "Pane",
-        title: "Split left",
-        run: () => activeLeaf && splitPane(activeLeaf, "left"),
-      },
-      {
-        id: "pane.up",
-        group: "Pane",
-        title: "Split up",
-        run: () => activeLeaf && splitPane(activeLeaf, "top"),
-      },
-      {
-        id: "pane.zoom",
-        group: "Pane",
-        title: "Toggle pane zoom",
-        hint: "Ctrl+Shift+Z",
-        run: () => activeLeaf && toggleZoom(activeLeaf),
-      },
-      {
-        id: "pane.balance",
-        group: "Pane",
-        title: "Even out panes",
-        hint: "Ctrl+Shift+B",
-        run: balancePanes,
-      },
-      {
-        id: "pane.close",
-        group: "Pane",
-        title: "Close pane",
-        hint: "Ctrl+Shift+W",
-        run: () => {
-          if (activeLeaf) void closePane(activeLeaf);
-        },
+      ...(!home ? [{
+        id: "threads.close", group: "Project", title: "Close thread", hint: "Ctrl+Shift+W",
+        run: () => { if (tab) void closeTab(tab.id); },
       },
       {
         id: "pane.search",
-        group: "Pane",
+        group: "Project",
         title: "Find in terminal",
         hint: "Ctrl+Shift+F",
-        run: () => activeLeaf && bus.emit("pane:search", { leafId: activeLeaf }),
-      },
+        run: () => { if (activeLeaf) bus.emit("pane:search", { leafId: activeLeaf }); },
+      }] : []),
       {
         id: "view.tools",
         group: "View",
         title: toolsOpen ? "Hide the tools panel" : "Show the tools panel",
-        subtitle: "Project explorer beside the grid",
+        subtitle: "Project files, shortcuts and utilities",
         hint: "Ctrl+Shift+X",
         run: () => setToolsOpen((open) => !open),
       },
@@ -4086,8 +3588,8 @@ export default function App() {
         actions.push({
           id: `shell.tab.${info.id}`,
           group: "Shell",
-          title: `New tab with ${info.label}`,
-          run: () => newTab(info.id),
+          title: `New terminal with ${info.label}`,
+          run: () => openSibling("terminal", info.id),
         });
       }
     }
@@ -4098,63 +3600,49 @@ export default function App() {
         group: "Recent",
         title: basename(path),
         subtitle: path,
-        run: () => void applyProject(path),
-      });
-      actions.push({
-        id: `recent.tab.${path}`,
-        group: "Recent",
-        title: `${basename(path)} in a new tab`,
-        subtitle: path,
-        run: () => void applyProject(path, { newTab: true }),
+        run: () => void applyProject(path, { newTab: !!project }),
       });
     }
 
-    tabs.forEach((t, i) => {
+    // Shortcut numbers reflect the visible Inbox at palette opening, but
+    // the palette can still locate a thread outside the current filter.
+    const shortcuts = new Map(inboxNavigation(orderedTabs, inboxOrder.current)
+      .slice(0, 9).map((tab, i) => [tab.id, "Ctrl+" + (i + 1)]));
+    orderedTabs.forEach((t) => {
       actions.push({
         id: `goto.tab.${t.id}`,
         group: "Go to",
-        title: `Tab: ${t.title}`,
-        hint: i < 9 ? `Ctrl+${i + 1}` : undefined,
+        title: t.root.kind === "leaf" ? threadName(t, t.root.term) : t.title,
+        subtitle: t.project?.path,
+        hint: shortcuts.get(t.id),
         run: () => selectTab(t.id),
       });
     });
 
-    if (tab) {
-      for (const node of leaves(tab.root)) {
-        const meta = terminals.getMeta(node.term);
-        actions.push({
-          id: `goto.pane.${node.id}`,
-          group: "Go to",
-          title: `Pane: ${meta?.title || meta?.shellLabel || "terminal"}`,
-          subtitle: meta?.cwd ?? undefined,
-          run: () => activatePane(node.id),
-        });
-      }
-    }
-
     return actions;
   }, [
-    activatePane,
     activeTabId,
+    home,
+    showProjects,
     applyFontSize,
     applyProject,
-    balancePanes,
     changes.stats,
-    closePane,
     closeTab,
     customAgentUi,
     highlight,
     inputMode,
-    newTab,
+    openSibling,
     openProject,
     recents,
     shells,
-    splitPane,
     tabs,
+    orderedTabs,
+    inboxOrder,
+    paletteOpen,
     toggleCustomAgentUi,
     toggleHighlight,
     toggleInputMode,
-    toggleZoom,
+    toggleSidebar,
     toolsOpen,
     updater.channel,
     updater.check,
@@ -4163,24 +3651,8 @@ export default function App() {
 
   // --------------------------------------------------------------- render
 
-  const paneCounts = useMemo(
-    () => Object.fromEntries(tabs.map((t) => [t.id, leaves(t.root).length])),
-    [tabs],
-  );
-  const workingAgentTabIds = useMemo(
-    () =>
-      new Set(
-        tabs
-          .filter((tab) =>
-            leaves(tab.root).some((node) => workingAgentTermIds.has(node.term)),
-          )
-          .map((tab) => tab.id),
-      ),
-    [tabs, workingAgentTermIds],
-  );
   const agentTargets = useMemo<AgentTarget[]>(() => {
-    if (!activeTab) return [];
-    return leaves(activeTab.root).flatMap((node, index) => {
+    return tabs.flatMap(tab => leaves(tab.root).flatMap(node => {
       if (!workingAgentTermIds.has(node.term)) return [];
       const session = agentSessions.get(node.term);
       const meta = terminals.getMeta(node.term);
@@ -4190,42 +3662,14 @@ export default function App() {
         {
           termId: node.term,
           label,
-          detail: meta?.title || `Pane ${index + 1}`,
+          detail: threadName(tab, node.term),
         },
       ];
-    });
-  }, [activeTab, workingAgentTermIds]);
-  const unreadCounts = useMemo(
-    () =>
-      Object.fromEntries(
-        tabs.map((tab) => [
-          tab.id,
-          leaves(tab.root).filter((node) => unreadTermIds.has(node.term)).length,
-        ]),
-      ),
-    [tabs, unreadTermIds],
-  );
-  const exitedTabIds = new Set(tabs.filter((tab) =>
-    leaves(tab.root).some((node) => exitedTermIds.has(node.term) &&
-      (unreadTermIds.has(node.term) || completionFlashes.has(node.term))),
-  ).map((tab) => tab.id));
-  const completionReviewFlashes = useMemo(
-    () =>
-      Object.fromEntries(
-        tabs.flatMap((tab) => {
-          const flash = leaves(tab.root)
-            .map((node) => completionFlashes.get(node.term))
-            .filter((candidate): candidate is CompletionFlash => candidate?.kind === "review")
-            .sort((a, b) => b.key - a.key)[0];
-          return flash ? [[tab.id, flash.key]] : [];
-        }),
-      ),
-    [completionFlashes, tabs],
-  );
-
+    }));
+  }, [tabs, workingAgentTermIds]);
   const browseActiveProject = useCallback(() => {
     const tab = currentTab();
-    if (tab) void openProject({ tabId: tab.id });
+    if (tab) void openProject(homeRef.current ? { newTab: true } : { tabId: tab.id });
   }, [currentTab, openProject]);
   const pickActiveProject = useCallback(
     (path: string) => {
@@ -4238,8 +3682,10 @@ export default function App() {
     const tab = currentTab();
     if (!tab) return null;
     return {
-      name: `${tab.title} layout`,
+      name: `${tab.title} preset`,
       root: captureLayout(tab.root, (term) => {
+        const session = agentSessions.get(term);
+        if (session) return session.program;
         const meta = terminals.getMeta(term);
         if (meta?.agent) return meta.agent;
         const history = terminals.localHistory(term);
@@ -4247,181 +3693,56 @@ export default function App() {
       }),
     };
   }, [currentTab]);
-  const openLayoutTemplate = useCallback(
-    async (layout: LayoutTemplate) => {
-      const source = currentTab();
-      if (!source?.project) return;
-      const termsToReplace = leaves(source.root).map((node) => node.term);
-      const hasRunningProcesses = await terminals.anyHasCloseBlockingWork(termsToReplace);
-      const ok = await confirmCloseRunning({
-        title: "Replace current layout?",
-        message: hasRunningProcesses
-          ? `This will replace every pane in "${source.title}" and end any running processes. The tab name and folder will stay the same.`
-          : `This will replace every pane in "${source.title}". The tab name and folder will stay the same.`,
-        confirmLabel: "Yes, replace",
-      });
-      if (!ok) return;
+  const openLayoutTemplate = useCallback((layout: LayoutTemplate) => {
+    const project = currentTab()?.project;
+    if (!project || dailyLockedRef.current) return;
+    const batch = templateCommands(layout.root).map((command, index): Tab => {
+      const term = createTerm({ cwd: project.path, command });
+      const root = leaf(term);
+      terminals.restore(term, spawnFor(term));
+      return {
+        id: uid("tab"), title: layout.name + " " + (index + 1), root,
+        activeLeaf: root.id, zoomedLeaf: null, project,
+      };
+    });
+    if (!batch.length) return;
+    setTabs(prev => [...prev, ...batch]);
+    showThread(batch[0].id);
+  }, [createTerm, currentTab, spawnFor, showThread]);
 
-      const latest = currentTab();
-      if (!latest?.project || latest.id !== source.id) return;
-      const root = instantiateLayout(layout.root, (command) =>
-        leaf(createTerm({ cwd: latest.project?.path ?? null, command })),
-      );
-      const first = leaves(root)[0];
-      for (const node of leaves(latest.root)) {
-        releaseTerm(node.term);
-      }
-      updateTab(latest.id, (tab) => ({
-        ...tab,
-        root,
-        activeLeaf: first.id,
-        zoomedLeaf: null,
-      }));
-    },
-    [createTerm, currentTab, releaseTerm, updateTab],
-  );
-  const splitAt = useCallback(
-    (leafId: string, zone: "right" | "bottom") => splitPane(leafId, zone),
-    [splitPane],
-  );
-  const closePaneById = useCallback((id: string) => void closePane(id), [closePane]);
-
-  const shared = useMemo<PaneTreeShared>(
-    () => ({
-      activeLeaf: activeTab?.activeLeaf ?? "",
-      drag,
-      spawnFor,
-      highlight,
-      // Tracking still runs; the setting only hides the rose chrome.
-      unreadTerms: completionHighlights ? unreadTermIds : NO_UNREAD_TERMS,
-      completionFlashes: completionHighlights ? completionFlashes : NO_COMPLETION_FLASHES,
-      paneMotion,
-      project,
-      recents,
-      onBrowseProject: browseActiveProject,
-      onPickProject: pickActiveProject,
-      zoomedLeaf: activeTab?.zoomedLeaf ?? null,
-      onActivate: activatePane,
-      onReview: acknowledgeTerm,
-      onPaneMotionEnd: finishPaneMotion,
-      onSplit: splitAt,
-      onClose: closePaneById,
-      onToggleZoom: toggleZoom,
-      agentTargets,
-      highlightedAgentTermId,
-      onAgentTargetHover: setHighlightedAgentTermId,
-      scheduledSends,
-      timedSends,
-      onScheduleSend: scheduleSend,
-      onCancelSchedule: cancelSchedule,
-      onScheduleTimedSend: scheduleTimedSend,
-      onCancelTimedSend: cancelTimedSend,
-      onBeforeSubmit: beforeScheduledSubmit,
-      onStartDrag,
-      onResize: resizeSplitSizes,
-    }),
-    [
-      activeTab?.activeLeaf,
-      activeTab?.zoomedLeaf,
-      acknowledgeTerm,
-      agentTargets,
-      highlightedAgentTermId,
-      activatePane,
-      beforeScheduledSubmit,
-      browseActiveProject,
-      cancelSchedule,
-      cancelTimedSend,
-      closePaneById,
-      completionFlashes,
-      finishPaneMotion,
-      paneMotion,
-      completionHighlights,
-      drag,
-      highlight,
-      onStartDrag,
-      pickActiveProject,
-      project,
-      recents,
-      resizeSplitSizes,
-      scheduleSend,
-      scheduleTimedSend,
-      scheduledSends,
-      timedSends,
-      spawnFor,
-      splitAt,
-      toggleZoom,
-      unreadTermIds,
-    ],
-  );
-
-  const tabProjects = useMemo(
-    () => ({
-      recents,
-      setFor: (tabId: string, path: string) => void applyProject(path, { tabId }),
-      browseFor: (tabId: string) => void openProject({ tabId }),
-    }),
-    [applyProject, openProject, recents],
-  );
-
-  const zoomedNode =
-    activeTab?.zoomedLeaf ? findLeaf(activeTab.root, activeTab.zoomedLeaf) : null;
-  const activeTerm = activeTab ? (findLeaf(activeTab.root, activeTab.activeLeaf)?.term ?? null) : null;
+  const observeActive = useCallback((notify: () => void) => {
+    if (!activeTerm) return () => {};
+    const offAgent = agentSessions.subscribe(activeTerm, notify);
+    const offTerminal = terminals.subscribeSession(activeTerm, notify);
+    return () => { offAgent(); offTerminal(); };
+  }, [activeTerm]);
+  const activeTitle = useSyncExternalStore(observeActive, () => {
+    if (!activeTerm || !activeTab) return "";
+    const agent = agentSessions.get(activeTerm);
+    const meta = terminals.getMeta(activeTerm);
+    return threadTitle(activeTab, agent?.items.find(item => item.kind === "user")?.text,
+      agent?.label ?? meta?.agent, meta?.shellLabel);
+  });
   const activeWindowColor =
-    tintWorkspaceWithTabColor && !settingsActive && !dailyLocked
-      ? tabColorHex(activeTab?.color) ?? tabColorHex(activeTab?.group?.color)
+    tintWorkspaceWithTabColor && !home && !settingsActive && !dailyLocked
+      ? tabColorHex(projectColor)
       : null;
 
   useEffect(() => {
-    const create = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        projectId: string;
-        command: string;
-        terminalId?: string | null;
-        deviceId?: string | null;
-      }>).detail;
-      const openSplit = (attempt = 0) => {
-        const source = tabsRef.current.find((tab) => tab.id === detail.projectId);
-        if (!source?.project) return;
-        const term = splitPane(source.activeLeaf, "right", {
-          tabId: source.id,
-          cwd: source.project.path,
-          command: detail.command.trim() || null,
-          termId: detail.terminalId ?? null,
-          immediate: true,
-          // A phone asked for a visible split, so leave pane fullscreen mode.
-          revealSplit: true,
-        });
-        if (!term && paneMotionRef.current && attempt < 3) {
-          window.setTimeout(() => openSplit(attempt + 1), PANE_MOTION_MS + 100);
-          return;
-        }
-        if (term) {
-          if (detail.deviceId) {
-            mobileFocusedTerminalsRef.current.set(detail.deviceId, term);
-          }
-          selectTab(source.id);
-          window.dispatchEvent(new Event("duckweed:mobile-workspace-refresh"));
-        }
-      };
-      openSplit();
-    };
     const close = (event: Event) => {
       const terminalId = (event as CustomEvent<{ terminalId: string }>).detail.terminalId;
       const owner = tabsRef.current.find((tab) => leaves(tab.root).some((node) => node.term === terminalId));
-      const leaf = owner && leaves(owner.root).find((node) => node.term === terminalId);
-      if (owner && leaf) void closePane(leaf.id, { tabId: owner.id });
+      if (owner) void closeTab(owner.id);
     };
-    window.addEventListener("duckweed:mobile-create-terminal", create);
     window.addEventListener("duckweed:mobile-close-terminal", close);
     return () => {
-      window.removeEventListener("duckweed:mobile-create-terminal", create);
       window.removeEventListener("duckweed:mobile-close-terminal", close);
     };
-  }, [closePane, selectTab, splitPane]);
+  }, [closeTab]);
 
   return (
     <div
-      className={`app${activeWindowColor ? " has-tab-color" : ""}${
+      className={`app thread-view${home ? " projects-view" : ""}${sidebarVisible ? " sidebar-visible" : ""}${activeWindowColor ? " has-tab-color" : ""}${
         dailyLocked ? " is-daily-locked" : ""
       }`}
       style={
@@ -4431,57 +3752,63 @@ export default function App() {
       }
     >
       <TitleBar
+        threadsOpen={sidebarVisible}
+        onToggleThreads={toggleSidebar}
         settingsActive={settingsActive}
         onOpenSettings={openSettings}
-        toolsOpen={toolsOpen}
-        toolsActive={openChecklistItems > 0 || powerScheduleActive || sharedPortActive}
-        onToggleTools={() => setToolsOpen((open) => !open)}
         locked={dailyLocked}
       >
-        <TabStrip
-          tabs={tabs}
-          activeTabId={activeTabId}
-          paneCounts={paneCounts}
-          workingTabIds={workingAgentTabIds}
-          unreadCounts={unreadCounts}
-          exitedTabIds={exitedTabIds}
-          completionReviewFlashes={completionReviewFlashes}
-          completionHighlights={completionHighlights}
-          drag={drag}
-          projects={tabProjects}
-          allowNewTab={!!project}
-          onSelect={selectTab}
-          onClose={(id) => void closeTab(id)}
-          onCloseOthers={(id) => void closeOtherTabs(id)}
-          onNew={newTab}
-          onReorder={reorderTabs}
-          onRename={(id, title) => updateTab(id, (t) => ({ ...t, title }))}
-          onPin={pinTab}
-          onColor={colorTab}
-          onIcon={iconTab}
-          onGroup={(ids, group) => setTabs((prev) => assignTabGroup(prev, ids, group))}
-          onUpdateGroup={(id, patch) => setTabs((prev) => updateTabGroup(prev, id, patch))}
-          settingsOpen={settingsTabOpen}
-          settingsActive={settingsActive}
-          settingsIndex={settingsTabIndex}
-          onSelectSettings={openSettings}
-          onCloseSettings={closeSettings}
-        />
+        {settingsActive ? (
+          <button className="thread-btn settings-back" title="Back to workspace (Esc)" onClick={closeSettings}>
+            <ThreadIcon name="back" />Back to workspace
+          </button>
+        ) : activeTab && activeTerm && (
+          <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects} changes={changes.stats}
+            color={tabColorHex(projectColor)} scheduled={timedSends.has(activeTerm) || scheduledSends.has(activeTerm)}
+            onChanges={() => setChangesOpen(true)}
+            onTerminal={() => openSibling("terminal")}
+            toolsOpen={toolsOpen} toolsActive={openChecklistItems > 0 || powerScheduleActive || sharedPortActive}
+            onTools={() => setToolsOpen(open => !open)} />
+        )}
       </TitleBar>
 
       {/* The dock shares the row with the grid rather than covering it, so a
           folder can be read while a command is still running. */}
+      {appearance.editing && <ProjectEditor path={appearance.editing}
+        initial={appearance.saved.get(projectKey(appearance.editing))}
+        color={colors[projectKey(appearance.editing)]}
+        onClose={() => appearance.edit(null)}
+        onSave={(name, icon, color) => {
+          if (!appearance.editing) return;
+          changeColor(appearance.editing, color);
+          appearance.save(appearance.editing, name, icon);
+        }} />}
       <div className="workbench">
-        {toolsMounted && (
+        {sidebarVisible && (
+          <ThreadSidebar projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}
+            active={home ? null : activeTerm}
+            onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
+              () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
+            highlighted={highlightedAgentTermId} onRename={(id, title) => updateTab(id, t => ({ ...t, title }))}
+            unread={unreadTermIds} reviews={reviews} inboxOrder={inboxOrder} working={workingAgentTermIds}
+            scheduled={scheduledSends} timed={timedSends}
+            onPin={pinTab} onClose={id => void closeTab(id)}
+            onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
+            onCommands={() => setPaletteOpen(true)}
+            onPower={() => { setSettingsActive(false); setToolsSection("power"); setToolsOpen(true); }}
+            power={powerScheduleActive} schedule={scheduleTimedSend} onCancel={cancelTimedSend} onCancelAfter={cancelSchedule} />
+        )}
+        {toolsMounted && !settingsActive && (
           <div
             className={`tools-motion${toolsVisible ? " is-open" : ""}`}
             style={{ "--tools-width": `${toolsWidth}px` } as CSSProperties}
             aria-hidden={!toolsVisible}
           >
             <ToolsPanel
-              project={project}
+              right
+              project={displayProject}
               tabId={activeTab?.id ?? null}
-              tabTitle={activeTab?.title ?? ""}
+              tabTitle={activeTitle}
               width={toolsWidth}
               onWidth={setToolsWidth}
               onClose={() => setToolsOpen(false)}
@@ -4496,7 +3823,7 @@ export default function App() {
               getCurrentLayoutDraft={getCurrentLayoutDraft}
               onOpenLayout={openLayoutTemplate}
               stats={toolStats}
-              ownerNames={portOwnerNames}
+              ownerNames={portOwnerNames} otherOwners={otherPortOwners}
               onPortsSnapshot={observePorts}
               section={toolsSection}
               onSection={setToolsSection}
@@ -4505,14 +3832,9 @@ export default function App() {
         )}
 
         <main className="workspace">
-          {/* Keep Settings mounted while its tab exists so scroll position is
-              preserved natively when switching to a terminal tab and back. */}
-          {settingsTabOpen && (
-            <div
-              className={`settings-host${settingsActive ? " is-active" : ""}`}
-              aria-hidden={!settingsActive}
-            >
-              <SettingsMenu
+          {settingsActive && (
+            <div className="settings-host is-active">
+              <SettingsMenu projectSettings={projectSettings}
                 active={settingsActive}
                 fontSize={fontSize}
                 inputMode={inputMode}
@@ -4604,46 +3926,40 @@ export default function App() {
             workbenchStartedRef.current &&
             (!booted ? (
               <div className="booting">starting shell…</div>
-            ) : zoomedNode && activeTab ? (
-              <PaneTree node={zoomedNode} shared={shared} />
-            ) : activeTab ? (
-              <PaneTree node={activeTab.root} shared={shared} />
+            ) : home ? (
+              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors} onOpen={path => openDirect({ path, agent: null })}
+                onBrowse={() => void openProject({ newTab: true }).catch(reportOpenError)}
+                busy={openingProject} error={threadError} />
+            ) : activeNode ? (
+              <TerminalPane key={activeNode.term} node={activeNode} active={!dailyLocked}
+                spawn={spawnFor(activeNode.term)} highlight={highlight}
+                completionFlash={completionHighlights ? completionFlashes.get(activeNode.term) ?? null : null}
+                unread={unreadTermIds.has(activeNode.term)}
+                project={displayProject} recents={recents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
+                onNewThread={() => openSibling("agent")}
+                onReview={() => reviewTerm(activeNode.term)}
+                agentTargets={agentTargets} onAgentTargetHover={setHighlightedAgentTermId}
+                scheduledSend={scheduledSends.get(activeNode.term) ?? null}
+                timedMessages={timedSends.get(activeNode.term) ?? []}
+                onScheduleSend={scheduleSend} onCancelSchedule={cancelSchedule}
+                onScheduleTimedSend={scheduleTimedSend} onCancelTimedSend={cancelTimedSend}
+                onBeforeSubmit={beforeScheduledSubmit} />
             ) : null)}
         </main>
-
-        {/* The switcher only exists while a pane is zoomed: it stands in for the
-            splits that fullscreen just hid. */}
-        {zoomRailMounted && (
-          <div
-            className={`zoom-rail-motion${zoomRailVisible ? " is-open" : ""}`}
-            aria-hidden={!zoomRailVisible}
-          >
-            <ZoomRail
-              entries={railEntries}
-              zoomedLeaf={zoomedLeafId}
-              workingTerms={workingAgentTermIds}
-              unreadTerms={completionHighlights ? unreadTermIds : NO_UNREAD_TERMS}
-              onSelect={selectZoomTarget}
-              onReorder={reorderZoomTarget}
-              onTogglePin={toggleZoomTargetPin}
-              onExit={exitZoom}
-            />
-          </div>
-        )}
       </div>
 
-      <StatusBar
-        project={project}
-        paneCount={activeTab ? leaves(activeTab.root).length : 0}
-        tabCount={tabs.length}
+      {!settingsActive && !home && threadError && <div role="alert" className="thread-open-error">
+        {threadError}
+        <button className="thread-btn" aria-label="Dismiss" onClick={() => setThreadError(null)}><ThreadIcon name="close" /></button>
+      </div>}
+      {!settingsActive && !home && <StatusBar
+        project={displayProject}
         activeTerm={activeTerm}
         fontSize={fontSize}
         onFontSize={applyFontSize}
         updater={updater}
-        changes={changes.stats}
-        onOpenChanges={() => setChangesOpen(true)}
         onProjectRefresh={() => void refreshProject(activeTab?.id)}
-      />
+      />}
 
       {dailyLocked && (
         <DailyLimitLockout
@@ -4654,17 +3970,11 @@ export default function App() {
         />
       )}
 
-      {drag && (
-        <div className="drag-ghost">
-          <span className="pane-grip" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          {drag.label}
-        </div>
+      {launcher && !dailyLocked && (
+        <ThreadLauncher request={launcher} enabled={customAgentUi} onStart={startThread}
+          projects={projectPaths}
+          onClose={() => setLauncher(null)} />
       )}
-
       {paletteOpen && <CommandPalette actions={paletteActions} onClose={() => setPaletteOpen(false)} />}
 
       {changesOpen && project?.is_git && (

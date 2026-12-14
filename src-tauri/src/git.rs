@@ -168,6 +168,29 @@ pub fn branches(path: &str) -> Result<Branches, String> {
     })
 }
 
+/// Isolate a new thread without switching the current checkout or copying
+/// uncommitted files. Both the sibling directory and the branch must be new.
+pub fn create_worktree(path: &str, name: &str) -> Result<crate::project::ProjectInfo, String> {
+    if name.is_empty()
+        || name.len() > 60
+        || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err("Use a short name with letters, numbers, dashes or underscores.".into());
+    }
+    let top = git_read(Path::new(path), &["rev-parse", "--show-toplevel"])?;
+    let repo = Path::new(top.trim_end_matches(['\r', '\n']));
+    let base = repo.file_name().and_then(|s| s.to_str()).ok_or("Missing repository name.")?;
+    let destination = repo.with_file_name(format!("{base}-{name}"));
+    if destination.symlink_metadata().is_ok() {
+        return Err(format!("{} already exists. Choose another name.", destination.display()));
+    }
+    let target = destination.to_str().ok_or("Invalid worktree path.")?;
+    let branch = format!("duckweed/{name}");
+    git(repo, &["worktree", "add", "-b", &branch, "--", target, "HEAD"])?;
+    crate::project::info(target)
+}
+
 pub fn checkout(path: &str, branch: &str) -> Result<(), String> {
     let dir = Path::new(path);
     if !dir.is_dir() {
@@ -906,6 +929,25 @@ mod tests {
             // leftover temp folder is not worth failing a green test over.
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn thread_worktree_isolated_from_uncommitted_changes() {
+        let repo = TempRepo::new("thread-worktree");
+        repo.write("test.txt", "committed");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "initial"]);
+        repo.write("test.txt", "local");
+        for bad in ["", "../outside", "a/b", "-b", ".git", "bad name"] {
+            assert!(create_worktree(repo.path(), bad).is_err());
+        }
+        let name = uuid::Uuid::new_v4().to_string();
+        let tree = create_worktree(repo.path(), &name).unwrap();
+        assert_eq!(tree.branch.unwrap(), format!("duckweed/{name}"));
+        assert_eq!(std::fs::read_to_string(Path::new(&tree.path).join("test.txt")).unwrap(), "committed");
+        assert_eq!(std::fs::read_to_string(repo.dir.join("test.txt")).unwrap(), "local");
+        assert!(create_worktree(repo.path(), &name).is_err());
+        repo.git(&["worktree", "remove", &tree.path]);
     }
 
     fn numbered(count: usize) -> String {

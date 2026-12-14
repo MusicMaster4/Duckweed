@@ -55,6 +55,9 @@ class CryptoTest {
                     "path":"C:/duckweed",
                     "branch":"main",
                     "color":"#7BE05A",
+                    "icon":"rocket",
+                    "pinned":true,
+                    "available":true,
                     "terminals":[{
                       "id":"terminal",
                       "title":"Codex",
@@ -66,6 +69,9 @@ class CryptoTest {
                       "terminalColumns":120,
                       "terminalRows":32,
                       "terminalOutput":"Codex ready",
+                      "pinned":true,
+                      "inbox":true,
+                      "unreadOnDesktop":false,
                       "conversation":[],
                       "permission":null
                     }]
@@ -79,6 +85,12 @@ class CryptoTest {
         val project = snapshot!!.projects.single()
         val terminal = project.terminals.single()
         assertEquals("#7BE05A", project.color)
+        assertEquals("rocket", project.icon)
+        assertEquals(true, project.pinned)
+        assertEquals(true, project.available)
+        assertEquals(true, terminal.pinned)
+        assertEquals(true, terminal.inbox)
+        assertEquals(false, terminal.unreadOnDesktop)
         assertEquals("terminal", terminal.mode)
         assertEquals(120, terminal.terminalColumns)
         assertEquals(32, terminal.terminalRows)
@@ -94,6 +106,26 @@ class CryptoTest {
         assertEquals(88.0, usage.limits.single().projectedPercent!!, 0.001)
         assertEquals(1_803_600_000_000L, usage.limits.single().runsOutAt)
         assertEquals("recent", usage.limits.single().basis)
+    }
+
+    @Test
+    fun workspaceOnlyAcceptsCompleteCommandRejectionsForItsOwnPairing() {
+        val payload = JSONObject(
+            """
+            {
+              "kind":"workspace", "projects":[],
+              "rejectedCommands":[
+                {"deviceId":"pair","commandId":"id1","reason":"This thread closed."},
+                {"deviceId":"other","commandId":"id2","reason":"Wrong phone."},
+                {"deviceId":"pair","commandId":"id3"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val snapshot = Crypto.parseWorkspace("pair", payload)!!
+        assertEquals(listOf(RejectedCommand("pair", "id1", "This thread closed.")), snapshot.rejectedCommands)
+        payload.remove("rejectedCommands")
+        assertEquals(emptyList<RejectedCommand>(), Crypto.parseWorkspace("pair", payload)!!.rejectedCommands)
     }
 
     @Test
@@ -140,7 +172,12 @@ class CryptoTest {
             ),
         )
 
-        val activity = snapshot!!.projects.single().terminals.single().activity.single()
+        val project = snapshot!!.projects.single()
+        assertEquals(null, project.icon)
+        assertEquals(null, project.available)
+        assertEquals(false, project.pinned)
+        assertEquals(null, project.terminals.single().inbox)
+        val activity = project.terminals.single().activity.single()
         assertEquals("git diff -- app.kt", activity.command)
         assertEquals("app.kt", activity.changes.single().path)
         assertEquals(2, activity.changes.single().insertions)

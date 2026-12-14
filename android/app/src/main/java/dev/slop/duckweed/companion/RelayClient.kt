@@ -148,12 +148,15 @@ object RelayClient {
         attachments: List<MobileImageAttachment> = emptyList(),
         commandId: String = UUID.randomUUID().toString(),
         sentAt: Long = System.currentTimeMillis(),
+        expectedMode: String,
     ): SentCommand {
+        require(expectedMode == "conversation" || expectedMode == "terminal")
         require(attachments.size <= 1) { "Only one image can be sent at a time." }
         return sendEncryptedCommand(
             credentials,
             JSONObject()
                 .put("kind", "input")
+                .put("expectedMode", expectedMode)
                 .put("projectId", projectId)
                 .put("terminalId", terminalId)
                 .put("text", text)
@@ -244,6 +247,7 @@ object RelayClient {
         projectId: String,
         command: String,
         terminalId: String? = null,
+        commandId: String = UUID.randomUUID().toString(),
     ): SentCommand = sendEncryptedCommand(
         credentials,
         JSONObject()
@@ -253,6 +257,7 @@ object RelayClient {
             .apply {
                 if (!terminalId.isNullOrBlank()) put("terminalId", terminalId)
             },
+        commandId,
     )
 
     fun closeTerminal(

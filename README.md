@@ -7,11 +7,11 @@
 ### A cross-platform local terminal workspace for vibe coding
 
 Open a folder and start working. Duckweed keeps real shells, coding agents, Git
-context, diffs, tabs, and panes in one place across Windows, macOS, and Linux.
+context, diffs, and conversations together across Windows, macOS, and Linux.
 There is no Duckweed account to create, no cloud workspace to set up, and
 nothing to sync before your first command.
 
-Launch several coding agents side by side in the same window. Duckweed gives
+Run several coding agents in parallel in one window. Duckweed gives
 each one a dedicated interface for conversations, tool calls, plans,
 permissions, and file changes, without taking away the terminal when you need
 it.
@@ -30,8 +30,8 @@ it.
 
 <br /><br />
 
-<a href="docs/images/duckweed-welcome.png">
-  <img src="docs/images/duckweed-welcome.png" alt="Duckweed ready to open a local project" width="100%" />
+<a href="docs/images/duckweed-threads.png">
+  <img src="docs/images/duckweed-threads.png" alt="Duckweed thread sidebar and conversation" width="100%" />
 </a>
 
 <br /><br />
@@ -49,43 +49,105 @@ it.
 
 ## Screenshots
 
-These images were captured from the running app with built-in demo content. No
-accounts, credentials, personal paths, or private project data are shown.
+![Recent folders and project groups](docs/images/duckweed-start.png)
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/images/duckweed-command-palette.png">
-        <img src="docs/images/duckweed-command-palette.png" alt="Duckweed command palette with project, pane, and view actions" width="100%" />
-      </a>
-      <br />
-      <sub><strong>Command palette.</strong> Project, pane, terminal, and view actions stay one shortcut away.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/images/duckweed-settings.png">
-        <img src="docs/images/duckweed-settings.png" alt="Duckweed settings showing terminal and agent preferences" width="100%" />
-      </a>
-      <br />
-      <sub><strong>Local settings.</strong> Tune the terminal, agent experience, completion signals, and workspace behavior.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/images/duckweed-agent-codex.png">
-        <img src="docs/images/duckweed-agent-codex.png" alt="Duckweed Codex interface with reasoning, file changes, subagents, and task progress" width="100%" />
-      </a>
-      <br />
-      <sub><strong>Codex interface.</strong> Follow reasoning, diffs, delegated subagents, and plan progress in one timeline.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/images/duckweed-agent-claude.png">
-        <img src="docs/images/duckweed-agent-claude.png" alt="Duckweed Claude Code interface with response, subagents, and task progress" width="100%" />
-      </a>
-      <br />
-      <sub><strong>Claude Code interface.</strong> The same focused workspace adapts to each provider's identity and capabilities.</sub>
-    </td>
-  </tr>
-</table>
+[Settings](docs/images/duckweed-thread-settings.png) opens a separate page. Use
+**Back to workspace** or `Esc` to return to the current thread. The screenshots
+use sample projects and simulated agent responses.
+
+## Project search and privacy
+
+**Settings > Projects** controls two independent features.
+
+- **Index projects in the background** is on by default. Duckweed queues
+  new folders and previously opened projects without a description. It
+  processes one project at a time, starting with your
+  most recent CLI and model at low effort when available. If it fails,
+  Duckweed tries earlier combinations in order of use. Each attempt may
+  consume agent quota. A bounded summary can include folder and module
+  names, filtered README excerpts, dependency names and language counts.
+  The process runs in a separate temporary folder. After all providers fail,
+  Duckweed waits for a manual retry. You can retry or disable indexing in Settings.
+- **Search by meaning across languages** is off by default. Enabling it
+  sends descriptions and search phrases to Qwen3 Embedding 8B via
+  OpenRouter. Charges may apply. The key stays in your system credential
+  store. Remove it or turn the feature off at any time.
+
+Duckweed caches descriptions and search vectors locally. Local search
+matches names, paths, descriptions, programming languages and related terms
+in English, Portuguese and Spanish. A filtered README excerpt can stand in
+until an agent supplies a description. To update one folder, right-click it
+and choose **Refresh description**.
+
+## Thread view
+
+**Projects** keeps every folder you open. Type a name, path or description
+and press Enter, click a folder, or drop a new folder to open a terminal.
+Unavailable folders turn gray and keep their place. Right-click or press
+`Shift+F10` on a folder to open the [project preview](docs/images/duckweed-project-preview.png).
+It shows a description, file counts, open threads, local agent history
+and token ranking. Counts depend on available local records. Antigravity reports conversations without token totals.
+
+Use the **Terminal** selector under the input to choose an installed agent.
+The **Resume a conversation** button searches local history by folder.
+Sending a message to the main agent folds the thread into the sidebar and
+returns you to Projects. The title shimmers while running and turns red when
+an unread result arrives. Shell commands, slash commands and scheduled
+messages keep the current view. Reduced motion skips the transition.
+
+The sidebar remembers your last filter across launches. **Inbox** collects
+approvals, errors and recent completions, including the thread you already
+have open. Arrivals leave the current draft and selection alone. Clicking a
+result clears its red title. Focusing the window or scrolling keeps it unread. If you leave without
+replying, it stays in Inbox for 30 minutes. Sending a reply removes it
+immediately and opens the next visible item, prioritizing unread results.
+When nothing remains, you return to Projects.
+
+Click the folder icon in the sidebar or the edit button in a project preview
+to change its display name, icon and color. Renaming a project leaves the
+folder on disk untouched. You can still search by its path. Hover over a project to
+pin it or close all its open threads. Closing a project stops its sessions and
+cancels linked schedules after one confirmation. Its folder stays in Projects.
+Pinned projects stay first.
+
+Individual thread pins appear above the project groups. Double-click a thread name or press `F2` to rename it.
+
+In an agent conversation, `Ctrl+Shift+D` starts a blank thread using the same
+CLI, model, effort and access settings in the same folder. The original
+conversation keeps its messages, attachments, draft and schedules.
+`Ctrl+Shift+E` opens a terminal in that folder. Both shortcuts also work
+from Projects using the last selected thread. The clock in the title bar
+manages scheduled messages and triggers for the current thread.
+
+On the first launch after upgrading, each saved pane becomes an independent
+thread. The previously focused one keeps the original checklist. Terminal IDs
+stay the same so drafts and scheduled messages follow the right thread.
+
+Use the [model menu](docs/images/duckweed-models.png) to change providers directly. Switching from an existing
+conversation opens a fresh session in the same folder and keeps the original.
+The new draft carries your unsent text and images. Expand **Continue from** to
+review, edit or remove the excerpt before sending. It includes the first request
+and up to four recent messages. Long messages are shortened. Past attachments,
+tool results and reasoning stay out of the excerpt.
+
+**Conversation actions** also offers **Hand off to another agent**. It defaults
+to **Continue**. You can choose **Review** or **Implement**, or send to an open
+conversation in the same folder without replacing its draft.
+
+Choose **Create a Git worktree** in the command palette (`Ctrl+Shift+P`)
+to start from the current commit on a fresh
+`duckweed/<name>` branch in a sibling folder. This leaves uncommitted edits
+in the original checkout. Closing a thread keeps its worktree on disk.
+
+**Follow up** schedules a message for one or more established agent threads.
+Choose when to start and optionally repeat up to 24 times per thread. Delivery
+waits for each conversation to become idle. Missed intervals do not cause a
+burst after sleep. Keep Duckweed open and use **Scheduled** to inspect or
+cancel pending messages. To keep the computer awake until the queue clears,
+enable **Wait for scheduled messages** in **Power watch** before arming it.
+
+![Scheduling a follow-up in two sample threads](docs/images/duckweed-follow-up.png)
+
 
 ## Workspace tools
 
@@ -93,7 +155,7 @@ Coding agents do not work in isolation. You still need to remember the finish
 line, reuse good instructions, keep servers within reach, and decide what should
 happen when a long-running job finishes. Duckweed keeps that surrounding work
 inside a dock that shares the window with your terminals and agents. Open it
-with `Ctrl+Shift+X`, switch tools without covering your panes, and resize it to
+with `Ctrl+Shift+X`, switch tools without covering your conversation, and resize it to
 fit the task.
 
 The captures below use only built-in demo content. The project is intentionally
@@ -101,18 +163,11 @@ unattached, every prompt and checklist item is fictional, and the port IDs and
 addresses are synthetic. No account, local path, repository content, credential,
 or real public tunnel appears in these images.
 
-### Turn a working setup into a reusable layout
+### Start several threads together
 
-Save the current pane arrangement or design a layout from scratch. A layout can
-open plain shells, start a command in each pane, launch a group of Codex or
-Claude agents, or mix them in the same grid. You can keep up to 16 panes in one
-template and optionally make a saved layout the default for restored tabs.
-
-<a href="docs/images/duckweed-tools-layouts.png">
-  <img src="docs/images/duckweed-tools-layouts.png" alt="Duckweed workspace tools showing saved three-pane and four-pane layouts with startup commands" width="100%" />
-</a>
-
-<sub><strong>Saved layouts.</strong> Recreate the workspace and its startup commands instead of rebuilding the same split every session.</sub>
+**Presets** opens up to 16 new threads in the current project. Each entry is a
+shell command or an empty terminal. Existing threads keep running. Saved
+layouts open as presets, in the same order as their original commands.
 
 ### Keep the instructions and the finish line close
 
@@ -121,7 +176,7 @@ them, or drag a card directly into any terminal or agent composer. Templates are
 shared across the app, so a good review or release prompt is available wherever
 you need it.
 
-The checklist is deliberately scoped to one tab. Write down what that workspace
+The checklist belongs to one thread. Write down what that thread
 must accomplish, check off completed work, and keep the remaining count visible
 even while another tool is open. Finished items stay visible for a day before
 they clear themselves, and every list survives restarts and updates.
@@ -137,18 +192,19 @@ they clear themselves, and every list survives restarts and updates.
     </td>
     <td width="50%" valign="top">
       <a href="docs/images/duckweed-tools-checklist.png">
-        <img src="docs/images/duckweed-tools-checklist.png" alt="Duckweed per-tab checklist with active and completed development tasks" width="100%" />
+        <img src="docs/images/duckweed-tools-checklist.png" alt="Duckweed per-thread checklist with active and completed development tasks" width="100%" />
       </a>
       <br />
-      <sub><strong>Per-tab checklist.</strong> Keep the acceptance criteria beside the work and see progress at a glance.</sub>
+      <sub><strong>Per-thread checklist.</strong> Keep the acceptance criteria beside the work and see progress at a glance.</sub>
     </td>
   </tr>
 </table>
 
 ### Turn a local server into a shareable preview
 
-The Ports tool finds listening servers started by panes and agents in the
-current tab. Open or copy a local address, stop the owning process, or create a
+Ports shows servers in the current thread. Select **Include other threads in
+this project** when your frontend and backend run in separate threads. Open or
+copy a local address, stop the owning process, or create a
 temporary public HTTPS link without leaving Duckweed. Shared servers remain
 clearly marked, and their tunnels stop when you stop sharing, close the process,
 or exit the app.
@@ -157,7 +213,7 @@ or exit the app.
   <img src="docs/images/duckweed-tools-ports.png" alt="Duckweed Ports tool showing a local development server and a second server with a synthetic public preview link" width="100%" />
 </a>
 
-<sub><strong>Local and public addresses.</strong> See which pane owns a server, copy its URL, and control sharing from the same workspace.</sub>
+<sub><strong>Local and public addresses.</strong> See which thread owns a server, copy its URL, and control sharing from the same workspace.</sub>
 
 > A public link lets anyone who has it reach that development server. Treat it
 > as temporary access, do not expose secrets or production data, and stop
@@ -166,13 +222,13 @@ or exit the app.
 ### Let the agents finish, then power down
 
 Power watch is built for long tests, builds, and unattended agent runs. Choose
-sleep or shutdown, select how long every pane must remain quiet, and arm the
-watch. Duckweed monitors all panes in all tabs, waits through the cooldown, and
+sleep or shutdown, select an idle period, and arm the watch. Duckweed monitors
+all threads, waits through the cooldown, and
 gives you a visible countdown with time to cancel before the operating system
 action runs. Restarting Duckweed always leaves the machine alone.
 
 <a href="docs/images/duckweed-tools-power.png">
-  <img src="docs/images/duckweed-tools-power.png" alt="Duckweed Power watch configured to shut down after every pane has been quiet for two minutes" width="100%" />
+  <img src="docs/images/duckweed-tools-power.png" alt="Duckweed Power watch configured to shut down after every thread has been quiet for two minutes" width="100%" />
 </a>
 
 <sub><strong>Power watch.</strong> Start the long job, arm a cooldown, and walk away without leaving the computer running all night.</sub>
@@ -182,28 +238,21 @@ action runs. Restarting Duckweed always leaves the machine alone.
 | Tool | What it keeps within reach |
 | --- | --- |
 | **Files** | Browse the current project, search across open projects, open files in the built-in editor, and insert paths into a terminal or agent. |
-| **Layouts** | Save pane arrangements with optional startup commands and reopen them for another task. |
-| **Checklist** | Maintain a persistent task list for each tab, including progress and recently finished items. |
+| **Presets** | Launch a set of terminal or agent threads with saved startup commands. |
+| **Checklist** | Maintain a persistent task list for each thread, including progress and recently finished items. |
 | **Prompts** | Search, edit, copy, and drag reusable instructions into any shell or agent composer. |
 | **Statistics** | Follow session uptime, estimated agent cost, tokens, request counts, workspace size, listening ports, and saved commands. |
 | **Ports** | Inspect local servers, copy or open addresses, share a temporary public preview, and stop sharing or close the process. |
-| **Power** | Sleep or shut down the computer after every pane has stayed idle for the selected cooldown. |
+| **Power** | Sleep or shut down the computer after every thread has stayed idle for the selected cooldown. |
 
 ## Why Duckweed exists
 
-Vibe-coding sessions get messy fast. One agent is implementing a change, another
-shell is running tests, logs are moving in a third pane, and the Git diff is
-somewhere behind all of them.
-
-Duckweed is the terminal workspace I wanted for that kind of work. It has the
-freedom of a tiling layout, but it still behaves like a regular terminal. Open
-your project, arrange the panes once, and let each agent or command have its own
-space. Multiple panes can show Duckweed's custom agent interface at the same
-time, so separate agents can work in parallel without being spread across
-separate application windows.
+You can leave one agent working, review another agent's changes, and run
+tests in a shell. Each thread keeps its own draft and scrollback. **Running**
+and **Inbox** help you find work that needs attention across projects.
 
 Duckweed does not host your repository or wrap your coding tools in another
-service. It runs the shells and CLIs already installed on your computer. Layouts
+service. It runs the shells and CLIs already installed on your computer. Presets
 and settings are saved locally, and agent usage is calculated from the local
 session files those tools already keep.
 
@@ -211,19 +260,14 @@ session files those tools already keep.
 
 1. [Download the latest stable release](https://github.com/MusicMaster4/Duckweed/releases/latest).
 2. Open the folder for the project you are working on.
-3. Press `Ctrl+Shift+D` or `Ctrl+Shift+E` to make a second pane.
-4. Keep a normal shell in one pane, launch your coding agent in another, and
-   run tests in a third when you need it.
+3. Choose a coding agent from the **Terminal** menu and send a message.
+4. Press `Ctrl+Shift+D` for another conversation or `Ctrl+Shift+E` for a terminal.
 5. Use `Ctrl+Shift+G` to review the uncommitted diff before you commit.
 
 Duckweed does not install coding agents, create provider accounts, or provide
 API credentials. Install and sign in to the CLIs you already use first, then
 confirm each one works in a regular terminal. The [quick start](docs/quickstart.md)
 has platform notes and a first-workspace walkthrough.
-
-Duckweed is a good fit when you want several local shells or agent interfaces
-visible at once. If you only need one fast terminal, or already have a layout
-you love in tmux, Ghostty, or WezTerm, keep using that.
 
 ## Download
 
@@ -256,8 +300,13 @@ the desktop and stay available offline after they have been downloaded. Pair it 
 notifications**. See [mobile notifications](docs/mobile-notifications.md) for
 the privacy model and deployment setup.
 
+In [Threads](docs/mobile-experience.md), the phone remembers your filter and
+shares the desktop Inbox. Open **Projects** to start a terminal or agent
+without changing the desktop selection. Recent folders use the remaining
+space in the encrypted sync message after open threads have been included.
+
 The desktop download action displays a phone-scannable QR code. After install,
-the companion's **Updates** tab checks its own stable or beta feed, verifies the
+the companion checks its stable or beta feed from **Settings**, verifies the
 APK checksum, and opens Android's installation confirmation.
 
 The Windows installer is per-user. It does not ask for administrator access, and
@@ -310,49 +359,42 @@ API credentials.
 
 ## What it does
 
-- **Real terminal sessions.** Every pane owns a PTY-backed shell: ConPTY on
+- **Real terminal sessions.** Each thread owns a shell backed by ConPTY on
   Windows and `openpty` on Linux and macOS.
-- **Layouts that keep up.** Split, resize, swap, drag, or zoom panes without
-  killing the process or losing its scrollback.
-- **Project context at a glance.** The current project, Git branch, changed-file
-  count, line totals, shell, tab, and pane count stay visible.
-- **Diff review inside the workspace.** Open the complete uncommitted diff from
-  the status bar or press `Ctrl+Shift+G`.
-- **A useful command palette.** Projects, shells, tabs, panes, settings, and
+- **Project navigation.** Group conversations by folder and switch between
+  running agents, scheduled requests and recent completions.
+- **Diff review.** Use the changes button in the title bar or press `Ctrl+Shift+G`.
+- **A useful command palette.** Projects, shells, threads, settings, and
   updates are available through `Ctrl+Shift+P`.
 - **First-class coding agent interfaces.** Launch Claude Code, Codex, Cursor
-  Agent, Grok, or OpenCode in a pane and Duckweed can replace the terminal UI
-  with a native conversation, tool, plan, permission, and diff timeline. Run
-  several of these interfaces side by side in the same window.
+  Agent, Antigravity, Grok, or OpenCode for a conversation with tools, plans,
+  permissions and diffs. Other agents keep working in the background.
 - **Search and readable output.** Search terminal scrollback and optionally
   highlight paths, URLs, flags, hashes, diffs, warnings, and errors.
 - **Shell discovery.** Duckweed finds PowerShell, `cmd`, Git Bash, WSL, Nushell,
   Bash, Zsh, and Fish when they are installed.
-- **Workspace tools.** A resizable dock (`Ctrl+Shift+X`) for files, saved pane
-  layouts, reusable prompts, per-tab checklists, session statistics, local and
+- **Workspace tools.** A resizable dock (`Ctrl+Shift+X`) for files, presets,
+  reusable prompts, per-thread checklists, session statistics, local and
   shared ports, and automatic sleep or shutdown. See every tool in
   [Workspace tools](#workspace-tools).
 - **Explorer integration.** Per-user context-menu entries open a folder in a new
-  Duckweed tab or window straight from Windows Explorer, without administrator
+  Duckweed thread or window straight from Windows Explorer, without administrator
   rights. Both entries can be toggled in the settings.
 - **Completion signals.** Finished agent turns and commands can play a
-  completion sound, highlight the pane, and outline the taskbar icon so you
-  notice from another window. Tabs also show when an agent is still working in
-  the background.
-- **Local persistence.** Pane arrangements come back after a restart without
-  pretending the old processes are still alive.
+  completion sound and mark the taskbar icon. The sidebar shows which threads
+  are running or need your attention.
+- **Local persistence.** Projects, conversations, schedules and drafts can be
+  restored after a restart.
 
 ## Coding agents
 
 When the custom agent UI is enabled, launching `claude`, `codex`, `agent`,
-`grok`, or `opencode` opens a focused interface inside the current pane. The
+`grok`, or `opencode` opens a focused interface inside the current thread. The
 installed CLI still runs locally and keeps its own authentication and provider
 configuration.
 
-Each pane owns its agent session. Split the workspace and launch another agent
-to keep multiple custom interfaces visible and working at once, all within the
-same Duckweed window. You can mix agent interfaces and regular shells in any
-layout.
+Each thread owns its agent session. Switch threads to check on a running
+command, respond to a request, or try another model in the same project.
 
 The interface presents streamed responses, reasoning, tool calls, file changes,
 plans, permission requests, token usage, and session history in a consistent
@@ -465,25 +507,27 @@ not invent limits for agents that do not expose them.
 
 ## Local data and public sharing
 
-Projects, layouts, settings, agent sessions, and usage indexes stay on your
-computer. Duckweed does not upload repository contents or agent transcripts.
-Provider CLIs may still contact their own services, and Claude quota cards can
+Duckweed stores workspace state and usage indexes locally. Background
+indexing can send filtered project metadata to your agent provider. Optional
+semantic search sends descriptions and queries to OpenRouter. Pairing a phone
+syncs encrypted workspace metadata and conversation history through the relay.
+Provider CLIs can contact their own services, and Claude quota cards can
 query Claude's official usage endpoint with the local Claude Code session.
 
 The Ports tool's **Share publicly** action creates a temporary HTTPS address
 through an outbound SSH tunnel when OpenSSH is installed. Duckweed falls back
 to Cloudflare Quick Tunnels or ngrok when needed. Anyone with that address can reach
-the selected local HTTP server and backend ports owned by sessions in the same
-tab over the internet. Share the frontend once: browser calls to localhost APIs,
-WebSockets and event streams go through that same HTTPS link. Start the frontend
-and backend in panes of the same tab before sharing. Public links are intended for
+the selected local HTTP server and its backend ports. Sharing starts with
+the current thread. Enable **Include other threads in this project** before
+sharing to include backend ports in other open threads for that project.
+Public links are intended for
 development and testing, not production. Duckweed shows the link only after an
 browser-style HTTPS check reaches its local proxy using normal DNS, without
 bypassing provider warning pages. It also checks that the selected local server
 responds over HTTP. Responses, uploads, WebSockets, and event streams are forwarded
 without buffering the whole body. HTML adaptation preserves the document structure
 and handles gzip, deflate, and Brotli responses, local asset URLs, redirects, and
-cookies. A server restart within the same pane has a 30-second grace period to
+cookies. A server restart within the same thread has a 30-second grace period to
 keep the existing link. Ownership is checked again for incoming requests.
 
 Keep Duckweed and the servers running, and the computer awake and online. Stop
@@ -495,27 +539,27 @@ Duckweed displays a notice when using that fallback. No tunnel can make every
 development app portable automatically: OAuth redirect allowlists, local HTTPS
 servers, URLs embedded in worker scripts or stylesheets, and apps with strict
 deployment-origin settings can require configuration for the public URL. Only
-ports belonging to panes included in the shared tab are authorized.
+ports belonging to the included threads are authorized.
 
 ## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
-| `Ctrl+Shift+W` | Close the focused pane |
-| `Ctrl+Shift+Z` | Zoom the focused pane |
-| `Ctrl+Shift+B` | Equalize all panes |
-| `Alt+Arrow keys` | Move focus between panes |
-| `Ctrl+Shift+[` / `]` | Focus the previous / next pane |
-| `Ctrl+Shift+T` / `Ctrl+Shift+Q` | New tab / close tab |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs |
-| `Ctrl+1` … `Ctrl+9` | Go to tab N |
+| `Ctrl+Shift+N` | Open Projects |
+| `Ctrl+Shift+J` | Search open threads |
+| `Ctrl+Shift+L` | Toggle the thread sidebar |
+| `Ctrl+Shift+D` | Start a thread with the current or last settings |
+| `Ctrl+Shift+E` or `Ctrl+Shift+T` | Open a terminal in the current directory |
+| `Ctrl+Shift+W` or `Ctrl+Shift+Q` | Close the current thread |
+| `Ctrl+Shift+[` / `]` | Focus the previous / next thread |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle threads |
+| `Ctrl+1` … `Ctrl+9` | Go to thread N |
 | `Ctrl+Shift+O` | Open a project |
 | `Ctrl+Shift+P` | Open the command palette |
 | `Ctrl+Shift+G` | Review uncommitted changes |
 | `Ctrl+Shift+X` | Toggle the workspace tools panel |
 | `Ctrl+Shift+F` | Search terminal output |
-| `Ctrl+Shift+K` | Clear the focused pane |
+| `Ctrl+Shift+K` | Clear the focused terminal |
 | `Ctrl+Shift+H` | Toggle output highlighting |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset font size |
 | `F11` | Toggle fullscreen |
@@ -547,20 +591,19 @@ bun run app:build
 ## How it works
 
 Duckweed has a React and TypeScript interface backed by Rust through Tauri 2.
-Terminal instances live outside the React render tree, so rearranging a pane does
-not recreate its process or scrollback.
+Terminal instances live outside React. Switching threads keeps the process and scrollback intact.
 
 ```text
 src/
 ├── components/       workspace UI, agent interfaces, settings, palette, search,
 │                     diffs, tools panel, updates
-├── hooks/            drag-and-drop behavior, Git change polling, update checks
+├── hooks/            thread navigation, Git change polling, update checks
 └── lib/              layouts, terminal registry, agent adapters, persistence,
                       IPC, highlighting
 
 src-tauri/src/
 ├── main.rs                Tauri commands and IPC
-├── pty.rs                 one PTY session per pane
+├── pty.rs                 one PTY session per thread
 ├── shells.rs              installed-shell discovery
 ├── project.rs             project and Git branch detection
 ├── git.rs                 diff and change collection
@@ -570,7 +613,7 @@ src-tauri/src/
 ├── agent_activity.rs      agent turn and activity tracking
 ├── ports.rs               listening-port discovery and forwarding
 ├── watch.rs / power.rs    power watch and sleep or shutdown actions
-├── process_tree.rs        pane process inspection
+├── process_tree.rs        thread process inspection
 ├── fs.rs                  project file browsing
 ├── shell_integration.rs   Windows Explorer context-menu entries
 └── usage/                 local agent transcript and quota readers
@@ -615,10 +658,10 @@ The Android companion and encrypted notification relay live in `android/` and
 
 ## Current scope
 
-Duckweed is an active project. Projects, tabs, panes, real shells, custom coding
+Duckweed is an active project. Projects, threads, real shells, custom coding
 agent interfaces, search, Git diffs, local usage analytics, workspace tools
-(files, saved layouts, prompt templates, checklists, statistics, ports, power
-watch), completion signals, Explorer integration, updates, and layout
+(files, saved presets, prompt templates, checklists, statistics, ports, power
+watch), completion signals, Explorer integration, updates, and workspace
 persistence are implemented.
 
 Command blocks group commands submitted through Duckweed's composer and raw

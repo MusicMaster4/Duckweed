@@ -20,6 +20,7 @@ interface Props {
   tabId: string | null;
   tabTitle: string;
   width: number;
+  right?: boolean;
   onWidth: (width: number) => void;
   onClose: () => void;
   onInsertPath: (path: string) => void;
@@ -31,12 +32,12 @@ interface Props {
   getCurrentLayoutDraft: () => LayoutDraft | null;
   onOpenLayout: (layout: LayoutTemplate) => void;
   stats: {
-    tabs: number;
-    panes: number;
+    threads: number;
     projects: number;
   };
   /** Port-process owners belonging to the visible tab only. */
   ownerNames: ReadonlyMap<string, string>;
+  otherOwners: ReadonlyMap<string, string>;
   /** Keep app-wide activity chrome current when the Ports tool scans or acts. */
   onPortsSnapshot: (ports: readonly AppPort[]) => void;
   /** Owned by App: the dock unmounts while Settings is up, and the tool the
@@ -75,7 +76,7 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
   },
   {
     id: "layouts",
-    label: "Layouts",
+    label: "Presets",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <rect x="2" y="2.5" width="5" height="4.5" rx=".8" />
@@ -147,6 +148,7 @@ export function ToolsPanel({
   tabId,
   tabTitle,
   width,
+  right = false,
   onWidth,
   onClose,
   onInsertPath,
@@ -159,6 +161,7 @@ export function ToolsPanel({
   onOpenLayout,
   stats,
   ownerNames,
+  otherOwners,
   onPortsSnapshot,
   section,
   onSection,
@@ -193,11 +196,11 @@ export function ToolsPanel({
   const onResizeMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      const next = start.current.width + (e.clientX - start.current.x);
+      const next = start.current.width + (right ? -1 : 1) * (e.clientX - start.current.x);
       liveWidth.current = Math.min(TOOLS_MAX_WIDTH, Math.max(TOOLS_MIN_WIDTH, Math.round(next)));
       onWidth(liveWidth.current);
     },
-    [onWidth],
+    [onWidth, right],
   );
 
   const onResizeUp = useCallback(
@@ -248,7 +251,7 @@ export function ToolsPanel({
             </button>
           ))}
         </div>
-        <Tooltip title="Hide the dock" detail="The panel closes and the grid takes the room back." shortcut="Ctrl+Shift+X">
+        <Tooltip title="Hide the dock" detail="Return to the full conversation." shortcut="Ctrl+Shift+X">
           <button
             type="button"
             className="tools-hide"
@@ -278,7 +281,7 @@ export function ToolsPanel({
         {section === "prompts" && <PromptsTool />}
         {section === "statistics" && <StatisticsTool {...stats} />}
         {section === "ports" && (
-          <PortsTool ownerNames={ownerNames} onSnapshot={onPortsSnapshot} />
+          <PortsTool key={tabId} ownerNames={ownerNames} otherOwners={otherOwners} onSnapshot={onPortsSnapshot} />
         )}
         {section === "power" && <PowerWatchTool />}
         {section === "layouts" && (

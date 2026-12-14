@@ -1,5 +1,9 @@
+import { continuationPrompt } from "../../lib/threads";
+import { ThreadIcon } from "../ThreadIcon";
+import { FOLLOW_UPS } from "../../lib/threads";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useDepartureFrame } from "../../hooks/useDepartureFrame";
 
 import {
   activeFileMention,
@@ -207,12 +211,14 @@ export function AgentComposer({
   onInterrupt,
   target,
 }: Props) {
+  const attachments = useRef<HTMLInputElement>(null);
   const own = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const ref = inputRef ?? own;
-  const [value, setValue] = useState(() => agents.getDraft(session.termId));
-  const [images, setImages] = useState(() => agents.getDraftImages(session.termId));
+  const [draft, setValue] = useState(() => agents.getDraft(session.termId));
+  const [draftImages, setImages] = useState(() => agents.getDraftImages(session.termId));
+  const { value, images } = useDepartureFrame(session.termId, { value: draft, images: draftImages });
   const imagesRef = useRef(images);
   /** Draft wiped by Ctrl+C — restored by the next Ctrl+Z while the box stays empty. */
   const undoClearRef = useRef<string | null>(null);
@@ -430,10 +436,13 @@ export function AgentComposer({
     placeCursor(next.cursor);
   };
 
+  const continuation = !target ? session.continuation : undefined;
   const commit = (text: string, delivery: "default" | "alternate" = "default") => {
     if (subagentCopy?.disabled) return;
-    if (!text.trim() && imagesRef.current.length === 0) return;
-    if (onSubmit(text, imagesRef.current, delivery) === true) return;
+    const prompt = continuationPrompt(text, continuation);
+    if (!prompt.trim() && imagesRef.current.length === 0) return;
+    const intercepted = onSubmit(prompt, imagesRef.current, delivery);
+    if (intercepted === true) return;
     undoClearRef.current = null;
     leaveHistoryBrowse();
     setValue("");
@@ -443,6 +452,12 @@ export function AgentComposer({
     setAttachmentError(null);
     agents.setDraft(session.termId, "");
     agents.setDraftImages(session.termId, []);
+    // AgentSurface returns false only for accepted input. Local commands and
+    // the preview return void, and child messages stay in the current view.
+    if (intercepted === false && !target && !text.trimStart().startsWith("/")) {
+      if (continuation) agents.setContinuation(session.termId);
+      bus.emit("thread:sent", { termId: session.termId });
+    }
   };
 
   useEffect(() => {
@@ -887,7 +902,7 @@ export function AgentComposer({
    */
   const focusInputFromChrome = (event: React.MouseEvent) => {
     if (ended) return;
-    if ((event.target as HTMLElement).closest("button, a, input, textarea")) return;
+    if ((event.target as HTMLElement).closest("button, a, input, textarea, summary")) return;
     ref.current?.focus();
   };
 
@@ -921,6 +936,17 @@ export function AgentComposer({
         .join(" ")}
       onMouseDown={focusInputFromChrome}
     >
+      {continuation && <div className="thread-continuation">
+        <details>
+          <summary>Continue from {continuation.label}</summary>
+          <textarea aria-label="Previous conversation" rows={4} value={continuation.text}
+            onChange={event => agents.setContinuation(session.termId, { ...continuation, text: event.target.value })} />
+        </details>
+        <button type="button" className="thread-btn" title="Remove context" aria-label="Remove context"
+          onClick={() => { agents.setContinuation(session.termId); ref.current?.focus(); }}>
+          <ThreadIcon name="close" />
+        </button>
+      </div>}
       {menu && (rows.length > 0 || menu.kind === "extensions") && (
         <div
           className="agent-commands"
@@ -1087,8 +1113,6 @@ export function AgentComposer({
             }}
           />
         </div>
-        {/* No send button: Enter submits, and a button that only ever repeats
-            a key everybody already presses is a permanent third of the row. */}
         {working && (
           <button
             type="button"
@@ -1107,13 +1131,64 @@ export function AgentComposer({
           Picker changes use the adapter directly, without clearing the draft
           or exposing an internal slash command as a chat turn. */}
       <div className="agent-composer-footer">
+        <input type="file" multiple hidden ref={attachments} accept="image/png,image/jpeg,image/webp,image/gif"
+          onChange={event => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (files.length) void addImageFiles(files);
+          }} />
+        <button type="button" className="thread-btn thread-attach" title="Attach images" aria-label="Attach images"
+          disabled={ended || subagentCopy?.disabled} onClick={() => attachments.current?.click()}>
+          <ThreadIcon name="attach" />
+        </button>
         <AgentControls
           session={session}
           placement="composer"
+          allowProviderChange={!target && !loadingHistory && !!agents.get(session.termId)}
           onSelect={(kind, value) => agents.configure(session.termId, kind, value)}
           onRefreshModels={() => agents.refreshModels(session.termId)}
         />
+        {!target && !ended && !loadingHistory && !value && !images.length && session.items.some(item => item.kind === "user") && (
+          <FollowupDrafts onPick={text => {
+            leaveHistoryBrowse();
+            change(text, text.length);
+            ref.current?.focus();
+          }} />
+        )}
+        <button type="button" className="thread-btn thread-send"
+          disabled={ended || subagentCopy?.disabled || (!value.trim() && !images.length && !continuation?.text.trim())}
+          onClick={() => { commit(value); ref.current?.focus(); }}
+          title={working ? agents.getFollowupMode() === "steer" ? "Steer turn" : "Queue message" : "Send message (Enter)"}
+          aria-label="Send message">
+          <ThreadIcon name="send" />
+        </button>
       </div>
+    </div>
+  );
+}
+
+function FollowupDrafts({ onPick }: { onPick: (text: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <div className="thread-followups" onBlur={e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    }} onKeyDown={e => {
+      if (e.key === "Escape" && open) {
+        e.stopPropagation();
+        setOpen(false);
+        button.current?.focus();
+      }
+    }}>
+      <button ref={button} type="button" className="thread-btn" aria-expanded={open}
+        title="Follow-up drafts" aria-label="Follow-up drafts" onClick={() => setOpen(prev => !prev)}>
+        <ThreadIcon name="reply" />
+      </button>
+      {open && <div>
+        {Object.entries(FOLLOW_UPS).map(([label, text]) => (
+          <button type="button" key={label} title={text} onClick={() => onPick(text)}>{label}</button>
+        ))}
+      </div>}
     </div>
   );
 }

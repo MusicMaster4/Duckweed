@@ -1,3 +1,7 @@
+import * as bus from "../lib/bus";
+import { AGENTS } from "../lib/agents/catalog";
+import { AgentProviderIcon } from "./agent/AgentProviderIcon";
+import { ThreadIcon } from "./ThreadIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -21,8 +25,9 @@ interface Props {
 /** Keys worth knowing before the first command — the real bindings, nothing else. */
 const HINTS: readonly { keys: readonly string[]; label: string }[] = [
   { keys: ["Ctrl", "Shift", "P"], label: "command palette" },
-  { keys: ["Ctrl", "Shift", "D"], label: "split right" },
-  { keys: ["Ctrl", "Shift", "T"], label: "new tab" },
+  { keys: ["Ctrl", "Shift", "N"], label: "projects" },
+  { keys: ["Ctrl", "Shift", "D"], label: "new thread with the same settings" },
+  { keys: ["Ctrl", "Shift", "E"], label: "new terminal" },
   { keys: ["Ctrl", "Shift", "F"], label: "find in terminal" },
 ];
 
@@ -159,7 +164,7 @@ export function PaneWelcome({ termId, active, project, recents, onBrowse, onPick
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.8h4.5A1.5 1.5 0 0 1 14 6.3v5.2A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z" />
             </svg>
-            <span>Choose a folder for this tab</span>
+            <span>Open a project</span>
             <kbd>Ctrl+Shift+O</kbd>
           </button>
           <p className="pane-welcome-drop-hint">or drop a folder here</p>
@@ -187,11 +192,22 @@ export function PaneWelcome({ termId, active, project, recents, onBrowse, onPick
     <div
       ref={rootRef}
       className={`pane-welcome ${compact ? "is-compact" : ""} ${hintsOpen ? "is-hints-open" : ""}`}
-      aria-hidden="true"
     >
       <PaneDuck />
       <div className="pane-welcome-inner">
         <p className="pane-welcome-greeting">{greeting}</p>
+        {!compact && !hintsOpen && (
+          <div className="thread-starters">
+            {(["claude", "codex", "antigravity"] as const).map(agent =>
+              <button key={agent} type="button" onClick={() => bus.emit("thread:open", {
+                mode: "new", path: project.path, agent, term: termId,
+              })}><AgentProviderIcon agent={agent} />{AGENTS[agent].label}</button>
+            )}
+            <button type="button" onClick={() => bus.emit("thread:open", {
+              mode: "history", path: project.path, term: termId,
+            })}><ThreadIcon name="history" />Resume</button>
+          </div>
+        )}
         <ul className="pane-welcome-hints">
           {hintsOpen ? (
             HINTS.map((hint) => (

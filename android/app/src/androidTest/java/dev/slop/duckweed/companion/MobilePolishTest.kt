@@ -84,8 +84,59 @@ class MobilePolishTest {
             }
             await { var ready = false; scenario.onActivity { ready = it.findViewById<View>(R.id.conversations_page).let { page -> page.isShown && page.alpha == 1f } }; ready }
             screenshot("mobile-conversations-polished.png")
-            scenario.onActivity { it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(1).performClick() }
+            scenario.onActivity { it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).performClick() }
             await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 1 }; ready }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                val filters = activity.findViewById<LinearLayout>(R.id.conversation_filters)
+                assertTrue(filters.getChildAt(ConversationFilter.INBOX.ordinal).isSelected)
+                filters.getChildAt(ConversationFilter.ALL.ordinal).performClick()
+            }
+        }
+    }
+
+    @Test fun aCompletionDoesNotReplaceAnOpenThreadOrItsDraft() {
+        val initial = snapshot()
+        val open = initial.projects.first()
+        val active = open.terminals.first()
+        val earlier = open.copy(terminals = listOf(active.copy(status = "working")))
+        WorkspaceStore(context).put(initial.copy(updatedAt = now + 1, projects = listOf(earlier)))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            scenario.onActivity { it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.ALL.ordinal).performClick() }
+            await {
+                var ready = false
+                scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0) != null }
+                ready
+            }
+            scenario.onActivity {
+                it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0)!!.itemView.performClick()
+                it.findViewById<EditText>(R.id.conversation_input).setText("Keep this draft")
+            }
+            val updated = open.copy(id = "project:mobile", terminals = listOf(
+                active.copy(inbox = true, completionSeq = 1, unreadOnDesktop = true, title = "Finished review"),
+            ))
+            WorkspaceStore(context).put(initial.copy(updatedAt = now + 2, projects = listOf(initial.projects[1], updated)))
+            NotificationTools.announceChanged(context)
+            await {
+                var ready = false
+                scenario.onActivity { ready = it.findViewById<TextView>(R.id.conversation_title).text.toString() == "Finished review" }
+                ready
+            }
+            scenario.onActivity {
+                val markRead = it.findViewById<View>(R.id.conversation_mark_read)
+                assertTrue(markRead.isShown)
+                markRead.performClick()
+                assertEquals(View.GONE, markRead.visibility)
+                assertEquals("Keep this draft", it.findViewById<EditText>(R.id.conversation_input).text.toString())
+                it.findViewById<View>(R.id.conversation_back).performClick()
+                it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).performClick()
+            }
+            await {
+                var ready = false
+                scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 2 }
+                ready
+            }
+            scenario.onActivity { it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.ALL.ordinal).performClick() }
         }
     }
 

@@ -54,6 +54,7 @@ object ConversationMergePolicy {
         val firstIsWorkspace = first.id.startsWith("workspace:")
         val secondIsWorkspace = second.id.startsWith("workspace:")
         if (
+            first.rejectedByDesktop || second.rejectedByDesktop ||
             firstIsWorkspace == secondIsWorkspace ||
             first.pairId != second.pairId ||
             first.projectId != second.projectId ||

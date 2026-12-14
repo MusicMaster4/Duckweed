@@ -200,6 +200,30 @@ const session = await import("./session");
 const { workspaceRecovery, RECOVERY_KEY, parseRecovery } = await import("../workspaceRecovery");
 
 describe("Custom agent UI sessions", () => {
+  test("a provider switch keeps text, attachments and editable context local until submission", async () => {
+    const term = "switch-provider";
+    const continuation = { label: "Claude Code", text: "Request\nPrevious task" };
+    try {
+      await session.start(term, grokLaunch, "H:/project", undefined, {
+        initialDraft: "My next step", images: [image], continuation,
+      });
+      await handshake();
+      expect(session.getDraft(term)).toBe("My next step");
+      expect(session.getDraftImages(term)).toEqual([image]);
+      expect(session.get(term)?.continuation).toEqual(continuation);
+      expect(sent.some(line => line.includes("Previous task") || line.includes("My next step"))).toBeFalse();
+      session.setContinuation(term, { ...continuation, text: "Edited excerpt" });
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.continuation?.text).toBe("Edited excerpt");
+      session.setContinuation(term);
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.continuation).toBeUndefined();
+      expect(session.getDraft(term)).toBe("My next step");
+    } finally {
+      session.stop(term);
+    }
+  });
+
 
   test("automatic approvals receive Claude permissions while animation frames are suspended", async () => {
     const termId = "background-claude-approval";
@@ -452,8 +476,15 @@ describe("Custom agent UI sessions", () => {
     session.setDraft(termId, "Retain this draft");
     spawnFailure = "Could not connect to the shared Codex service: pipe closed";
     spawnFailureOnce = true;
+    const beforeRetry = sent.length;
     frameSink?.({ kind: "exit", code: 1, reconnect: true });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Respond to the replacement connection only after its initialize RPC.
+    // A fixed delay can accidentally feed the old channel on a busy machine.
+    const deadline = Date.now() + 1000;
+    while (!sent.slice(beforeRetry).some(line => rpc(line).method === "initialize") && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(sent.slice(beforeRetry).some(line => rpc(line).method === "initialize")).toBeTrue();
     await codexHandshake();
     expect(session.get(termId)?.status).toBe("idle");
     expect(session.get(termId)?.error).toBeNull();
@@ -687,6 +718,30 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  test("new threads keep the provider profile and isolate unsent drafts and conversation IDs", async () => {
+    const source = "source-claude";
+    const target = "new-claude";
+    await session.start(source, {
+      ...grokLaunch, agent: "claude", program: "claudex", wrapperArgs: ["--g"],
+      env: { EXAMPLE_PROVIDER: "local" }, model: "custom-model", effort: "high",
+      accessMode: "workspace", resumeId: "old-conversation",
+    }, "H:/specific-project");
+    session.setDraft(source, "Unsent request");
+    session.setDraftImages(source, [image]);
+    const launch = session.freshLaunch(source)!;
+    expect(launch).toMatchObject({ resumeId: null, resume: false, prompt: null, effort: "high",
+      model: "custom-model", program: "claudex", wrapperArgs: ["--g"], accessMode: "workspace" });
+    await session.start(target, launch, "H:/specific-project", undefined, { exactSettings: true });
+    expect(spawn?.args).not.toContain("--resume");
+    expect(spawn?.args).toContain("--g");
+    expect(session.getDraft(target)).toBe("");
+    expect(session.getDraftImages(target)).toEqual([]);
+    expect(session.getDraft(source)).toBe("Unsent request");
+    expect(session.getDraftImages(source)).toEqual([image]);
+    session.stop(target);
+    session.stop(source);
   });
 
   test("recovers Claude's exact conversation, draft, images, wrapper and settings", async () => {

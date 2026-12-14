@@ -7,34 +7,31 @@ import androidx.core.content.ContextCompat
 import kotlin.math.roundToInt
 
 internal object MobileTabColorStyle {
-    private const val FILL_RATIO = 0.24f
+    private const val FILL_RATIO = 0.105f
 
     fun parse(color: String?): Int? = color?.let {
         runCatching { Color.parseColor(it) }.getOrNull()
     }
 
-    fun apply(view: View, accent: Int?, unread: Boolean = false) {
-        val context = view.context
-        val density = context.resources.displayMetrics.density
-        val surface = ContextCompat.getColor(context, R.color.duckweed_surface)
-        val border = ContextCompat.getColor(context, R.color.duckweed_border)
-        val unreadColor = ContextCompat.getColor(context, R.color.duckweed_unread)
-        val strokeWidth = when {
-            unread -> (2 * density).roundToInt()
-            accent == null -> density.roundToInt().coerceAtLeast(1)
-            else -> 0
-        }
-        val strokeColor = when {
-            unread -> unreadColor
-            accent == null -> border
-            else -> Color.TRANSPARENT
-        }
+    fun icon(name: String?): Int = when (name) {
+        "terminal" -> R.drawable.ic_project_terminal
+        "code" -> R.drawable.ic_project_code
+        "git" -> R.drawable.ic_project_git
+        "star" -> R.drawable.ic_project_star
+        "heart" -> R.drawable.ic_project_heart
+        "bolt" -> R.drawable.ic_project_bolt
+        "rocket" -> R.drawable.ic_project_rocket
+        else -> R.drawable.ic_project_folder
+    }
 
+    fun apply(view: View, accent: Int?, first: Boolean = true, last: Boolean = true) {
+        val surface = ContextCompat.getColor(view.context, R.color.duckweed_surface)
+        val radius = 12 * view.resources.displayMetrics.density
+        val top = if (first) radius else 0f
+        val bottom = if (last) radius else 0f
         view.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 16 * density
+            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
             setColor(fillColor(surface, accent))
-            setStroke(strokeWidth, strokeColor)
         }
     }
 

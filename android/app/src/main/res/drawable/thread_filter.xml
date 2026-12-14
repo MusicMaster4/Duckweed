@@ -1,0 +1,10 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <layer-list>
+            <item android:height="2dp" android:gravity="bottom" android:drawable="@color/duckweed_accent" />
+        </layer-list>
+    </item>
+    <item android:state_pressed="true" android:drawable="@color/duckweed_surface_high" />
+    <item android:state_focused="true" android:drawable="@color/duckweed_surface_high" />
+    <item android:drawable="@android:color/transparent" />
+</selector>

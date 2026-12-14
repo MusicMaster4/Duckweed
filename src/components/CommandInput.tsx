@@ -6,6 +6,7 @@ import {
   ghostSuffix,
   suggest,
 } from "../lib/autosuggest";
+import { ProviderPicker } from "./agent/ProviderPicker";
 import * as bus from "../lib/bus";
 import * as commandHistory from "../lib/commandHistory";
 import { highlightCommand } from "../lib/commandSyntax";
@@ -529,34 +530,37 @@ export function CommandInput({ termId, active, exited, highlight, onBeforeSubmit
         />
       </div>
 
-      <div className="command-input-hint">
-        {exited ? (
-          "This shell has exited"
-        ) : showGhost ? (
-          <>
-            <kbd>Tab</kbd> accept
-            <span className="hint-sep" />
-            <kbd>→</kbd> accept
-            <span className="hint-sep" />
-            <kbd>Ctrl</kbd>
-            <kbd>→</kbd> word
-            <span className="hint-sep" />
-            <kbd>Ctrl</kbd>
-            <kbd>↑</kbd> blocks
-          </>
-        ) : (
-          <>
-            <kbd>Enter</kbd> run
-            <span className="hint-sep" />
-            <kbd>Shift</kbd>
-            <kbd>Enter</kbd> newline
-            <span className="hint-sep" />
-            <kbd>↑</kbd> history
-            <span className="hint-sep" />
-            <kbd>Ctrl</kbd>
-            <kbd>↑</kbd> blocks
-          </>
-        )}
+      <div className="terminal-controls">
+        {!exited && <ProviderPicker termId={termId} />}
+        <div className="command-input-hint">
+          {exited ? (
+            "This shell has exited"
+          ) : showGhost ? (
+            <>
+              <kbd>Tab</kbd> accept
+              <span className="hint-sep" />
+              <kbd>→</kbd> accept
+              <span className="hint-sep" />
+              <kbd>Ctrl</kbd>
+              <kbd>→</kbd> word
+              <span className="hint-sep" />
+              <kbd>Ctrl</kbd>
+              <kbd>↑</kbd> blocks
+            </>
+          ) : (
+            <>
+              <kbd>Enter</kbd> run
+              <span className="hint-sep" />
+              <kbd>Shift</kbd>
+              <kbd>Enter</kbd> newline
+              <span className="hint-sep" />
+              <kbd>↑</kbd> history
+              <span className="hint-sep" />
+              <kbd>Ctrl</kbd>
+              <kbd>↑</kbd> blocks
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

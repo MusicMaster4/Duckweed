@@ -38,12 +38,17 @@ object PendingMobileActionPolicy {
         now: Long,
     ): PendingMobileActionReconciliation {
         val completed = mutableSetOf<String>()
+        val snapshotsByPair = snapshots.associateBy { it.pairId }
         val expired = actions
-            .filter { now - it.createdAt > MAX_PENDING_AGE_MS }
+            .filter { action ->
+                now - action.createdAt > MAX_PENDING_AGE_MS ||
+                    snapshotsByPair[action.pairId]?.rejectedCommands?.any {
+                        it.deviceId == action.pairId && it.commandId == action.id
+                    } == true
+            }
             .mapTo(mutableSetOf()) { it.id }
         val active = actions.filterNot { it.id in expired }
         val updatedActions = active.associateBy { it.id }.toMutableMap()
-        val snapshotsByPair = snapshots.associateBy { it.pairId }
 
         active.filter { it.kind != PendingMobileAction.CREATE_TERMINAL }.forEach { action ->
             val snapshot = snapshotsByPair[action.pairId] ?: return@forEach
@@ -70,11 +75,17 @@ object PendingMobileActionPolicy {
                 val claimedIds = mutableSetOf<String>()
                 val completedTerminalIds = mutableSetOf<String>()
                 scopedActions.sortedBy { it.createdAt }.forEach { action ->
-                    val createdTerminal = action.terminalId
-                        ?.takeIf { it in currentIds && it !in claimedIds }
-                        ?: currentIds.firstOrNull {
-                            it !in action.baselineTerminalIds && it !in claimedIds
-                        }
+                    // A concurrent desktop thread must not satisfy a phone
+                    // request. Older desktops only exposed pane order.
+                    val requested = action.terminalId
+                    val createdTerminal = if (requested != null && project.id.startsWith("project:")) {
+                        requested.takeIf { it in currentIds && it !in claimedIds }
+                    } else {
+                        requested?.takeIf { it in currentIds && it !in claimedIds }
+                            ?: currentIds.firstOrNull {
+                                it !in action.baselineTerminalIds && it !in claimedIds
+                            }
+                    }
                     if (createdTerminal != null) {
                         claimedIds += createdTerminal
                         if (now - action.createdAt >= MIN_CREATE_PENDING_MS) {

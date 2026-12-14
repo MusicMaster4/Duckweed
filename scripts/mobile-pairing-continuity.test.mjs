@@ -50,8 +50,11 @@ describe("mobile pairing continuity", () => {
     expect(resume).not.toContain("dismissPendingNotifications");
     expect(activity).toContain("NotificationTools.cancelIds(this, cleared)");
     expect(visibility).toContain("if (!isViewing(context, message)) return false");
-    expect(visibility).toContain("store.markConversationRead(");
-    expect(visibility).toContain("NotificationTools.cancelIds(context, (cleared + message.id).distinct())");
+    expect(visibility).not.toContain("markConversationRead(");
+    expect(visibility).not.toContain("ReadSyncScheduler.enqueue(");
+    expect(visibility).toContain("store.markNotified(message.id)");
+    expect(visibility).toContain("NotificationTools.cancelIds(context, listOf(message.id))");
+    expect(activity).toContain("markConversationRead(target.pairId, target.terminal.id, readCompletionSeq");
   });
 
   test("logging responses is independent from notification delivery", () => {
@@ -295,16 +298,17 @@ describe("mobile pairing continuity", () => {
 
     expect(draft).toContain("SecretStore.encryptLocal");
     expect(relay).toContain('"images",');
-    expect(desktop).toContain("command.images");
-    expect(desktop).toContain("agentSessions.submit(command.terminalId, command.text ?? \"\", command.images)");
+    expect(relay).toContain('.put("expectedMode", expectedMode)');
+    expect(desktop).toContain("images: command.images, expectedMode: command.expectedMode");
+    expect(desktop).toContain("agentSessions.submit(term, input.text, input.images,");
   });
 
   test("mobile primary navigation leaves connection and updates inside settings", () => {
     const layout = read("android/app/src/main/res/layout/activity_main.xml");
 
     expect(layout).toContain('android:text="Activity"');
-    expect(layout).toContain('android:text="Tabs"');
-    expect(layout).toContain('android:text="Conversations"');
+    expect(layout).toContain('android:text="Projects"');
+    expect(layout).toContain('android:text="Threads"');
     expect(layout).toContain('android:id="@+id/settings_button"');
     expect(layout).not.toContain('android:id="@+id/nav_connections"');
     expect(layout).not.toContain('android:id="@+id/nav_updates"');

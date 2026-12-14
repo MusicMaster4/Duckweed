@@ -800,7 +800,7 @@ impl Drop for KillOnExitJob {
 
 /// End `child` and its descendants when Duckweed itself goes away.
 #[cfg(windows)]
-fn kill_with_app(child: &Child) {
+pub(crate) fn kill_with_app(child: &Child) {
     static JOB: std::sync::OnceLock<Option<KillOnExitJob>> = std::sync::OnceLock::new();
     if let Some(job) = JOB.get_or_init(KillOnExitJob::new) {
         job.adopt(child);
@@ -808,7 +808,7 @@ fn kill_with_app(child: &Child) {
 }
 
 #[cfg(not(windows))]
-fn kill_with_app(_child: &Child) {}
+pub(crate) fn kill_with_app(_child: &Child) {}
 
 #[cfg(windows)]
 pub(crate) fn hide_console(command: &mut Command) {
