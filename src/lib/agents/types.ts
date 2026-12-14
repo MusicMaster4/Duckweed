@@ -334,6 +334,14 @@ export interface ThinkingItem extends ItemBase {
   streaming: boolean;
 }
 
+/** A protocol-reported send. Missing sender means the enclosing transcript.
+ * Codex activity events sometimes report delivery without a message body. */
+export interface SubagentMessage {
+  sender?: string;
+  recipients: string[];
+  text: string;
+}
+
 export interface ToolItem extends ItemBase {
   kind: "tool";
   /** Protocol-level identifier, used to match a later update to this call. */
@@ -358,9 +366,18 @@ export interface ToolItem extends ItemBase {
    * and still appear in the shared fleet.
    */
   subagent?: SubagentMeta;
+  subagentMessage?: SubagentMessage;
+  /** When the most recent delegated turn settled, if observed locally. */
+  completedAt?: number;
 }
 
 export interface SubagentMeta {
+  /** Provider routing name or agent path. Never a filesystem location. */
+  agentPath?: string;
+  /** Directory explicitly reported for this child, including worktrees. */
+  cwd?: string;
+  /** A settled child report when the tool output itself is a protocol log. */
+  result?: string;
   /** Short task name shown in the fleet. */
   label?: string;
   /** Provider role or agent type, such as Explore. */

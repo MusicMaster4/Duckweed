@@ -352,6 +352,8 @@ interface ChildThread {
   discoveredParentId?: string;
   /** Thread whose transcript spawned this child: the root or another subagent. */
   parentThreadId: string | null;
+  cwd?: string;
+  result?: string;
   /** Codex agent path such as `/root/reviewer`, when a collaboration item exposed it. */
   path: string | null;
   label: string | null;
@@ -793,6 +795,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     } else if (child.statusSource === "none") {
       child.statusSource = "history";
     }
+    if (status === "starting" || status === "working") child.result = undefined;
     if (status === "idle" || status === "error" || status === "exited") {
       child.currentTurnId = null;
     } else if (evidence === "live") {
@@ -921,6 +924,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     // subagent's context happened to notice the change.
     const target =
       rootContext && threadId && child.parentThreadId === threadId ? rootContext : ctx;
+    const parentCallId = child.parentThreadId && children.get(child.parentThreadId)?.callId;
     target.emit({
       type: "tool",
       callId: child.callId,
@@ -929,6 +933,10 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       status,
       subagent: {
         threadId: childThreadId,
+        ...(parentCallId ? { parentCallId } : {}),
+        ...(child.cwd ? { cwd: child.cwd } : {}),
+        ...(child.path ? { agentPath: child.path } : {}),
+        result: child.result,
         ...(child.label ? { label: child.label } : {}),
         ...(child.role ? { role: child.role } : {}),
         ...(child.model ? { model: child.model } : {}),
@@ -1255,6 +1263,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           asString(thread.agentNickname) ?? asString(thread.nickname) ?? child.label;
         child.role = asString(thread.agentRole) ?? asString(thread.role) ?? child.role;
         child.model = asString(thread.model) ?? child.model;
+        child.cwd = asString(thread.cwd) ?? child.cwd;
+        child.path = asString(thread.agentPath) ?? child.path;
         child.parentThreadId ??= asString(thread.parentThreadId);
 
         let turns = asArray(thread.turns);
@@ -1432,6 +1442,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       (preview ? oneLine(preview, 80) : null);
     child.role = asString(rawThread.agentRole) ?? asString(rawThread.role) ?? child.role;
     child.model = asString(rawThread.model) ?? child.model;
+    child.cwd = asString(rawThread.cwd) ?? child.cwd;
+    child.path = asString(rawThread.agentPath) ?? child.path;
     child.prompt = preview ?? child.prompt;
     child.parentThreadId ??= asString(rawThread.parentThreadId);
 
@@ -2658,6 +2670,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       case "collabAgentToolCall": {
         const collabTool = asString(item.tool) ?? "agent";
         const isSpawn = collabTool === "spawnAgent";
+        const isSend = collabTool === "sendMessage" || collabTool === "sendInput" || collabTool === "followupTask";
+        const sender = asString(item.senderThreadId) ?? ownerThreadId;
         const status = asString(item.status) ?? "";
         const prompt = asString(item.prompt);
         const model = asString(item.model);
@@ -2766,6 +2780,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                     entryStatus === "done" ? "idle" : entryStatus === "error" ? "error" : "working",
                   )
                 : false;
+            if (applied && entryStatus === "done" && entryRawStatus === "completed") {
+              child.result = asString(entryState?.message) ?? child.result;
+            }
             // A replayed item must not relabel a child whose state is known.
             if (
               entryActivity &&
@@ -2841,6 +2858,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                     : "working",
             );
             if (!applied) continue;
+            if (entryRawStatus === "completed" && entryMessage) child.result = entryMessage;
             const entryActivity = activityForState(entryRawStatus, entryMessage);
             if (entryActivity) child.activity = oneLine(entryActivity, 120);
             syncChild(targetId, ctx);
@@ -2864,6 +2882,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                 : childStatus ?? "running"
             : COLLAB_STATUS[status] ?? (settled ? "done" : "running"),
           ...(detail ? { output: detail } : {}),
+          ...(isSend && receiverIds.length ? {
+            subagentMessage: {
+              ...(sender ? { sender: sender === threadId ? "root" : sender } : {}),
+              recipients: receiverIds.map(target => target === threadId ? "root" : target),
+              text: prompt ?? asString(item.message) ?? "",
+            },
+          } : {}),
           ...(isSpawn
             ? {
                 subagent: {
@@ -2910,11 +2935,29 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // collaboration run. Registering that row as a child makes every
         // later root event look nested and used to trigger a full root-history
         // read for each fleet update.
-        if (agentThreadId === threadId || agentPath === "/root" || agentPath === "/") return;
-        if (
-          agentThreadId &&
-          !activityTargetsOwnChild(ownerThreadId, agentThreadId, agentPath, kind)
-        ) {
+        const targetsRoot = (!!agentThreadId && agentThreadId === threadId) || agentPath === "/root" || agentPath === "/";
+        const peerActivity = agentThreadId && !targetsRoot &&
+          !activityTargetsOwnChild(ownerThreadId, agentThreadId, agentPath, kind);
+        const recipient = targetsRoot ? "root" : agentThreadId ?? agentPath;
+        const message = item.kind === "interacted" && recipient ? {
+          recipients: [recipient],
+          text: asString(item.message) ?? asString(item.prompt) ?? "",
+        } : undefined;
+        if (message && !peerActivity && (!targetsRoot || ownerThreadId)) {
+          // Activity ids can repeat the original spawn id. Keep delivery
+          // separate from the task so a message never replaces its lifecycle.
+          ctx.emit({
+            type: "tool",
+            callId: "codex-mail:" + id,
+            name: "collab/message",
+            tool: "other",
+            title: targetsRoot ? "Messaged parent" : "Messaged subagent",
+            status: "done",
+            subagentMessage: message,
+          });
+        }
+        if (targetsRoot) return;
+        if (agentThreadId && peerActivity) {
           // An agent messaged its sibling or another ancestor. That row
           // belongs to this transcript as a note, and says nothing about the
           // other agent's lifecycle: treating it as "running" used to reopen
@@ -2926,6 +2969,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             callId: id,
             name: "collab/message",
             tool: "other",
+            ...(message ? { subagentMessage: message } : {}),
             title:
               kind === "interacted" ? `Messaged ${peerName}` : `${peerName}: ${activityText}`,
             status: "done",
@@ -2951,6 +2995,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           );
           const child = childFor(agentThreadId);
           child.path = agentPath ?? child.path;
+          child.cwd = asString(item.cwd) ?? child.cwd;
           if (kind === "started") {
             child.parentThreadId = ownerThreadId ?? threadId ?? child.parentThreadId;
           } else {
@@ -2993,7 +3038,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           status: rowStatus,
           subagent: {
             label: agentPath ? oneLine(agentPath, 80) : "Subagent activity",
-            ...(agentPath ? { role: agentPath } : {}),
+            ...(agentPath ? { role: agentPath, agentPath } : {}),
+            ...(asString(item.cwd) ? { cwd: asString(item.cwd)! } : {}),
             ...(agentThreadId ? { threadId: agentThreadId } : {}),
             activity: activityText,
           },

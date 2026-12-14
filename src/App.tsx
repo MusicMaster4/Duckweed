@@ -26,6 +26,7 @@ import { useInbox } from "./hooks/useInbox";
 import { inboxNavigation, inboxTransition, nextInboxThread, type InboxProcess } from "./lib/inbox";
 import { minimizeThread } from "./lib/minimizeThread";
 import { ThreadHeader } from "./components/ThreadHeader";
+import { WorkspaceAgentMap } from "./components/agent/subagents/WorkspaceAgentMap";
 import { ThreadSidebar } from "./components/ThreadSidebar";
 import { ThreadLauncher } from "./components/ThreadLauncher";
 import { parseAgentLaunch } from "./lib/agents/launch";
@@ -3783,6 +3784,7 @@ export default function App() {
           changeColor(appearance.editing, color);
           appearance.save(appearance.editing, name, icon);
         }} />}
+      {!dailyLocked && <WorkspaceAgentMap tabs={orderedTabs} colors={colors} projectName={appearance.name} />}
       <div className="workbench">
         {sidebarVisible && (
           <ThreadSidebar projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}

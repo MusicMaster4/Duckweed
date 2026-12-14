@@ -1,3 +1,4 @@
+import { readSubagentMessage } from "../subagentInteractions";
 import {
   asArray,
   asRecord,
@@ -428,7 +429,11 @@ function readSubagentMeta(
   if (!taskShaped) return null;
   const label = description || role || title?.trim() || prompt || "Subagent";
   const model = (asString(input?.model) ?? asString(input?.Model))?.trim();
+  const cwd = asString(input?.cwd) ?? asString(input?.WorkingDirectory);
+  const agentPath = asString(input?.agent_name) ?? asString(input?.agentName);
   return {
+    ...(agentPath ? { agentPath } : {}),
+    ...(cwd ? { cwd } : {}),
     label: oneLine(label, 80),
     ...(role ? { role } : {}),
     ...(prompt ? { prompt } : {}),
@@ -1514,6 +1519,12 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
             };
           }
         }
+        const subagentMessage = readSubagentMessage(
+          agent === "antigravity" && !rawToolName && rawInput?.Recipient && rawInput.Message
+            ? "send_message"
+            : kindName,
+          rawInput,
+        );
         // Re-engage Antigravity DB tracking if the parent messages a finished child
         // or immediately poll when manage_subagents kills one.
         if (antigravitySubagents) {
@@ -1594,6 +1605,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           ...(command ? { command } : {}),
           ...(output ? { output } : {}),
           ...(changes.length ? { changes } : {}),
+          ...(subagentMessage ? { subagentMessage } : {}),
           ...(isTask
             ? {
                 subagent: {

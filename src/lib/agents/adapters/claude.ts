@@ -17,6 +17,7 @@ import {
 import type { AgentLaunch } from "../launch";
 import { promptTextWithLocalSkills } from "../localSkills";
 import { fallbackModels } from "../slashCatalog";
+import { readSubagentMessage } from "../subagentInteractions";
 import { shortModelLabel } from "../types";
 import {
   makeChange,
@@ -490,7 +491,11 @@ function subagentForTool(
   const label = description || role || asString(input.name)?.trim() || prompt;
   const model = asString(input.model)?.trim();
   const parentCallId = asString(input.parent_tool_use_id)?.trim();
+  const agentPath = asString(input.name)?.trim();
+  const cwd = asString(input.cwd)?.trim();
   return {
+    ...(agentPath ? { agentPath } : {}),
+    ...(cwd ? { cwd } : {}),
     ...(label ? { label: oneLine(label, 80) } : {}),
     ...(role ? { role } : {}),
     ...(prompt ? { prompt } : {}),
@@ -1191,6 +1196,7 @@ export function createClaudeAdapter(): AgentAdapter {
       title: describeTool(name, input),
       command: asString(input.command),
       changes: changesFor(name, input),
+      subagentMessage: readSubagentMessage(name, input),
       ...(subagent ? { subagent } : {}),
     });
   }
@@ -1490,7 +1496,8 @@ export function createClaudeAdapter(): AgentAdapter {
           command,
           output: "",
           changes,
-          ...(subagent ? { subagent } : {}),
+          subagentMessage: readSubagentMessage(name, input),
+          ...(subagent ? { subagent: { ...subagent, parentCallId } } : {}),
         },
       });
     }
@@ -1568,6 +1575,10 @@ export function createClaudeAdapter(): AgentAdapter {
         asRecord(frame.tool_result);
       const workflow = workflowsByCallId.get(callId);
       const launch = workflow ? workflowLaunch(frame, output) : null;
+      if (known && toolKind(known.name) === "task") {
+        const cwd = asString(resultRecord?.worktreePath) ?? asString(resultRecord?.worktree_path);
+        if (cwd) ctx.emit({ type: "tool", callId, subagent: { cwd } });
+      }
       if (workflow && launch && !failed) {
         workflow.taskId = launch.taskId;
         if (launch.name) workflow.name = launch.name;
@@ -1711,6 +1722,7 @@ export function createClaudeAdapter(): AgentAdapter {
         status: notification.status === "completed" ? "done" : "error",
         ...(output ? { output } : {}),
         subagent: {
+          taskId: notification.taskId,
           activity:
             notification.summary ||
             (notification.result
@@ -1801,7 +1813,7 @@ export function createClaudeAdapter(): AgentAdapter {
               type: "tool",
               callId,
               status: "running",
-              subagent: { activity },
+              subagent: { activity, taskId },
             });
           } else {
             // Usually a late frame from the run that just ended. It can also

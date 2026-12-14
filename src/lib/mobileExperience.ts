@@ -31,7 +31,12 @@ function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMed
       after: change.after === null ? null : beforeAfterBudget > 0 ? truncateUtf8(change.after, beforeAfterBudget) : null,
       diff: change.diff === null ? null : truncateUtf8(change.diff, diffBudget),
     })),
+    ...(item.subagentMessage ? { subagentMessage: {
+      ...item.subagentMessage, text: truncateUtf8(item.subagentMessage.text, outputBudget),
+    } } : {}),
     subagent: item.subagent ? { ...item.subagent,
+      ...(item.subagent.prompt ? { prompt: truncateUtf8(item.subagent.prompt, outputBudget) } : {}),
+      ...(item.subagent.result ? { result: truncateUtf8(item.subagent.result, outputBudget) } : {}),
       items: depth === 0 && !compactMedia ? item.subagent.items?.slice(-8).map(child => compactItem(child, 1, Math.min(textBudget, 1_000), true)) : [],
     } : undefined,
   };

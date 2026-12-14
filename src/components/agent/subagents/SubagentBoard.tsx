@@ -14,6 +14,7 @@ import {
   type SubagentSummary,
 } from "../../../lib/agents/subagents";
 import type { AgentId, AgentItem } from "../../../lib/agents/types";
+import { ThreadIcon } from "../../ThreadIcon";
 import { useSubagentActivityUi, useSubagentUi } from "./SubagentUiContext";
 
 function PeekPreview({ subagent }: { subagent: SubagentSummary }) {
@@ -101,7 +102,9 @@ export const SubagentBoard = memo(function SubagentBoard({
   peekedCallId,
   onPeek,
   onOpen,
+  onShowMap,
 }: {
+  onShowMap?: (callId: string) => void;
   agent: AgentId;
   roster: SubagentRoster;
   now: number;
@@ -121,10 +124,12 @@ export const SubagentBoard = memo(function SubagentBoard({
       data-subagent-roster={roster.anchorItemId}
       aria-label="Subagents"
     >
-      {many && (
+      {(many || onShowMap) && (
         <header className="agent-sub-board-head">
-          <strong>Subagents</strong>
-          <span>{subagentFleetStatusLabel(roster.subagents)}</span>
+          {many && <strong>Subagents</strong>}
+          {many && <span>{subagentFleetStatusLabel(roster.subagents)}</span>}
+          {onShowMap && <button className="agent-map-trigger" type="button"
+            onClick={() => onShowMap(rows[0].callId)}><ThreadIcon name="network" />Agent map</button>}
         </header>
       )}
       <ul className="agent-sub-board-list">
@@ -149,7 +154,7 @@ export const SubagentBoard = memo(function SubagentBoard({
 }, (previous, next) => {
   if (previous.agent !== next.agent || previous.roster !== next.roster ||
       previous.peekedCallId !== next.peekedCallId || previous.onPeek !== next.onPeek ||
-      previous.onOpen !== next.onOpen) return false;
+      previous.onShowMap !== next.onShowMap || previous.onOpen !== next.onOpen) return false;
   return previous.now === next.now || !next.roster.subagents.some(
     (subagent) => subagent.status === "running" || subagent.status === "pending",
   );
@@ -164,6 +169,7 @@ export function SubagentBoardAnchor({ itemId }: { itemId: string }) {
     peekedCallId,
     peekSubagent,
     openSubagent,
+    showMap,
     closePeek,
   } = useSubagentUi();
   const togglePeek = useCallback((callId: string) => {
@@ -181,6 +187,7 @@ export function SubagentBoardAnchor({ itemId }: { itemId: string }) {
       peekedCallId={peekedCallId}
       onPeek={togglePeek}
       onOpen={openSubagent}
+      onShowMap={showMap}
     />
   );
 }

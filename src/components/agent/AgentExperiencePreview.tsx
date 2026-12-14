@@ -21,6 +21,7 @@ import {
   SubagentMultiPane,
   SubagentNavigator,
 } from "./subagents/SubagentNavigator";
+import { SubagentMap } from "./subagents/SubagentMap";
 import { SubagentUiProvider } from "./subagents/SubagentUiContext";
 import "./subagents/subagents.css";
 import "./AgentExperiencePreview.css";
@@ -139,6 +140,7 @@ function previewItems(): AgentItem[] {
       changes: [],
       subagent: {
         label: "Check narrow pane layout",
+        threadId: "preview-layout-thread",
         role: "UI reviewer",
         prompt: "Verify the roster and pin in a half-width terminal pane.",
         activity: "Testing the half-width pane",
@@ -160,6 +162,24 @@ function previewItems(): AgentItem[] {
         label: "Review selector tests",
         role: "Test reviewer",
         activity: "Selector coverage passed",
+      },
+    },
+    {
+      kind: "tool",
+      id: "preview-review-message",
+      at: now - 21_000,
+      callId: "preview-review-message",
+      name: "collab/sendMessage",
+      tool: "other",
+      title: "Shared compatibility findings",
+      status: "done",
+      command: null,
+      output: "",
+      changes: [],
+      subagentMessage: {
+        sender: "preview-child-thread",
+        recipients: ["preview-layout-thread"],
+        text: "The adapter now reports longer task names. Can you check how they wrap in a narrow pane?",
       },
     },
     {
@@ -238,6 +258,7 @@ export function AgentExperiencePreview() {
   );
   const [visibleCount, setVisibleCount] = useState(playTurn ? 1 : Number.POSITIVE_INFINITY);
   const [peekedCallId, setPeekedCallId] = useState<string | null>(null);
+  const [mapCall, setMapCall] = useState<string>();
   const [focusedCallId, setFocusedCallId] = useState<string | null>(null);
   const [navigatorOpen, setNavigatorOpen] = useState(startWithAgents || startWithMultiPane);
   const [multiPane, setMultiPane] = useState(startWithMultiPane);
@@ -422,7 +443,7 @@ export function AgentExperiencePreview() {
           <AgentGoalIndicator goal={session.goal} />
         </header>
         <div className={`agent-scroll${multiPane ? " is-subagent-workspace" : ""}`}>
-          <SubagentUiProvider
+          <SubagentUiProvider onShowMap={setMapCall}
             agent={provider.id}
             now={Date.now()}
             rosters={rosters}
@@ -502,6 +523,8 @@ export function AgentExperiencePreview() {
                 />
               </div>
             )}
+            {mapCall && <SubagentMap threads={[{ session }]} initialTerm={session.termId} initialCall={mapCall}
+              onClose={() => setMapCall(undefined)} />}
           </SubagentUiProvider>
         </div>
         {navigatorOpen && navigatorSubagents.length > 0 && (

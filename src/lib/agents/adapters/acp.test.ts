@@ -4,6 +4,7 @@ import type { AdapterContext, AntigravitySubagentUpdate } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
 import type { AgentLaunch } from "../launch";
 import { subagentsForTurn } from "../subagents";
+import { subagentInteractions } from "../subagentInteractions";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createAcpAdapter } from "./acp";
 
@@ -2399,6 +2400,10 @@ describe("acp adapter", () => {
       expect(subagentsForTurn(h.state().items)).toMatchObject([
         { callId: "agy-child-1", status: "done", output: "Second pass" },
       ]);
+      const { items } = h.state();
+      expect(subagentInteractions(items, subagentsForTurn(items))).toContainEqual(
+        expect.objectContaining({ from: "root", to: "agy-child-1", kind: "message", text: "Look deeper" }),
+      );
       expect(readers.length).toBeGreaterThanOrEqual(2);
     } finally {
       h.adapter.dispose?.(h.ctx);

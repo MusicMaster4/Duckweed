@@ -4,6 +4,7 @@ import { AgentTimeline } from "../components/agent/AgentTimeline";
 import { AppErrorBoundary } from "../components/AppErrorBoundary";
 import { AgentGoalIndicator } from "../components/agent/AgentGoalIndicator";
 import { PlanTracker } from "../components/agent/official/OfficialShared";
+import { SubagentMap } from "../components/agent/subagents/SubagentMap";
 import { SubagentUiProvider } from "../components/agent/subagents/SubagentUiContext";
 import { SubagentFocus } from "../components/agent/subagents/SubagentFocus";
 import { subagentForCallId, subagentRosters } from "../lib/agents/subagents";
@@ -68,6 +69,7 @@ function Conversation() {
   const [update, setUpdate] = useState<Update | null>(null);
   const [online, setOnline] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [mapCall, setMapCall] = useState<string>();
   const [focused, setFocused] = useState<string | null>(null);
   const [jump, setJump] = useState(false);
   const [items, setItems] = useState<AgentItem[]>([]);
@@ -141,6 +143,7 @@ function Conversation() {
         pinned.current = true;
         setJump(false);
         setFocused(null);
+        setMapCall(undefined);
         setVisibleCount(INITIAL_WINDOW);
       }
       const nextEpoch = incomingEpoch !== "empty"
@@ -243,7 +246,7 @@ function Conversation() {
   const variant = session.agent === "codex" ? "chatgpt" : session.agent;
   const remoteOlderRemaining = Math.max(0, (experience.totalItems ?? items.length) - items.length);
 
-  return <SubagentUiProvider agent={session.agent} now={Date.now()} rosters={rosters}
+  return <SubagentUiProvider onShowMap={setMapCall} agent={session.agent} now={Date.now()} rosters={rosters}
     focusedCallId={focused} peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
     onClosePeek={() => setFocused(null)} onLeaveFocus={() => setFocused(null)}>
     <main data-agent={session.agent} className="mobile-conversation" style={{ "--agent-accent": session.accent } as React.CSSProperties}>
@@ -275,6 +278,8 @@ function Conversation() {
       }}>Jump to latest</button>}
       {!child && plan && <PlanTracker item={plan} variant={variant} />}
     </main>
+    {mapCall && <SubagentMap threads={[{ session }]} initialTerm={session.termId} initialCall={mapCall}
+      offline={!online || paused} onClose={() => setMapCall(undefined)} />}
   </SubagentUiProvider>;
 }
 createRoot(document.getElementById("root")!).render(<AppErrorBoundary><Conversation /></AppErrorBoundary>);

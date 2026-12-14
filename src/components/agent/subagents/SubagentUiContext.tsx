@@ -14,6 +14,7 @@ export interface SubagentUiValue {
   peekSubagent: (callId: string) => void;
   openSubagent: (callId: string) => void;
   closePeek: () => void;
+  showMap?: (callId: string) => void;
   leaveFocus: () => void;
 }
 
@@ -46,6 +47,7 @@ export function SubagentUiProvider({
   onOpen,
   onClosePeek,
   onLeaveFocus,
+  onShowMap,
   children,
 }: {
   agent: AgentId;
@@ -56,6 +58,7 @@ export function SubagentUiProvider({
   onPeek: (callId: string) => void;
   onOpen: (callId: string) => void;
   onClosePeek: () => void;
+  onShowMap?: (callId: string) => void;
   onLeaveFocus: () => void;
   children: ReactNode;
 }) {
@@ -93,6 +96,7 @@ export function SubagentUiProvider({
       openSubagent: onOpen,
       closePeek: onClosePeek,
       leaveFocus: onLeaveFocus,
+      showMap: onShowMap,
     }),
     [
       absorbedCallIds,
@@ -101,6 +105,7 @@ export function SubagentUiProvider({
       now,
       onClosePeek,
       onLeaveFocus,
+      onShowMap,
       onOpen,
       onPeek,
       peekedCallId,

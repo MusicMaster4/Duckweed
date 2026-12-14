@@ -7,6 +7,8 @@ import {
 } from "../autoApproval";
 import { applyEvent, type AgentEvent } from "../events";
 import type { AgentLaunch } from "../launch";
+import { subagentInteractions } from "../subagentInteractions";
+import { subagentRosters, subagentsForTurn } from "../subagents";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createClaudeAdapter } from "./claude";
 
@@ -672,6 +674,35 @@ describe("claude adapter", () => {
     h.feed({ type: "system", subtype: "task_notification", task_id: "agent-1", tool_use_id: "send-1",
       status: "completed", summary: "Sources added" });
     expect(tasks()[0]).toMatchObject({ status: "done", output: "Sources added" });
+    const { items } = h.state();
+    expect(subagentInteractions(items, subagentRosters(items).flatMap(row => row.subagents))).toContainEqual(
+      expect.objectContaining({ from: "root", to: "call-1", kind: "message", text: "Add the sources" }),
+    );
+  });
+
+  test("retains the sender of a nested Claude message and the recipient's worktree", () => {
+    const h = harness();
+    h.feed({ type: "assistant", message: { content: [
+      { type: "tool_use", id: "a", name: "Agent", input: { name: "builder" } },
+      { type: "tool_use", id: "b", name: "Agent", input: { name: "reviewer" } },
+    ] } });
+    h.feed({ type: "assistant", parent_tool_use_id: "a", message: { content: [
+      { type: "tool_use", id: "send", name: "SendMessage",
+        input: { type: "message", recipient: "reviewer", content: "Check this" } },
+    ] } });
+    h.feed({ type: "user", parent_tool_use_id: "a", message: { content: [
+      { type: "tool_result", tool_use_id: "send", content: "Sent" },
+    ] } });
+    h.feed({ type: "user", tool_use_result: { worktreePath: "H:/review" }, message: { content: [
+      { type: "tool_result", tool_use_id: "b", content: "Reviewed" },
+    ] } });
+    const { items } = h.state();
+    const fleet = subagentsForTurn(items);
+    expect(fleet[1].item.subagent).toMatchObject({ agentPath: "reviewer", cwd: "H:/review" });
+    expect(subagentInteractions(items, fleet)).toMatchObject([
+      { from: "a", to: "b", kind: "message", text: "Check this" },
+      { from: "b", to: "root", kind: "result", text: "Reviewed" },
+    ]);
   });
 
   describe("background agent reconciliation", () => {

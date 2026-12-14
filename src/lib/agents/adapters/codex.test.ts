@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import type { AdapterContext } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
-import { subagentForCallId, subagentRosters } from "../subagents";
+import { subagentInteractions } from "../subagentInteractions";
+import { subagentForCallId, subagentRosters, subagentsForTurn } from "../subagents";
 import type { AgentLaunch } from "../launch";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createCodexAdapter } from "./codex";
@@ -1740,8 +1741,36 @@ describe("codex adapter", () => {
       output: expect.stringContaining("thread_child · completed · Found the failing case"),
       subagent: expect.objectContaining({
         activity: "Found the failing case",
+        result: "Found the failing case",
       }),
     });
+    const { items } = h.state();
+    expect(subagentInteractions(items, subagentsForTurn(items))).toMatchObject([
+      { from: "root", to: "sub1", kind: "assignment", text: "Inspect the parser tests" },
+      { from: "sub1", to: "root", kind: "result", text: "Found the failing case" },
+    ]);
+  });
+
+  test("keeps the body of a Codex send when the final frame supplies only routing", async () => {
+    const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+    await h.handshake();
+    h.notify("item/completed", { threadId: "thread_1", item: {
+      id: "spawn", type: "subAgentActivity", kind: "started", agentPath: "/root/a",
+      agentThreadId: "child", cwd: "H:/worktree",
+    } });
+    const send = {
+      id: "send", type: "collabAgentToolCall", tool: "sendInput",
+      senderThreadId: "thread_1", receiverThreadIds: ["child"],
+    };
+    h.notify("item/started", { item: { ...send, status: "inProgress", prompt: "Add details" } });
+    h.notify("item/completed", { item: { ...send, status: "completed" } });
+    const { items } = h.state();
+    const fleet = subagentsForTurn(items);
+    expect(fleet[0].item.subagent).toMatchObject({ cwd: "H:/worktree", agentPath: "/root/a" });
+    expect(subagentInteractions(items, fleet)).toMatchObject([
+      { from: "root", to: "spawn", kind: "message", text: "Add details" },
+    ]);
+    await h.adapter.dispose?.(h.ctx);
   });
 
   test("routes child thread progress into the subagent without polluting the root", async () => {
@@ -5311,6 +5340,15 @@ describe("codex adapter", () => {
       const nested = subagentForCallId(h.state().items, "call_a")?.items ?? [];
       expect(nested).toMatchObject([
         { kind: "tool", tool: "other", title: "Messaged /root/b", status: "done" },
+      ]);
+      h.notify("item/completed", {
+        threadId: "agent_a",
+        item: activity("a-to-root", "interacted", "thread_1", "/root"),
+      });
+      const { items } = h.state();
+      expect(subagentInteractions(items, subagentsForTurn(items))).toMatchObject([
+        { from: "call_a", to: "call_b", kind: "message", text: "" },
+        { from: "call_a", to: "root", kind: "message", text: "" },
       ]);
       // The sibling keeps exactly one row, in the root transcript.
       expect(h.state().items.filter((item) => item.kind === "tool" && item.tool === "task"))

@@ -151,6 +151,8 @@ export function ThreadSidebar(props: Props) {
         <button className="thread-new" onClick={props.onNew} title={props.active ? "Choose a project (Ctrl+Shift+N)" : "New thread in the last project (Ctrl+Shift+D)"}>
           <ThreadIcon name="new" />New thread
         </button>
+        {rows.some(row => row.hasSubagents) && <button className="thread-btn" aria-label="Agent map" title="Agent map"
+          onClick={() => bus.emit("agent:map", { termId: current?.term })}><ThreadIcon name="network" /></button>}
         {props.active !== null && <button className="thread-btn" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
           <ThreadIcon name="addFolder" />
         </button>}
