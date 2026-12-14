@@ -410,6 +410,22 @@ conversation. Open one to inspect its status, prompt, child conversation, tool
 activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
+Open **Agent map** from the thread sidebar or the subagent list to see
+delegation and direct messages. Choose a project and thread at the top.
+Select a worker to read its exchanges or open **Transcript**. Select a line
+to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
+The map shows the child's working folder when reported and otherwise identifies
+the thread's project. Some providers report delivery without message text or
+only expose a final result. Android shows the map for the current thread with
+the history available on the device.
+
+The model picker reads the active CLI's catalog. Opening the model or effort
+menu, using the corresponding slash commands, or returning to the app lets
+Duckweed refresh Claude Code and Codex choices. ACP agents such as Antigravity,
+Grok, Cursor, and OpenCode update when the provider sends a new catalog or
+configuration. Some providers only do this on session start or resume.
+Android uses the focused desktop thread's choices.
+
 ### Commands, skills, apps, and provider features
 
 The agent composer uses different prefixes for different kinds of input:

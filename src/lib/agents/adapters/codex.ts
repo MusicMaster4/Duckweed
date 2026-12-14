@@ -14,6 +14,7 @@ import { isCodexCapacityError } from "../capacityReply";
 import { desktopConnectionFailure } from "../codexDesktop";
 import { applyEvent, clampEnd, MAX_TEXT, MAX_TOOL_OUTPUT, type AgentEvent } from "../events";
 import type { AgentLaunch } from "../launch";
+import { effortLevels, matchEffort } from "../modelCatalog";
 import {
   emptyUsage,
   makeChange,
@@ -57,6 +58,7 @@ interface CodexModel {
   id: string;
   displayName: string;
   efforts: string[];
+  reportsEfforts: boolean;
   defaultEffort: string | null;
   serviceTiers: string[];
   hidden: boolean;
@@ -352,6 +354,8 @@ interface ChildThread {
   discoveredParentId?: string;
   /** Thread whose transcript spawned this child: the root or another subagent. */
   parentThreadId: string | null;
+  cwd?: string;
+  result?: string;
   /** Codex agent path such as `/root/reviewer`, when a collaboration item exposed it. */
   path: string | null;
   label: string | null;
@@ -793,6 +797,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     } else if (child.statusSource === "none") {
       child.statusSource = "history";
     }
+    if (status === "starting" || status === "working") child.result = undefined;
     if (status === "idle" || status === "error" || status === "exited") {
       child.currentTurnId = null;
     } else if (evidence === "live") {
@@ -921,6 +926,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     // subagent's context happened to notice the change.
     const target =
       rootContext && threadId && child.parentThreadId === threadId ? rootContext : ctx;
+    const parentCallId = child.parentThreadId && children.get(child.parentThreadId)?.callId;
     target.emit({
       type: "tool",
       callId: child.callId,
@@ -929,6 +935,10 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       status,
       subagent: {
         threadId: childThreadId,
+        ...(parentCallId ? { parentCallId } : {}),
+        ...(child.cwd ? { cwd: child.cwd } : {}),
+        ...(child.path ? { agentPath: child.path } : {}),
+        result: child.result,
         ...(child.label ? { label: child.label } : {}),
         ...(child.role ? { role: child.role } : {}),
         ...(child.model ? { model: child.model } : {}),
@@ -1255,6 +1265,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           asString(thread.agentNickname) ?? asString(thread.nickname) ?? child.label;
         child.role = asString(thread.agentRole) ?? asString(thread.role) ?? child.role;
         child.model = asString(thread.model) ?? child.model;
+        child.cwd = asString(thread.cwd) ?? child.cwd;
+        child.path = asString(thread.agentPath) ?? child.path;
         child.parentThreadId ??= asString(thread.parentThreadId);
 
         let turns = asArray(thread.turns);
@@ -1432,6 +1444,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       (preview ? oneLine(preview, 80) : null);
     child.role = asString(rawThread.agentRole) ?? asString(rawThread.role) ?? child.role;
     child.model = asString(rawThread.model) ?? child.model;
+    child.cwd = asString(rawThread.cwd) ?? child.cwd;
+    child.path = asString(rawThread.agentPath) ?? child.path;
     child.prompt = preview ?? child.prompt;
     child.parentThreadId ??= asString(rawThread.parentThreadId);
 
@@ -2332,93 +2346,113 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     }
   }
 
-  // A saved or staged Persistent choice must not follow a model switch.
-  function reconcilePersistentEffort() {
-    if (currentEffort !== "persistent") return {};
-    const active = models.find(model => model.id === currentModel || model.displayName === currentModel);
-    if (!active || active.efforts.includes("persistent")) return {};
-    currentEffort = active.defaultEffort ?? null;
+  // A model switch or a catalog refresh can retire the current level. Keep
+  // compatible choices, otherwise use the provider's default for this model.
+  function reconcileEffort() {
+    if (!currentEffort) return {};
+    const active = models.find(model => model.id === currentModel) ?? models.find(model => model.displayName === currentModel);
+    if (!active || (!active.reportsEfforts && currentEffort !== "persistent")) return {};
+    const level = matchEffort(active.efforts, currentEffort);
+    if (level === currentEffort) return {};
+    currentEffort = level ?? (active.defaultEffort && matchEffort(active.efforts, active.defaultEffort)) ?? null;
     return { effort: currentEffort };
   }
 
-  function refreshModels(ctx: AdapterContext): Promise<void> {
+  let loadingCatalog: number | null = null;
+  let catalogChanged = false;
+  async function refreshModels(ctx: AdapterContext): Promise<void> {
     const generation = accountGeneration;
-    return request(ctx, "model/list", {})
-      .then(async (result) => {
-        const data = [...asArray(result.data)];
-        const cursors = new Set<string>();
-        let cursor = asString(result.nextCursor);
-        while (cursor && !cursors.has(cursor) && cursors.size < 20) {
-          if (disposed || generation !== accountGeneration) return;
-          cursors.add(cursor);
-          result = await request(ctx, "model/list", { cursor });
-          data.push(...asArray(result.data));
-          cursor = asString(result.nextCursor);
-        }
+    if (disposed || !initialized || !threadId || authenticationRequired || loadingCatalog === generation) return;
+    loadingCatalog = generation;
+    catalogChanged = false;
+    try {
+      let result = await request(ctx, "model/list", {});
+      const data = [...asArray(result.data)];
+      const cursors = new Set<string>();
+      let cursor = asString(result.nextCursor);
+      while (cursor && !cursors.has(cursor) && cursors.size < 20) {
         if (disposed || generation !== accountGeneration) return;
-        const advertisedModels = data
-          .map((raw) => asRecord(raw))
-          .filter((model): model is Record<string, unknown> => model !== null)
-          .map((model) => ({
-            id: asString(model.model) ?? asString(model.id) ?? "",
-            displayName: asString(model.displayName) ?? asString(model.id) ?? "",
-            defaultEffort: asString(model.defaultReasoningEffort),
-            efforts: asArray(model.supportedReasoningEfforts)
+        cursors.add(cursor);
+        result = await request(ctx, "model/list", { cursor });
+        if (!Array.isArray(result.data)) return;
+        data.push(...result.data);
+        cursor = asString(result.nextCursor);
+      }
+      // A cycle or a partial read must not replace the last complete catalog.
+      if (cursor || disposed || generation !== accountGeneration) return;
+      const advertisedModels = data
+        .map((raw) => asRecord(raw))
+        .filter((model): model is Record<string, unknown> => model !== null)
+        .map((model) => ({
+          id: asString(model.model)?.trim() || asString(model.id)?.trim() || "",
+          displayName: asString(model.displayName)?.trim() || asString(model.id)?.trim() || "",
+          defaultEffort: asString(model.defaultReasoningEffort)?.trim() || null,
+          reportsEfforts: Array.isArray(model.supportedReasoningEfforts),
+          efforts: effortLevels(model.supportedReasoningEfforts),
+          serviceTiers: [
+            ...asArray(model.serviceTiers)
               .map((raw) => asRecord(raw))
-              .filter((effort): effort is Record<string, unknown> => effort !== null)
-              .map((effort) => asString(effort.reasoningEffort) ?? "")
-              .filter(Boolean),
-            serviceTiers: [
-              ...asArray(model.serviceTiers)
-                .map((raw) => asRecord(raw))
-                .filter((tier): tier is Record<string, unknown> => tier !== null)
-                .map((tier) => asString(tier.id) ?? ""),
-              ...asArray(model.additionalSpeedTiers).map((tier) => asString(tier) ?? ""),
-            ].filter((tier, index, all) => Boolean(tier) && all.indexOf(tier) === index),
-            hidden: model.hidden === true,
-            isDefault: model.isDefault === true,
-          }))
-          .filter((model) => model.id);
-        // CLIProxy aggregates every provider into /models. Keep this harness on
-        // its OpenAI model family while retaining the CLI's effort metadata.
-        // Other custom endpoints may intentionally serve their own model names.
-        models = advertisedModels.filter((model) => !model.hidden &&
-          (modelProvider?.toLowerCase() !== "cliproxy" || /^(?:openai\/)?(?:gpt-|o\d(?:-|$)|codex(?:-|$))/i.test(model.id)));
-        // CLIProxy's catalog currently stops at Ultra for GPT-6.3 Astra.
-        // The native OpenAI catalog also offers Persistent on this exact model.
-        if (modelProvider?.toLowerCase() === "cliproxy") {
-          for (const model of models) {
-            if (/^(?:openai\/)?gpt-6\.3-astra$/i.test(model.id) &&
-                model.efforts.includes("ultra") && !model.efforts.includes("persistent")) {
-              model.efforts.push("persistent");
-            }
+              .filter((tier): tier is Record<string, unknown> => tier !== null)
+              .map((tier) => asString(tier.id) ?? ""),
+            ...asArray(model.additionalSpeedTiers).map((tier) => asString(tier) ?? ""),
+          ].filter((tier, index, all) => Boolean(tier) && all.indexOf(tier) === index),
+          hidden: model.hidden === true || model.disabled === true,
+          isDefault: model.isDefault === true,
+        }))
+        .filter((model) => model.id);
+      // CLIProxy aggregates every provider into /models. Keep this harness on
+      // its OpenAI model family while retaining the CLI's effort metadata.
+      // Other custom endpoints may intentionally serve their own model names.
+      const visible = new Map<string, CodexModel>();
+      for (const model of advertisedModels) {
+        if (model.hidden || visible.has(model.id) || /^codex-auto-review(?:er)?$/i.test(model.id)) continue;
+        if (modelProvider?.toLowerCase() === "cliproxy" &&
+            !/^(?:openai\/|gpt-|o\d+(?:-|$)|codex(?:-|$))/i.test(model.id)) continue;
+        visible.set(model.id, model);
+      }
+      if (!visible.size) return;
+      models = [...visible.values()];
+      // CLIProxy's catalog currently stops at Ultra for GPT-6.3 Astra.
+      // The native OpenAI catalog also offers Persistent on this exact model.
+      if (modelProvider?.toLowerCase() === "cliproxy") {
+        for (const model of models) {
+          if (/^(?:openai\/)?gpt-6\.3-astra$/i.test(model.id) &&
+              model.efforts.includes("ultra") && !model.efforts.includes("persistent")) {
+            model.efforts.push("persistent");
           }
         }
-        const hiddenCurrent = advertisedModels.some(
-          (model) =>
-            model.hidden &&
-            (model.id === currentModel || model.displayName === currentModel),
-        );
-        let repairedModel: string | undefined;
-        if (hiddenCurrent && models.length) {
-          repairedModel = (models.find((model) => model.isDefault) ?? models[0]).id;
-          currentModel = repairedModel;
-        }
-        ctx.emit({
-          type: "session",
-          ...(repairedModel ? { model: repairedModel } : {}),
-          ...reconcilePersistentEffort(),
-          models: models.map((model) => ({
-            id: model.id,
-            label: model.displayName || model.id,
-            efforts: [...model.efforts],
-          })),
-        });
-      })
-      .catch(() => {
-        // A server too old for model/list just leaves validation lenient.
+      }
+      const hiddenCurrent = advertisedModels.some(
+        (model) =>
+          model.hidden && !visible.has(model.id) &&
+          (model.id === currentModel || model.displayName === currentModel),
+      );
+      let repairedModel: string | undefined;
+      if (hiddenCurrent && models.length) {
+        repairedModel = (models.find((model) => model.isDefault) ?? models[0]).id;
+        currentModel = repairedModel;
+      }
+      ctx.emit({
+        type: "session",
+        ...(repairedModel ? { model: repairedModel } : {}),
+        ...reconcileEffort(),
+        models: models.map((model) => ({
+          id: model.id,
+          label: model.displayName || model.id,
+          efforts: [...model.efforts],
+          ...(!model.reportsEfforts ? { reportsEfforts: false } : {}),
+        })),
       });
+    } catch {
+      // Unsupported or temporarily unreachable. Keep the last good choices.
+    } finally {
+      if (loadingCatalog === generation) {
+        loadingCatalog = null;
+        if (catalogChanged && generation === accountGeneration) void refreshModels(ctx);
+      }
+    }
   }
+
   function applyAccount(account: Record<string, unknown>, ctx: AdapterContext): boolean {
     const signature = JSON.stringify([account.account ?? null, account.workspaceRouting ?? null, account.requiresOpenaiAuth]);
     const changed = signature !== accountSignature;
@@ -2658,6 +2692,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       case "collabAgentToolCall": {
         const collabTool = asString(item.tool) ?? "agent";
         const isSpawn = collabTool === "spawnAgent";
+        const isSend = collabTool === "sendMessage" || collabTool === "sendInput" || collabTool === "followupTask";
+        const sender = asString(item.senderThreadId) ?? ownerThreadId;
         const status = asString(item.status) ?? "";
         const prompt = asString(item.prompt);
         const model = asString(item.model);
@@ -2766,6 +2802,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                     entryStatus === "done" ? "idle" : entryStatus === "error" ? "error" : "working",
                   )
                 : false;
+            if (applied && entryStatus === "done" && entryRawStatus === "completed") {
+              child.result = asString(entryState?.message) ?? child.result;
+            }
             // A replayed item must not relabel a child whose state is known.
             if (
               entryActivity &&
@@ -2841,6 +2880,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                     : "working",
             );
             if (!applied) continue;
+            if (entryRawStatus === "completed" && entryMessage) child.result = entryMessage;
             const entryActivity = activityForState(entryRawStatus, entryMessage);
             if (entryActivity) child.activity = oneLine(entryActivity, 120);
             syncChild(targetId, ctx);
@@ -2864,6 +2904,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
                 : childStatus ?? "running"
             : COLLAB_STATUS[status] ?? (settled ? "done" : "running"),
           ...(detail ? { output: detail } : {}),
+          ...(isSend && receiverIds.length ? {
+            subagentMessage: {
+              ...(sender ? { sender: sender === threadId ? "root" : sender } : {}),
+              recipients: receiverIds.map(target => target === threadId ? "root" : target),
+              text: prompt ?? asString(item.message) ?? "",
+            },
+          } : {}),
           ...(isSpawn
             ? {
                 subagent: {
@@ -2910,11 +2957,29 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // collaboration run. Registering that row as a child makes every
         // later root event look nested and used to trigger a full root-history
         // read for each fleet update.
-        if (agentThreadId === threadId || agentPath === "/root" || agentPath === "/") return;
-        if (
-          agentThreadId &&
-          !activityTargetsOwnChild(ownerThreadId, agentThreadId, agentPath, kind)
-        ) {
+        const targetsRoot = (!!agentThreadId && agentThreadId === threadId) || agentPath === "/root" || agentPath === "/";
+        const peerActivity = agentThreadId && !targetsRoot &&
+          !activityTargetsOwnChild(ownerThreadId, agentThreadId, agentPath, kind);
+        const recipient = targetsRoot ? "root" : agentThreadId ?? agentPath;
+        const message = item.kind === "interacted" && recipient ? {
+          recipients: [recipient],
+          text: asString(item.message) ?? asString(item.prompt) ?? "",
+        } : undefined;
+        if (message && !peerActivity && (!targetsRoot || ownerThreadId)) {
+          // Activity ids can repeat the original spawn id. Keep delivery
+          // separate from the task so a message never replaces its lifecycle.
+          ctx.emit({
+            type: "tool",
+            callId: "codex-mail:" + id,
+            name: "collab/message",
+            tool: "other",
+            title: targetsRoot ? "Messaged parent" : "Messaged subagent",
+            status: "done",
+            subagentMessage: message,
+          });
+        }
+        if (targetsRoot) return;
+        if (agentThreadId && peerActivity) {
           // An agent messaged its sibling or another ancestor. That row
           // belongs to this transcript as a note, and says nothing about the
           // other agent's lifecycle: treating it as "running" used to reopen
@@ -2926,6 +2991,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             callId: id,
             name: "collab/message",
             tool: "other",
+            ...(message ? { subagentMessage: message } : {}),
             title:
               kind === "interacted" ? `Messaged ${peerName}` : `${peerName}: ${activityText}`,
             status: "done",
@@ -2951,6 +3017,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           );
           const child = childFor(agentThreadId);
           child.path = agentPath ?? child.path;
+          child.cwd = asString(item.cwd) ?? child.cwd;
           if (kind === "started") {
             child.parentThreadId = ownerThreadId ?? threadId ?? child.parentThreadId;
           } else {
@@ -2993,7 +3060,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           status: rowStatus,
           subagent: {
             label: agentPath ? oneLine(agentPath, 80) : "Subagent activity",
-            ...(agentPath ? { role: agentPath } : {}),
+            ...(agentPath ? { role: agentPath, agentPath } : {}),
+            ...(asString(item.cwd) ? { cwd: asString(item.cwd)! } : {}),
             ...(agentThreadId ? { threadId: agentThreadId } : {}),
             activity: activityText,
           },
@@ -3408,7 +3476,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
             type: "session",
             ...(model ? { model } : {}),
             ...(applyEffort ? { effort } : {}),
-            ...reconcilePersistentEffort(),
+            ...reconcileEffort(),
             ...(hasServiceTier ? { serviceTier: currentServiceTier } : {}),
           });
         }
@@ -4114,7 +4182,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         });
         return "handled";
       }
-      const known = models.find((model) => model.id === arg || model.displayName === arg);
+      const known = models.find(model => model.id === arg) ?? models.find(model => model.displayName === arg);
       if (models.length && !known) {
         ctx.emit({
           type: "notice",
@@ -4124,7 +4192,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         return "handled";
       }
       currentModel = (known ?? { id: arg }).id;
-      ctx.emit({ type: "session", model: currentModel, ...reconcilePersistentEffort() });
+      ctx.emit({ type: "session", model: currentModel, ...reconcileEffort() });
       ctx.emit({ type: "notice", tone: "info", text: `Model set to ${currentModel}.` });
       return "handled";
     }
@@ -4142,12 +4210,14 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         });
         return "handled";
       }
-      const level = arg.toLowerCase();
-      if ((options.length || (active && level === "persistent")) && !options.includes(level)) {
+      const level = matchEffort(options, arg) ?? arg;
+      if ((active?.reportsEfforts || (active && level === "persistent")) && !options.includes(level)) {
         ctx.emit({
           type: "notice",
           tone: "error",
-          text: `${currentModel ?? "This model"} does not take "${arg}" effort. Pick ${options.join(", ")}.`,
+          text: options.length
+            ? `${currentModel ?? "This model"} does not take "${arg}" effort. Pick ${options.join(", ")}.`
+            : `${currentModel ?? "This model"} does not support reasoning effort.`,
         });
         return "handled";
       }
@@ -4354,6 +4424,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       if (!method) return;
       const params = asRecord(frame.params) ?? {};
 
+      if (method === "model/list/updated") {
+        // Coalesce provider invalidations during pagination into one fresh read.
+        if (loadingCatalog === accountGeneration) catalogChanged = true;
+        else void refreshModels(ctx);
+        return;
+      }
       if (method === "account/updated") {
         accountUpdateVersion += 1;
         // Invalidates account-scoped caches even when two workspaces have the
@@ -5181,6 +5257,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     },
 
     desktopThreadId: () => threadId,
+    refreshModels,
     refreshExtensions: async (ctx) => {
       // The shared service outlives the desktop app. Re-read updated plugin
       // endpoints on explicit Refresh instead of returning its cached inventory.

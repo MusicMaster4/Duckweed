@@ -25,6 +25,7 @@ export interface AgentRecovery {
   history: string[];
   queued: Array<{ id: string; prompt: AgentPrompt; echoed: boolean }>;
   queuePaused?: boolean;
+  configurationBlocked?: boolean;
   items: AgentItem[];
   usage: AgentSessionState["usage"];
   goal?: AgentSessionState["goal"];

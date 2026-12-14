@@ -5,7 +5,7 @@ import type {
   MobileWorkspaceSnapshot,
 } from "./ipc";
 import type { AgentStatus } from "./agents/types";
-import { effortsFor, type AgentSessionState } from "./agents/types";
+import { agentModelMenu, type AgentModelCatalog } from "./agentModelMenu";
 import type { MobileSlashCommandSnapshot } from "./ipc";
 import type { AgentItem } from "./agents/types";
 import type { MobileAgentActivitySnapshot } from "./ipc";
@@ -20,22 +20,23 @@ export const MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES = 180_000;
 const encoder = new TextEncoder();
 
 /** Share the actual provider choices with mobile, including guided arguments. */
-export function mobileSlashCommands(session: Pick<AgentSessionState, "commands" | "models" | "model" | "effort"> | null | undefined): MobileSlashCommandSnapshot[] {
+export function mobileSlashCommands(session: AgentModelCatalog | null | undefined): MobileSlashCommandSnapshot[] {
   if (!session) return [];
+  const { choice, effort: selectedEffort, efforts, commands } = agentModelMenu(session);
   const priority = (name: string) => name === "/new" ? 0 : name === "/model" ? 1 : name === "/effort" ? 2 : 3;
-  return [...session.commands]
+  return [...commands]
     .sort((a, b) => priority(a.name) - priority(b.name))
     .slice(0, 64)
     .map((command) => ({
       name: command.name.slice(0, 80),
       description: command.description.slice(0, 180),
-      ...(command.name === "/model" ? { options: session.models.slice(0, 80).map((model) => ({
+      ...(command.name === "/model" ? { options: session.models.map((model) => ({
         value: model.id,
         label: model.label || model.id,
-        description: model.id !== model.label ? model.id : model.efforts.join(", "),
-        current: session.model === model.id || session.model === model.label || !!session.model && model.id.endsWith(`/${session.model}`),
-      })) } : command.name === "/effort" ? { options: effortsFor(session).map((effort) => ({
-        value: effort, label: effort, description: "Reasoning effort", current: session.effort === effort,
+        description: model.resolvedModel ?? (model.id !== model.label ? model.id : model.efforts.join(", ")),
+        current: choice?.id === model.id,
+      })) } : command.name === "/effort" ? { options: efforts.map((effort) => ({
+        value: effort, label: effort, description: "Reasoning effort", current: selectedEffort === effort,
       })) } : {}),
     }));
 }
@@ -374,6 +375,24 @@ export function fitMobileWorkspaceSnapshot(
     remeasure();
   }
 
+  // Keep the selected model, even near the end of a large catalog.
+  // The former 80-option cap now applies only under budget pressure.
+  const trimModelOptions = (minKeep: number) => {
+    if (totalBytes <= budgetBytes) return;
+    for (const terminal of byFocus) {
+      if (totalBytes <= budgetBytes) break;
+      const models = terminal.commands.find(command => command.name === "/model")?.options;
+      if (!models || models.length <= minKeep) continue;
+      const current = models.findIndex(model => model.current);
+      if (current >= minKeep) models.unshift(...models.splice(current, 1));
+      while (models.length > minKeep && totalBytes > budgetBytes) {
+        totalBytes -= utf8ByteLength(JSON.stringify(models.pop())) + 1;
+      }
+    }
+    remeasure();
+  };
+  trimModelOptions(80);
+
   // Rich transcripts on unopened panes yield before the focused conversation.
   // Decrement bytes incrementally to avoid O(N^2) JSON.stringify during trimming.
   if (totalBytes > budgetBytes) {
@@ -469,6 +488,8 @@ export function fitMobileWorkspaceSnapshot(
     }
     remeasure();
   }
+
+  trimModelOptions(1);
 
   // Keep permission controls actionable as a last resort by retaining ids,
   // labels, and option structure while shortening their remaining prose.

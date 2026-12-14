@@ -7,6 +7,8 @@ import {
 } from "../autoApproval";
 import { applyEvent, type AgentEvent } from "../events";
 import type { AgentLaunch } from "../launch";
+import { subagentInteractions } from "../subagentInteractions";
+import { subagentRosters, subagentsForTurn } from "../subagents";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createClaudeAdapter } from "./claude";
 
@@ -154,7 +156,7 @@ describe("claude adapter", () => {
     } });
     expect(h.state().models).toEqual([
       { id: "haiku", label: "Haiku 5.5", resolvedModel: "claude-haiku-5-5", efforts: ["low", "high"] },
-      { id: "new-family", label: "New family", efforts: [] },
+      { id: "new-family", label: "New family", efforts: [], reportsEfforts: false },
     ]);
     expect(h.state().status).toBe("working");
     expect(h.state().items).toEqual([]);
@@ -165,6 +167,105 @@ describe("claude adapter", () => {
     await change;
     expect(h.state().model).toBe("haiku");
     expect(h.sent.every((message) => (message as { type: string }).type === "control_request")).toBe(true);
+  });
+
+  test("validates new effort IDs against the selected Claude model and preserves their wire spelling", async () => {
+    const h = harness();
+    h.adapter.start(h.ctx);
+    const ack = (response: unknown) => h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id, response,
+    } });
+    ack({ models: [
+      { value: "default", supportedEffortLevels: ["low"] },
+      { value: "novel", resolvedModel: "claude-novel-8-2", supportedEffortLevels: [
+        { value: "Deep-2" }, "Deep-2", "", { value: "hidden", disabled: true },
+      ] },
+    ] });
+    expect(h.adapter.command?.("/effort Deep-2", h.ctx)).toBe("handled");
+    expect(h.state().effort).toBeNull();
+    const change = h.adapter.configure?.("model", "novel", h.ctx);
+    ack({});
+    await change;
+    expect(h.state().models[1]).toEqual({
+      id: "novel", label: "Novel 8.2", resolvedModel: "claude-novel-8-2", efforts: ["Deep-2"],
+    });
+    expect(h.adapter.command?.("/effort Deep-2", h.ctx)).toBe("prompt");
+    h.feed({ type: "assistant", message: { model: "<synthetic>", content: [
+      { type: "text", text: "Set effort level to deep-2 (this session only)" },
+    ] } });
+    expect(h.state().effort).toBe("Deep-2");
+    expect(h.adapter.command?.("/effort low", h.ctx)).toBe("handled");
+    expect(h.state().effort).toBe("Deep-2");
+  });
+
+  test("uses the settings selection before the first prompt and clears an incompatible effort on switch", async () => {
+    const h = harness();
+    h.ctx.modelSelection = () => ({ model: "sable", effort: "new" });
+    h.adapter.start(h.ctx);
+    h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent[0] as { request_id: string }).request_id,
+      response: { models: [
+        { value: "default", supportedEffortLevels: ["low"] },
+        { value: "sable", supportedEffortLevels: ["new"] },
+      ] },
+    } });
+    expect(h.adapter.command?.("/effort new", h.ctx)).toBe("prompt");
+    const change = h.adapter.configure?.("model", "default", h.ctx);
+    h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id,
+    } });
+    await change;
+    expect(h.state().effort).toBeNull();
+  });
+
+  test("retains legacy effort commands and selection until a model explicitly rules them out", async () => {
+    const h = harness({ effort: "high" });
+    const ack = (response: unknown) => h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id, response,
+    } });
+    const switchTo = async (id: string) => {
+      const pending = h.adapter.configure?.("model", id, h.ctx);
+      ack({});
+      await pending;
+    };
+    h.adapter.start(h.ctx);
+    ack({ models: [
+      { value: "default" }, { value: "opus" },
+      { value: "no-effort", supportsEffort: false }, { value: "no-levels", supportedEffortLevels: [] },
+    ] });
+    expect(h.adapter.command?.("/effort high", h.ctx)).toBe("prompt");
+    await switchTo("opus");
+    expect(h.state().effort).toBe("high");
+    expect(h.adapter.command?.("/effort high", h.ctx)).toBe("prompt");
+    for (const id of ["no-effort", "no-levels"]) {
+      await switchTo(id);
+      expect(h.state().effort).toBeNull();
+      expect(h.adapter.command?.("/effort high", h.ctx)).toBe("handled");
+    }
+  });
+
+  test.each([true, false])("keeps commands from a late initialize without replacing newer models (query answered first: %s)", (queryFirst) => {
+    const h = harness();
+    const now = jest.spyOn(Date, "now");
+    try {
+      now.mockReturnValue(1_000);
+      h.adapter.start(h.ctx);
+      now.mockReturnValue(11_500);
+      h.adapter.refreshModels?.(h.ctx);
+      expect(h.sent).toHaveLength(2);
+      for (const i of queryFirst ? [1, 0] : [0, 1]) {
+        h.feed({ type: "control_response", response: {
+          subtype: "success", request_id: (h.sent[i] as { request_id: string }).request_id,
+          response: {
+            models: [{ value: i ? "updated" : "obsolete" }],
+            commands: i ? [] : [{ name: "late", description: "Available after startup" }],
+          },
+        } });
+      }
+      expect(h.sent).toHaveLength(2);
+      expect(h.state().models.map(row => row.id)).toEqual(["updated"]);
+      expect(h.state().commands).toEqual([{ name: "/late", description: "Available after startup" }]);
+    } finally { now.mockRestore(); }
   });
 
   test("retains the discovered catalog on refresh errors and allows another refresh", () => {
@@ -201,7 +302,7 @@ describe("claude adapter", () => {
       { id: "default", label: "Default (Opus 7.2)", resolvedModel: "claude-opus-7-2", efforts: ["medium", "max"] },
       { id: "opus", label: "Opus 7.2", resolvedModel: "claude-opus-7-2", efforts: ["medium", "max"] },
       { id: "claude-fable-6-1[1m]", label: "Fable 6.1 (1M)", resolvedModel: "claude-fable-6-1[1m]", efforts: ["high"] },
-      { id: "haiku", label: "Haiku 5.1", resolvedModel: "claude-haiku-5-1", efforts: [] },
+      { id: "haiku", label: "Haiku 5.1", resolvedModel: "claude-haiku-5-1", efforts: [], reportsEfforts: false },
     ]);
     expect(h.state().commands).toEqual([{ name: "/new-command", description: "Native capability" }]);
     const change = h.adapter.configure?.("model", "opus", h.ctx);
@@ -672,6 +773,35 @@ describe("claude adapter", () => {
     h.feed({ type: "system", subtype: "task_notification", task_id: "agent-1", tool_use_id: "send-1",
       status: "completed", summary: "Sources added" });
     expect(tasks()[0]).toMatchObject({ status: "done", output: "Sources added" });
+    const { items } = h.state();
+    expect(subagentInteractions(items, subagentRosters(items).flatMap(row => row.subagents))).toContainEqual(
+      expect.objectContaining({ from: "root", to: "call-1", kind: "message", text: "Add the sources" }),
+    );
+  });
+
+  test("retains the sender of a nested Claude message and the recipient's worktree", () => {
+    const h = harness();
+    h.feed({ type: "assistant", message: { content: [
+      { type: "tool_use", id: "a", name: "Agent", input: { name: "builder" } },
+      { type: "tool_use", id: "b", name: "Agent", input: { name: "reviewer" } },
+    ] } });
+    h.feed({ type: "assistant", parent_tool_use_id: "a", message: { content: [
+      { type: "tool_use", id: "send", name: "SendMessage",
+        input: { type: "message", recipient: "reviewer", content: "Check this" } },
+    ] } });
+    h.feed({ type: "user", parent_tool_use_id: "a", message: { content: [
+      { type: "tool_result", tool_use_id: "send", content: "Sent" },
+    ] } });
+    h.feed({ type: "user", tool_use_result: { worktreePath: "H:/review" }, message: { content: [
+      { type: "tool_result", tool_use_id: "b", content: "Reviewed" },
+    ] } });
+    const { items } = h.state();
+    const fleet = subagentsForTurn(items);
+    expect(fleet[1].item.subagent).toMatchObject({ agentPath: "reviewer", cwd: "H:/review" });
+    expect(subagentInteractions(items, fleet)).toMatchObject([
+      { from: "a", to: "b", kind: "message", text: "Check this" },
+      { from: "b", to: "root", kind: "result", text: "Reviewed" },
+    ]);
   });
 
   describe("background agent reconciliation", () => {

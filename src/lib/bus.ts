@@ -1,6 +1,7 @@
 /** Tiny typed event bus for cross-component nudges. */
 
 type Events = {
+  "agent:map": { termId?: string; callId?: string };
   "thread:open": import("./threads").ThreadRequest;
   "thread:schedule": { termId: string; right: number; bottom: number };
   "thread:provider": { termId: string; agent: import("./agents/types").AgentId };

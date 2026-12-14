@@ -196,6 +196,18 @@ describe("effortsFor / shortModelLabel", () => {
     expect(effortsFor({ model: "missing", models: [] })).toEqual([]);
   });
 
+  test("identifies a future Claude family and picks the provider default before the first turn", () => {
+    const models = [
+      { id: "default", label: "Default", efforts: ["low"] },
+      { id: "sable", label: "Sable", efforts: ["Deep-2"] },
+    ];
+    expect(effortsFor({ model: null, models })).toEqual(["low"]);
+    expect(effortsFor({ model: "claude-sable-7-5", models })).toEqual(["Deep-2"]);
+    expect(refreshClaudeModelLabels(models, "claude-sable-7-5")[1].label).toBe("Sable 7.5");
+    expect(shortModelLabel("claude-sable-7-5-20270201")).toBe("Sable 7.5");
+    expect(shortModelLabel("claude-opus-7-5-preview")).toContain("preview");
+  });
+
   test("resolved aliases retain their own effort support and never match a different version", () => {
     const models = [
       { id: "default", label: "Default (Opus 7.2)", resolvedModel: "claude-opus-7-2", efforts: ["high"] },

@@ -19,6 +19,7 @@ import {
   searchWorkspaceIndex,
   type FileMention,
 } from "../../lib/agentComposer";
+import { agentModelMenu } from "../../lib/agentModelMenu";
 import { highlightAgentComposer } from "../../lib/agentComposerSyntax";
 import { syncTextareaMirror } from "../../lib/textareaMirror";
 import * as bus from "../../lib/bus";
@@ -28,9 +29,7 @@ import {
 } from "../../lib/agents/slashCatalog";
 import { subagentComposerCopy } from "../../lib/agents/subagents";
 import {
-  effortsFor,
   shortModelLabel,
-  findModelChoice,
   type AgentImageAttachment,
   type AgentSessionState,
 } from "../../lib/agents/types";
@@ -149,6 +148,7 @@ function extensionMenu(
 
 function buildMenu(value: string, session: AgentSessionState): Menu | null {
   if (!value.startsWith("/")) return null;
+  const { choice, efforts, effort: selectedEffort, commands } = agentModelMenu(session);
 
   // `/model …` or `/effort …` — guided argument list once the command is
   // complete (has a trailing space or partial arg). Bare `/model` still
@@ -163,26 +163,26 @@ function buildMenu(value: string, session: AgentSessionState): Menu | null {
           if (!partial) return true;
           return (
             model.id.toLowerCase().includes(partial) ||
-            model.label.toLowerCase().includes(partial)
+            model.label.toLowerCase().includes(partial) ||
+            model.resolvedModel?.toLowerCase().includes(partial)
           );
         })
-        .slice(0, 12)
         .map((model) => ({
           value: model.id,
           label: model.label || shortModelLabel(model.id),
           description: model.resolvedModel ?? (model.id !== model.label ? model.id : model.efforts.join(", ")),
-          current: findModelChoice(session.model, session.models)?.id === model.id,
+          current: choice?.id === model.id,
         }));
       if (rows.length) return { kind: "args", command, rows };
       return null;
     }
-    const rows = effortsFor(session)
+    const rows = efforts
       .filter((effort) => !partial || effort.toLowerCase().startsWith(partial))
       .map((effort) => ({
         value: effort,
         label: effort,
-        description: session.effort === effort ? "current" : "",
-        current: session.effort === effort,
+        description: selectedEffort === effort ? "current" : "",
+        current: selectedEffort === effort,
       }));
     if (rows.length) return { kind: "args", command, rows };
     return null;
@@ -191,7 +191,7 @@ function buildMenu(value: string, session: AgentSessionState): Menu | null {
   // Command name completion: only while there is no space yet.
   if (value.includes(" ")) return null;
   const query = value.toLowerCase();
-  const rows = session.commands
+  const rows = commands
     .filter((command) => command.name.toLowerCase().startsWith(query))
     .slice(0, 8)
     .map((command) => ({
@@ -231,7 +231,8 @@ export function AgentComposer({
   const historyDraftRef = useRef<{ text: string; images: AgentImageAttachment[] } | null>(
     null,
   );
-  const [highlighted, setHighlighted] = useState(0);
+  const [highlightedValue, setHighlightedValue] = useState<string | null>(null);
+  const commandList = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState(value.length);
   const [fileRows, setFileRows] = useState<MenuRow[]>([]);
   const [dismissedMention, setDismissedMention] = useState<string | null>(null);
@@ -247,11 +248,32 @@ export function AgentComposer({
   const exitArmed = session.exitArmed === true;
   const mention = useMemo(() => activeFileMention(value, cursor), [value, cursor]);
   const mentionKey = mention ? `${mention.start}:${mention.query}` : null;
-  const commandMenu = buildMenu(value, session);
-  const choosingModel = /^\/model(?:\s|$)/i.test(value);
+  const commandMenu = useMemo(() => buildMenu(value, session), [
+    value, session.models, session.model, session.effort, session.nextModel, session.nextEffort, session.commands,
+  ]);
+  const catalogCommand = /^\/(model|effort)(?:\s|$)/i.exec(value)?.[1]?.toLowerCase();
+  const canRefresh = active && !ended && !loadingHistory && session.status !== "starting" && !session.authenticationRequired;
   useEffect(() => {
-    if (choosingModel && !ended) agents.refreshModels(session.termId);
-  }, [choosingModel, ended, session.termId]);
+    if (catalogCommand && canRefresh) agents.refreshModels(session.termId);
+  }, [catalogCommand, canRefresh, session.termId]);
+
+  // Refresh only the foreground thread. Session code coalesces overlapping
+  // picker, focus and timer requests without touching the draft.
+  useEffect(() => {
+    if (!canRefresh) return;
+    const refresh = () => {
+      if (!document.hidden && document.hasFocus()) agents.refreshModels(session.termId);
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 10 * 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [canRefresh, session.termId]);
   const providerExtensionMenu = useMemo(
     () => extensionMenu(value, cursor, session),
     [
@@ -284,6 +306,7 @@ export function AgentComposer({
       ? { kind: "files", mention, rows: fileRows }
       : commandMenu);
   const rows = menu?.rows ?? [];
+  const highlighted = highlightedValue === null ? 0 : rows.findIndex(row => row.value === highlightedValue);
 
   // The prefix itself is the discovery action. Users should not have to find
   // and refresh a separate panel before `$` can behave like `/`.
@@ -657,8 +680,14 @@ export function AgentComposer({
   }, [session.termId]);
 
   useEffect(() => {
-    setHighlighted(0);
+    setHighlightedValue(null);
   }, [menu?.kind, value]);
+
+  useLayoutEffect(() => {
+    if (active && menu?.kind === "args" && highlighted >= 0) {
+      commandList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    }
+  }, [active, menu?.kind, highlighted, value]);
 
   const applyRow = (row: MenuRow) => {
     if (!menu) return;
@@ -694,12 +723,14 @@ export function AgentComposer({
     if (rows.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlighted((current) => (current + step + rows.length) % rows.length);
+      const index = highlighted < 0 ? (step > 0 ? 0 : rows.length - 1)
+        : (highlighted + step + rows.length) % rows.length;
+      setHighlightedValue(rows[index].value);
       return;
     }
     if (rows.length > 0 && event.key === "Tab") {
       event.preventDefault();
-      applyRow(rows[highlighted]);
+      if (highlighted >= 0) applyRow(rows[highlighted]);
       return;
     }
     if ((rows.length > 0 || menu?.kind === "extensions") && event.key === "Escape") {
@@ -808,6 +839,7 @@ export function AgentComposer({
       event.preventDefault();
       if (menu?.kind === "extensions" && rows.length === 0) return;
       if (menu && rows.length > 0) {
+        if (highlighted < 0) return;
         if (menu.kind === "args" || menu.kind === "files" || menu.kind === "extensions") {
           applyRow(rows[highlighted]);
           return;
@@ -949,6 +981,7 @@ export function AgentComposer({
       </div>}
       {menu && (rows.length > 0 || menu.kind === "extensions") && (
         <div
+          ref={commandList}
           className="agent-commands"
           role="listbox"
           aria-label={
