@@ -96,6 +96,7 @@ body:has(.dqx-ledger) [class*=QuotaHeader-module__meta]{display:none!important}
 .dqx-acct-name{font-size:14px}.dqx-account-email{font-size:11px;color:#858585;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dqx-section[data-provider=claude] .dqx-section-head{border-left:3px solid #cf8d79}
 .dqx-section[data-provider=codex] .dqx-section-head{border-left:3px solid #8ab4f8}
+.dqx-section[data-provider=antigravity] .dqx-section-head{border-left:3px solid #91b9a3}
 .dqx-section[data-provider=xai] .dqx-section-head{border-left:3px solid #b5a5c4}
 .dqx-rename{width:min(410px,calc(100vw - 32px));background:#151515;border:1px solid #3c3c3c;border-radius:10px;padding:24px;color:#eee}
 .dqx-rename::backdrop{background:#000a}.dqx-rename h2{margin:0 0 22px;font-size:17px;font-weight:600}
@@ -110,3 +111,10 @@ body:has(.dqx-ledger) [class*=QuotaHeader-module__meta]{display:none!important}
 .dqx-actions{display:grid;grid-template-columns:repeat(3,34px);gap:3px}
 .dqx-actions .dqx-btn{grid-row:1;width:34px;min-width:34px}
 .dqx-btn[data-action=rename]{grid-column:1}.dqx-btn[data-action=reset]{grid-column:2}.dqx-btn[data-action=refresh]{grid-column:3}
+
+/* Per-group inline 5h bar for multi-limit providers (e.g. Antigravity Gemini vs Claude/GPT). */
+.dqx-inline-pool-alt{margin-left:6px;padding-left:10px;border-left:1px solid #2b2b2b}
+.dqx-cell-session{display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;align-items:center;gap:8px;margin-top:4px;padding-top:6px;border-top:1px solid #222;font-size:11px;color:var(--dqx-muted)}
+.dqx-cell-session b{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.dqx-cell-session b[data-tone=high]{color:#6fbf8f}.dqx-cell-session b[data-tone=mid]{color:#dfb65c}.dqx-cell-session b[data-tone=low]{color:#e37979}
+.dqx-cell-session-reset{font-size:10px;color:#737373;white-space:nowrap;font-variant-numeric:tabular-nums}

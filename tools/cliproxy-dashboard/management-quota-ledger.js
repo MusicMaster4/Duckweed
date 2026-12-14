@@ -63,6 +63,14 @@
     return planType;
   }
 
+  function antigravityPlan(subscription, t) {
+    if (!subscription) return null;
+    const plan = subscription.plan;
+    if (['free', 'pro', 'ultra'].includes(plan)) return t(`antigravity_subscription.plan_${plan}`);
+    if (plan === 'ultra-lite') return t('antigravity_subscription.plan_ultra_lite');
+    return subscription.tierName || subscription.tierId || null;
+  }
+
   // Reduce each provider's quota payload to the same shape: a plan, a few chips and meters.
   function normalize(type, quota, t) {
     const result = { plan: null, planTitle: '', chips: [], meters: [], note: '' };
@@ -79,6 +87,19 @@
       if (quota.creditsUnlimited) result.chips.push({ text: '∞ credits', title: t('codex_quota.credit_balance_label') });
       else if (Number(quota.creditBalance) > 0) result.chips.push({ text: `${quota.creditBalance} credits`, title: t('codex_quota.credit_balance_label') });
       result.meters = (quota.windows ?? []).map(w => ({ id: w.id, label: shortLabel(w.labelKey ? t(w.labelKey, w.labelParams) : w.label), remaining: fromUsed(w.usedPercent), resetAtMs: num(w.resetAtMs), period: num(w.periodHours) }));
+    } else if (type === 'antigravity') {
+      result.plan = antigravityPlan(quota.subscription, t);
+      for (const group of quota.groups ?? []) {
+        const groupKey = keyOf(group.label);
+        const groupName = String(group.label ?? '').replace(/\s*models?$/i, '').replace(/\s+and\s+/i, ' / ').trim();
+        const buckets = group.buckets ?? [];
+        for (const bucket of buckets) {
+          const bucketName = shortLabel(bucket.label);
+          const label = buckets.length > 1 || !groupName ? [groupName, bucketName].filter(Boolean).join(' · ') : groupName;
+          const fraction = num(bucket.remainingFraction);
+          result.meters.push({ id: `${groupKey}|${keyOf(bucket.label)}`, bucketId: bucket.id || null, groupKey, groupLabel: groupName, label, title: bucket.description || group.description || '', remaining: fraction === null ? null : clamp(Math.round(fraction * 100)), resetAtMs: num(bucket.resetAtMs) ?? parseTime(bucket.resetTime), period: num(bucket.periodHours) });
+        }
+      }
     } else if (type === 'xai') {
       const billing = quota.billing;
       if (!billing) return result;
@@ -115,17 +136,78 @@
     return siblings.filter(other => (other.email || other.label || other.account) === base).length > 1 ? String(file.name).replace(/\.json$/i, '') : base;
   }
 
+  function officialEntry(snapshot, now = Date.now()) {
+    if (snapshot?.id !== 'agy-cli' || snapshot.provider !== 'antigravity' || !Array.isArray(snapshot.windows)) return null;
+    const age = now - Date.parse(snapshot.checkedAt);
+    if (!(age >= 0 && age < 600000)) return null;
+    const groups = new Map();
+    for (const w of snapshot.windows) {
+      if (!(num(w.remainingPercent) !== null && w.remainingPercent >= 0 && w.remainingPercent <= 100) ||
+          (w.resetAt && !(Date.parse(w.resetAt) > now))) continue;
+      if (!groups.has(w.group)) groups.set(w.group, { label: w.group, buckets: [] });
+      groups.get(w.group).buckets.push({ id: w.id, label: w.periodHours === 5 ? '5 hours' : 'Weekly',
+        remainingFraction: w.remainingPercent / 100, resetAtMs: parseTime(w.resetAt), periodHours: w.periodHours });
+    }
+    if (!groups.size) return null;
+    return { type: 'antigravity', file: { name: 'Antigravity CLI', auth_index: snapshot.id, provider: 'antigravity' },
+      officialQuota: { status: 'success', groups: [...groups.values()] } };
+  }
+
+  function useAgy(React, disconnected, generation) {
+    const [reading, setReading] = React.useState(null);
+    React.useEffect(() => {
+      if (disconnected) { setReading(null); return; }
+      let active = true, busy = false;
+      async function load() {
+        if (document.hidden || busy) return;
+        busy = true;
+        try {
+          const entry = officialEntry(await globalThis.duckweedReadAgy?.());
+          if (active) setReading({ generation, entry });
+        } catch { if (active) setReading(null); }
+        finally { busy = false; }
+      }
+      load();
+      const timer = setInterval(load, 60000);
+      document.addEventListener('visibilitychange', load);
+      return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', load); };
+    }, [disconnected, generation]);
+    return !disconnected && reading && reading.generation === generation ? reading.entry : null;
+  }
+
+  function usableRow(row, now) {
+    if (row.quota.localCache?.reauthRequired || row.quota.available === false) return false;
+    const meters = row.data.meters;
+    const usable = m => m.remaining > 0 && (m.resetAtMs === null || m.resetAtMs > now);
+    // Model-specific allowances cannot revive an exhausted shared limit.
+    const shared = meters.filter(m => /^(five[-_]hour|seven[-_]day|weekly|monthly|(?:main[-_])?(primary|secondary)(?:[-_]window)?)$/.test(m.id));
+    return shared.length ? shared.every(usable) : meters.some(usable);
+  }
+
+  function quotaRows(type, entries, props, now) {
+    return entries.flatMap(entry => {
+      if (entry.file.disabled) return [];
+      const quota = props.quotaFor(entry);
+      if (quota?.status !== 'success') return [];
+      const row = { entry, quota, status: quota.status, data: normalize(type, quota, props.t) };
+      return entry.officialQuota || usableRow(row, now) ? [row] : [];
+    });
+  }
+
+  function useCountedEntries(React, entries, quotaFor, t) {
+    const current = React.useSyncExternalStore(subscribe, getView, getView);
+    if (current === 'cards' && !privateMode) return entries;
+    const now = Date.now();
+    return entries.filter(entry => quotaRows(entry.type, [entry], { quotaFor, t }, now).length);
+  }
+
   // Columns are aggregated per meter id so several accounts of one provider add up (2 accounts = 200%).
   function buildGroup(type, entries, props, now) {
-    const t = props.t;
-    const rows = entries.map(entry => {
-      const quota = props.quotaFor(entry);
-      return { entry, quota, status: entry.file.disabled ? 'disabled' : quota?.status ?? 'idle', data: normalize(type, quota, t) };
-    });
+    const rows = quotaRows(type, entries, props, now);
     const columns = new Map();
     rows.forEach(row => row.data.meters.forEach(meter => {
       let column = columns.get(meter.id);
-      if (!column) columns.set(meter.id, column = { id: meter.id, label: meter.label, title: meter.title, period: meter.period, session: isSession(meter), sum: 0, count: 0, reset: null });
+      if (!column) columns.set(meter.id, column = { id: meter.id, bucketId: meter.bucketId || null, groupKey: meter.groupKey || null, groupLabel: meter.groupLabel || null, label: meter.label, title: meter.title, period: meter.period, session: isSession(meter), sum: 0, count: 0, reset: null });
       if (meter.remaining === null) return;
       if (row.entry.file.disabled || row.quota?.localCache?.reauthRequired) return;
       column.sum += meter.remaining * weightOf(row.entry.file);
@@ -141,10 +223,14 @@
     if (type === 'claude') {
       const all = measured.find(c => /^(seven_day|seven-day|weekly)$/.test(c.id) || (/7.day|weekly/i.test(c.label) && !/fable|sonnet|opus|haiku/i.test(c.label)));
       if (all) primary = all;
+    } else if (type === 'antigravity') {
+      const gemini = pool.find(c => c.bucketId === 'gemini-weekly' || /gemini/i.test(`${c.groupKey || ''} ${c.label}`));
+      if (gemini) primary = gemini;
     }
     if (primary) ordered.sort((a, b) => (b === primary) - (a === primary));
-    const session = [...columns.values()].find(column => column.session) ?? null;
-    return { type, rows, columns: ordered, primary, session };
+    const sessions = [...columns.values()].filter(column => column.session);
+    const session = sessions[0] ?? null;
+    return { type, rows, columns: ordered, primary, session, sessions };
   }
 
   const absoluteTime = ms => new Date(ms).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -164,27 +250,45 @@
   }
   function historyWindow(account, column) {
     const windows = account.windows || [];
-    const canonical = id => String(id).replace(/[-_]/g, '').toLowerCase();
-    return windows.find(w => canonical(w.id) === canonical(column.id)) ||
-      windows.find(w => (column.period >= 144 && column.period <= 192 || /weekly|seven.day|7.day/i.test(column.id)) && /weekly|7.day|seven.day/i.test(w.label + ' ' + w.id) && !/fable|sonnet|opus|haiku|review/i.test(w.label + ' ' + w.id));
+    const canonical = id => String(id ?? '').replace(/[-_]/g, '').toLowerCase();
+    const exact = windows.find(w => canonical(w.id) === canonical(column.id) || (column.bucketId && canonical(w.id) === canonical(column.bucketId)));
+    if (exact) return exact;
+    if (column.groupKey || column.bucketId) {
+      const wantWeekly = (column.period >= 144 && column.period <= 192) || /weekly/i.test(`${column.id} ${column.bucketId || ''}`);
+      const wantGemini = column.bucketId === 'gemini-weekly' || /gemini/i.test(`${column.groupKey || ''} ${column.label || ''}`);
+      const wantThirdParty = column.bucketId === '3p-weekly' || /claude|gpt/i.test(`${column.groupKey || ''} ${column.label || ''}`);
+      if (wantGemini) return windows.find(w => /gemini/i.test(`${w.id} ${w.label}`) && (!wantWeekly || /weekly/i.test(`${w.id} ${w.label}`)));
+      if (wantThirdParty) return windows.find(w => /3p|claude|gpt/i.test(`${w.id} ${w.label}`) && (!wantWeekly || /weekly/i.test(`${w.id} ${w.label}`)));
+      return undefined;
+    }
+    return windows.find(w => (column.period >= 144 && column.period <= 192 || /weekly|seven.day|7.day/i.test(column.id)) && /weekly|7.day|seven.day/i.test(w.label + ' ' + w.id) && !/fable|sonnet|opus|haiku|review/i.test(w.label + ' ' + w.id));
   }
   function historySeries(group, samples, partial = false) {
     const members = poolMembers(group);
     if (!members.length) return [];
+    const ordered = [...samples].sort((a, b) => a.at - b.at);
+    const lastKnown = new Map();
     let previous = '';
-    return samples.flatMap(sample => {
-      const values = members.map(member => {
+    return ordered.flatMap(sample => {
+      let observed = 0;
+      const raw = members.map(member => {
         const account = sample.accounts.find(a => a.id === member.id && a.provider === group.type);
         const window = account && historyWindow(account, group.primary);
-        return window && num(window.remainingPercent) !== null ? { id: member.id, remaining: window.remainingPercent, reset: parseTime(window.resetAt), checkedAt: parseTime(account.checkedAt), weight: member.weight } : null;
+        if (window && num(window.remainingPercent) !== null) {
+          observed += 1;
+          const reading = { id: member.id, remaining: window.remainingPercent, reset: parseTime(window.resetAt), checkedAt: parseTime(account.checkedAt), weight: member.weight };
+          lastKnown.set(member.id, reading);
+          return reading;
+        }
+        return null;
       });
-      if (!partial && values.some(v => !v)) return [];
-      if (values.every(v => !v)) return [];
+      if (!observed) return [];
+      const values = partial ? raw : members.map((member, index) => raw[index] || lastKnown.get(member.id) || null);
       const signature = JSON.stringify(values);
       if (signature === previous) return [];
       previous = signature;
-      return [{ at: sample.at, value: values.some(v => !v) ? null : values.reduce((sum, v) => sum + v.remaining * v.weight, 0), values }];
-    }).sort((a, b) => a.at - b.at);
+      return [{ at: sample.at, value: partial ? null : values.reduce((sum, v) => sum + (v ? v.remaining * v.weight : 0), 0), values }];
+    });
   }
   function burnAnalysis(series, now, expectedIds) {
     const accounts = new Map((expectedIds || []).map(id => [id, { id, last: null, loss: 0, elapsed: 0, resetPending: false }]));
@@ -210,13 +314,15 @@
       });
     }
     const values = [...accounts.values()];
-    const missing = !values.length || values.some(account => !account.last);
-    const stale = values.some(account => account.last && now - account.last.checkedAt > 20 * 60000);
-    const ready = !missing && !stale && values.every(account => account.elapsed >= 300000);
+    const freshAccounts = values.filter(account => account.last && now - account.last.checkedAt <= 20 * 60000);
+    const staleAccounts = values.filter(account => !account.last || now - account.last.checkedAt > 20 * 60000);
+    const missing = !values.length || values.every(account => !account.last);
+    const stale = !missing && !freshAccounts.length;
+    const ready = freshAccounts.length > 0 && freshAccounts.every(account => account.elapsed >= 300000);
     const reason = missing ? 'Waiting for first reading' : stale ? 'Quota update delayed' :
-      values.some(account => account.elapsed < 300000 && account.resetPending) ? 'Waiting after reset' : 'Waiting for next reading';
-    return { rate: ready ? values.reduce((sum, account) => sum + account.loss / (account.elapsed / 3600000), 0) : null,
-      reason, accounts: values };
+      freshAccounts.some(account => account.elapsed < 300000 && account.resetPending) ? 'Waiting after reset' : 'Waiting for next reading';
+    return { rate: ready ? freshAccounts.reduce((sum, account) => sum + account.loss / (account.elapsed / 3600000), 0) : null,
+      reason, accounts: values, freshCount: freshAccounts.length, staleCount: staleAccounts.length };
   }
   function burnRate(series, now) { return burnAnalysis(series, now).rate; }
   function projectPool(members, rate, now, until) {
@@ -286,13 +392,18 @@
       return `Resets at ${absoluteTime(ms)}`;
     }
 
-    function Cell({ meter, props, now }) {
+    function Cell({ meter, sessionMeter = null, props, now }) {
       if (!meter) return h('div', { className: 'dqx-cell dqx-cell-empty' }, 'Unavailable');
       const soon = meter.resetAtMs !== null && meter.resetAtMs > now && meter.resetAtMs - now < 3600000;
       return h('div', { className: 'dqx-cell', title: meter.title || undefined },
         h('div', { className: 'dqx-cell-head' }, h('span', { className: 'dqx-cell-label' }, meter.label), h('b', { 'data-tone': tone(meter.remaining) }, `${fmtPercent(meter.remaining)}${meter.remaining === null ? '' : ' left'}`)),
         h(Bar, { percent: meter.remaining }),
-        h('div', { className: soon ? 'dqx-cell-foot dqx-soon' : 'dqx-cell-foot' }, resetText(meter.resetAtMs, now) || ' '));
+        h('div', { className: soon ? 'dqx-cell-foot dqx-soon' : 'dqx-cell-foot' }, resetText(meter.resetAtMs, now) || ' '),
+        sessionMeter && h('div', { className: 'dqx-cell-session', 'data-tone': sessionTone(sessionMeter.remaining), title: sessionMeter.label },
+          h('span', { className: 'dqx-session-label' }, '5h'),
+          h(Bar, { percent: sessionMeter.remaining, session: true }),
+          h('b', { 'data-tone': tone(sessionMeter.remaining) }, fmtPercent(sessionMeter.remaining)),
+          h('span', { className: 'dqx-cell-session-reset' }, resetText(sessionMeter.resetAtMs, now))));
     }
 
     function Row({ row, group, props, now, siblings }) {
@@ -308,11 +419,18 @@
       const canCodexReset = status === 'success' && !!adapter.resetQuota && !!adapter.canResetQuota?.(quota);
       const codexCredits = quota?.rateLimitResetCreditsAvailableCount ?? null;
       const span = { gridColumn: `2 / span ${Math.max(group.columns.length, 1)}` };
+      const inlineSessions = (group.sessions || []).length > 1;
       let body;
       if (status === 'success') {
         body = data.meters.length === 0
           ? h('div', { className: 'dqx-row-msg', style: span }, data.note || t(`${adapter.i18nPrefix}.empty_data`, { defaultValue: 'No quota data' }))
-          : group.columns.map(column => h(Cell, { key: column.id, meter: data.meters.find(meter => meter.id === column.id), props, now }));
+          : group.columns.map(column => {
+            const meter = data.meters.find(item => item.id === column.id);
+            const sessionMeter = inlineSessions && column.groupKey
+              ? data.meters.find(item => isSession(item) && item.groupKey === column.groupKey) ?? null
+              : null;
+            return h(Cell, { key: column.id, meter, sessionMeter, props, now });
+          });
       } else if (status === 'loading') {
         body = (group.columns.length ? group.columns : [{ id: 'loading' }]).map(column => h('div', { key: column.id, className: 'dqx-cell dqx-skeleton' }, h('span', null), h(Bar, { percent: null }), h('span', null)));
       } else if (status === 'error') {
@@ -323,7 +441,7 @@
       } else {
         body = h('div', { className: 'dqx-row-msg', style: span }, h('button', { type: 'button', className: 'dqx-link', onClick: refresh, disabled: !canRefresh }, t(`${adapter.i18nPrefix}.idle`)));
       }
-      const session = status === 'success' && group.session ? data.meters.find(meter => meter.id === group.session.id) ?? null : null;
+      const session = !inlineSessions && status === 'success' && group.session ? data.meters.find(meter => meter.id === group.session.id) ?? null : null;
       const sessionReset = session ? resetText(session.resetAtMs, now) : '';
       const showClaudeReset = entry.type === 'claude' && status === 'success' && (claudeReset.count > 0 || claudeReset.buttonLabel === 'retry');
       return h('div', { className: 'dqx-row', 'data-status': status },
@@ -338,7 +456,7 @@
               title: t(`claude_reset.${claudeReset.message}`)
             }, claudeReset.message === 'ineligible' ? 'No reset grant' : '!'))),
         body,
-        h('div', { className: 'dqx-actions' },
+        entry.officialQuota ? null : h('div', { className: 'dqx-actions' },
           h('button', { type: 'button', className: 'dqx-btn', 'aria-label': `Rename ${accountName(entry.file, siblings)}`, title: 'Rename account', 'data-action': 'rename', onClick: () => props.onRenameAccount?.(entry.file) }, svg(['M16 3l5 5-12 12H4v-5z','M14 5l5 5'])),
           showClaudeReset && h('button', { type: 'button', className: 'dqx-btn', 'data-action': 'reset', disabled: claudeReset.blocked, onClick: claudeReset.confirm, 'aria-label': 'Reset Claude limits', title: `${t(`claude_reset.${claudeReset.buttonLabel}`)} · ${t('claude_reset.remaining')} ${claudeReset.count ?? '--'}`, 'data-busy': claudeReset.busy },
             h(ResetIcon), claudeReset.count > 0 && h('span', { className: 'dqx-btn-count' }, claudeReset.count)),
@@ -359,16 +477,23 @@
       const [configuring, configure] = useState(false);
       const [revision, revise] = useState(0);
       const pending = nextReset(group, now);
+      const secondaryPools = group.type === 'antigravity'
+        ? group.columns.filter(column => column !== group.primary && column.count > 0 && column.capacity > 0)
+        : [];
       return h('section', { className: 'dqx-section', 'data-provider': group.type, style: { '--dqx-cols': Math.max(group.columns.length, 1) } },
         h('header', { className: 'dqx-section-head' },
           h(ProviderIcon, { type: group.type, props, size: 17 }),
           h('strong', null, props.providerName(props.t, group.type)),
           h('span', { className: 'dqx-count' }, group.rows.length),
           group.primary && h('span', { className: 'dqx-inline-pool', title: 'Pool points are normalized account percentages, multiplied by your configured pool weights.' },
+            group.type === 'antigravity' && group.primary.groupLabel ? `${group.primary.groupLabel} ` : '',
             h('b', { 'data-tone': tone(group.primary.sum / group.primary.capacity * 100) }, fmtPercent(group.primary.sum)), ` of ${group.primary.capacity}% pool`),
+          secondaryPools.map(column => h('span', { key: column.id, className: 'dqx-inline-pool dqx-inline-pool-alt' },
+            `${column.groupLabel || column.label} `,
+            h('b', { 'data-tone': tone(column.sum / column.capacity * 100) }, fmtPercent(column.sum)), ` / ${column.capacity}%`)),
           pending && h('span', { className: 'dqx-next' }, `Next reset +${Math.round(pending.gain)}% \u00b7 ${absoluteTime(pending.at)}`),
           h('span', { className: 'dqx-section-spacer' }),
-          h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': configuring, onClick: () => configure(!configuring) }, 'Pool weights'),
+          group.type !== 'antigravity' && h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': configuring, onClick: () => configure(!configuring) }, 'Pool weights'),
           h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': !collapsed, onClick: () => collapse(!collapsed) }, collapsed ? 'Expand' : 'Collapse')),
         configuring && h('div', { className: 'dqx-weight-editor' },
           h('p', null, 'Normalize different plans for comparison. Weights only change the pool display.'),
@@ -381,19 +506,20 @@
               weightRevision += 1; revise(revision + 1); listeners.forEach(listener => listener());
             } })))),
         !collapsed && h(React.Fragment, null,
-          h('div', { className: 'dqx-columns', 'aria-hidden': true }, h('span', null, 'Credential'), group.columns.map(column => h('span', { key: column.id }, column.label)), h('span', null, 'Actions')),
+          h('div', { className: 'dqx-columns', 'aria-hidden': true }, h('span', null, group.type === 'antigravity' ? 'Session' : 'Credential'), group.columns.map(column => h('span', { key: column.id }, column.label)), group.type !== 'antigravity' && h('span', null, 'Actions')),
           h('div', { className: 'dqx-rows' }, group.rows.map(row => h(Row, { key: props.cacheKey(row.entry.file), row, group, props, now, siblings: files })))));
     }
 
-    function Forecast({ group, props, now, samples, horizon }) {
+    function Forecast({ group, props, now, samples, horizon, subtitle = '' }) {
       const [hover, setHover] = useState(null);
       const members = poolMembers(group);
       const series = historySeries(group, samples);
       const observations = historySeries(group, samples, true);
       const analysis = burnAnalysis(observations, now, members.map(member => member.id));
-      const fresh = members.length > 0 && analysis.accounts.length === members.length && analysis.accounts.every(account => account.last && now - account.last.checkedAt <= 20 * 60000);
+      const fresh = members.length > 0 && analysis.freshCount > 0;
       const measuredRate = fresh ? analysis.rate : null;
-      const complete = members.length > 0 && members.length === group.rows.filter(row => !row.entry.file.disabled).length;
+      const hasPendingLoad = group.rows.some(row => !row.entry.file.disabled && (row.status === 'loading' || row.status === 'idle'));
+      const complete = members.length > 0 && !hasPendingLoad;
       const rate = complete ? measuredRate : null;
       const until = now + horizon * 86400000;
       const projection = projectPool(members, rate, now, until);
@@ -406,26 +532,28 @@
       const x = at => left + (at - start) / (until - start) * (width - left - right);
       const y = value => height - bottom - (capacity ? value / capacity : 0) * (height - bottom - top);
       const path = points => points.map((p, index) => `${index ? 'L' : 'M'}${x(p.at).toFixed(2)},${y(p.value).toFixed(2)}`).join(' ');
-      const color = group.type === 'claude' ? '#d88c79' : group.type === 'codex' ? '#8ab4f8' : '#91b9a3';
+      const color = group.type === 'claude' ? '#d88c79' : group.type === 'codex' ? '#8ab4f8' : subtitle && /claude|gpt/i.test(subtitle) ? '#b5a5c4' : '#91b9a3';
       const visibleProjection = complete && fresh && pending ? projection.points : [];
       const historyPath = path(recorded), futurePath = path(visibleProjection);
       const allPoints = [...recorded, ...visibleProjection.map(p => ({ ...p, projected: true }))];
       const tickCount = Math.min(horizon * 2 + 1, 15);
       const ticks = Array.from({ length: tickCount }, (_, i) => start + (until - start) * i / (tickCount - 1));
       const metric = (label, value) => h('div', { className: 'dqx-metric' }, h('span', null, label), h('strong', null, value));
-      const waiting = !complete ? 'Waiting for account quotas' : analysis.accounts.some(account => !account.last) ? 'Waiting for first reading' : !fresh ? 'Quota update delayed' : analysis.reason;
-      const cadence = group.type === 'claude' ? 600000 : 60000;
-      const deadlines = analysis.accounts.filter(account => account.elapsed < 300000 && account.last).map(account => {
+      const waiting = !complete ? 'Waiting for account quotas' : analysis.reason;
+      const cadence = group.type === 'claude' ? 600000 : group.type === 'antigravity' ? 300000 : 60000;
+      const deadlines = analysis.accounts.filter(account => account.elapsed < 300000 && account.last && now - account.last.checkedAt <= 20 * 60000).map(account => {
         const member = members.find(member => member.id === account.id);
         const retry = parseTime(member?.row.quota?.localCache?.retryAt) || 0;
         return Math.max(account.last.checkedAt + cadence, retry);
       });
       const nextReading = deadlines.length ? Math.max(...deadlines) : null;
       const historyNote = series.length ? `History since ${absoluteTime(series[0].at)}.` : 'History starts with the first saved reading.';
+      const staleNote = analysis.staleCount > 0 ? ` ${analysis.staleCount} ${analysis.staleCount === 1 ? 'account' : 'accounts'} delayed; burn uses active accounts.` : '';
       const waitingNote = `${historyNote} ${group.type === 'claude' ? 'Claude quota updates about every 10 minutes. ' : ''}${nextReading > now ? `Next expected reading ${absoluteTime(nextReading)}.` : 'Waiting for a fresh comparable reading.'}${waiting === 'Waiting after reset' ? ' A replenishment cannot be counted as consumption.' : ''}`;
       const emptyText = rate === null ? waiting : projection.poolEmpty ? absoluteTime(projection.poolEmpty) : `Not by ${new Date(until).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+      const titleText = subtitle ? `${props.providerName(props.t, group.type)} · ${subtitle}` : props.providerName(props.t, group.type);
       return h('article', { className: 'dqx-forecast', style: { '--dqx-accent': color } },
-        h('div', { className: 'dqx-forecast-title' }, h(ProviderIcon, { type: group.type, props }), h('strong', null, props.providerName(props.t, group.type)), h('span', null, `${members.length} ${members.length === 1 ? 'account' : 'accounts'}`)),
+        h('div', { className: 'dqx-forecast-title' }, h(ProviderIcon, { type: group.type, props }), h('strong', null, titleText), h('span', null, `${members.length} ${members.length === 1 ? 'account' : 'accounts'}`)),
         h('div', { className: 'dqx-forecast-stats' },
           h('div', { className: 'dqx-pool-value', title: 'Account percentages normalized with your pool weights.' }, h('b', { 'data-tone': capacity ? tone(balance / capacity * 100) : 'none' }, group.primary ? `${Math.round(balance)}%` : 'Unavailable'), group.primary && h('span', null, `of ${capacity}%`)),
           metric('Pool empty', emptyText),
@@ -433,7 +561,7 @@
           metric('Next reset', pending ? `+${Math.round(pending.gain)}% ${absoluteTime(pending.at)}` : 'Unavailable'),
           metric('Burn, last 3h', rate === null ? waiting : `${rate.toFixed(1)}%/h`)),
         h('div', { className: 'dqx-chart-wrap' },
-          h('svg', { viewBox: `0 0 ${width} ${height}`, className: 'dqx-chart', role: 'img', 'aria-label': `${props.providerName(props.t, group.type)} pool balance, recorded history and projected resets`, onPointerLeave: () => setHover(null), onPointerMove: event => {
+          h('svg', { viewBox: `0 0 ${width} ${height}`, className: 'dqx-chart', role: 'img', 'aria-label': `${titleText} pool balance, recorded history and projected resets`, onPointerLeave: () => setHover(null), onPointerMove: event => {
             const rect = event.currentTarget.getBoundingClientRect();
             const target = start + ((event.clientX - rect.left) / rect.width * width - left) / (width - left - right) * (until - start);
             const nearest = allPoints.reduce((best, p) => !best || Math.abs(p.at - target) < Math.abs(best.at - target) ? p : best, null);
@@ -453,7 +581,7 @@
             hover && h('g', null, h('line', { x1: x(hover.at), x2: x(hover.at), y1: top, y2: height - bottom, className: 'dqx-hoverline' }), h('circle', { cx: x(hover.at), cy: y(hover.value), r: 4, className: 'dqx-point' }))),
           hover && h('div', { className: 'dqx-chart-tooltip', role: 'status' }, `${absoluteTime(hover.at)} \u00b7 ${Math.round(hover.value)}% left \u00b7 ${hover.projected ? 'projected' : 'recorded'}`)),
         h('div', { className: 'dqx-chart-legend' }, h('span', null, 'Pool'), h('span', { className: 'recorded-key' }, 'Recorded'), h('span', { className: 'projected-key' }, 'Projected'),
-          h('small', null, rate === null ? waitingNote : `${historyNote} Estimate assumes recent burn continues and accounts reset on schedule.`)));
+          h('small', null, rate === null ? waitingNote : `${historyNote} Estimate assumes recent burn continues and accounts reset on schedule.${staleNote}`)));
     }
 
     function Forecasts({ groups, props, now }) {
@@ -475,13 +603,21 @@
         document.addEventListener('visibilitychange', load);
         return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', load); };
       }, []);
-      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'xai'].includes(group.type));
+      const eligible = groups.filter(group => group.primary && ['claude', 'codex', 'antigravity', 'xai'].includes(group.type)).flatMap(group => {
+        if (group.type === 'antigravity') {
+          const split = group.columns.filter(column => column.count > 0 && column.period !== null && column.period >= 144 && column.period <= 192);
+          if (split.length > 1) {
+            return split.map(column => ({ key: `${group.type}:${column.bucketId || column.id}`, group: { ...group, primary: column }, subtitle: column.groupLabel || column.label }));
+          }
+        }
+        return [{ key: group.type, group, subtitle: group.type === 'antigravity' ? (group.primary.groupLabel || '') : '' }];
+      });
       return h('section', { className: 'dqx-forecasts' },
         h('div', { className: 'dqx-forecast-toolbar' },
           h('button', { type: 'button', className: 'dqx-link', 'aria-expanded': visible, onClick: () => { setVisible(!visible); try { localStorage.setItem('duckweed.showForecasts', String(!visible)); } catch {} } }, visible ? 'Hide forecasts' : 'Show forecasts'),
           visible && h('div', { className: 'dqx-range', role: 'group', 'aria-label': 'Forecast range' }, [3,7,14].map(days => h('button', { key: days, type: 'button', 'aria-pressed': horizon === days, onClick: () => setHorizon(days) }, `${days} days`)))),
         visible && error && h('p', { className: 'dqx-history-error', role: 'status' }, error),
-        visible && eligible.map(group => h(Forecast, { key: group.type, group, props, now, samples, horizon })));
+        visible && eligible.map(({ key, group, subtitle }) => h(Forecast, { key, group, props, now, samples, horizon, subtitle })));
     }
 
     function RenameDialog({ file, onClose }) {
@@ -529,11 +665,13 @@
       const groups = props.types
         .map(type => [type, props.entries.filter(entry => entry.type === type)])
         .filter(([, entries]) => entries.length > 0)
-        .map(([type, entries]) => buildGroup(type, entries, props, now));
+        .map(([type, entries]) => buildGroup(type, entries, props, now))
+        .filter(group => group.rows.length);
       return h('div', { className: 'dqx-ledger' },
         renaming && h(RenameDialog, { file: renaming, onClose: () => setRenaming(null) }),
+        !groups.length && h('p', { role: 'status' }, props.entries.some(e => !props.quotaFor(e) || props.quotaFor(e).status === 'loading') ? 'Reading quotas...' : 'No available quotas'),
         groups.map(group => h(Section, { key: group.type, group, props: displayProps, now })),
-        h(Forecasts, { groups, props, now }));
+        groups.length > 0 && h(Forecasts, { groups, props, now }));
     }
 
     function Toggle() {
@@ -554,8 +692,8 @@
     render: props => props.React.createElement(componentsFor(props.React).Ledger, props),
     toggle: React => React.createElement(componentsFor(React).Toggle),
     isLedger: () => view === 'ledger',
-    customName, setNames,
-    helpers: { normalize, buildGroup, poolMembers, nextReset, historySeries, burnRate, projectPool, historyWindow, tone, burnAnalysis },
+    customName, setNames, useAgy, useCountedEntries,
+    helpers: { officialEntry, normalize, buildGroup, poolMembers, nextReset, historySeries, burnRate, projectPool, historyWindow, tone, burnAnalysis },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = globalThis.duckweedLedger.helpers;
 })();

@@ -148,7 +148,7 @@ test('both panels share one quota cache and cannot override its cooldown', async
   const port = portProbe.address().port;
   await new Promise(resolve => portProbe.close(resolve));
   const child = spawn(process.execPath, [path.join(__dirname, 'server.cjs')], { env: { ...process.env,
-    CLIPROXY_HOME: root, CLIPROXY_API_URL: `http://127.0.0.1:${upstream.address().port}`, CLIPROXY_DASHBOARD_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+    CLIPROXY_HOME: root, CLIPROXY_AGY: 'off', CLIPROXY_API_URL: `http://127.0.0.1:${upstream.address().port}`, CLIPROXY_DASHBOARD_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
   const endpoint = `http://127.0.0.1:${port}/local/claude-quota`;

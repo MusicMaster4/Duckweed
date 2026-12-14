@@ -98,7 +98,7 @@ test('account panel keeps multiple accounts and keys, protects secrets and enfor
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   const reserve = http.createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
   const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
-  const child = spawn(process.execPath, [path.join(__dirname, 'server.cjs')], { env: { ...process.env, CLIPROXY_HOME: root,
+  const child = spawn(process.execPath, [path.join(__dirname, 'server.cjs')], { env: { ...process.env, CLIPROXY_HOME: root, CLIPROXY_AGY: 'off',
     CLIPROXY_API_URL: `http://127.0.0.1:${upstream.address().port}`, CLIPROXY_DASHBOARD_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
   const base = `http://127.0.0.1:${port}`;
   const headers = { Authorization: 'Bearer test-management-password', 'Content-Type': 'application/json' };

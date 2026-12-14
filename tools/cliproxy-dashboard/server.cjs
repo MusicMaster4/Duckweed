@@ -7,6 +7,7 @@ const { claudeCacheResult } = require('./claude-cache.cjs');
 try { require('./patch-management.cjs').watchManagementPanel(quota.root); }
 catch (error) { console.error(error.message); }
 const readClaudePlan = require('./claude-plan.cjs').createPlanReader(quota.root, quota.management, quota.retryAfterMs);
+const agy = require('./antigravity-usage.cjs').monitor(quota.root);
 const PORT = Number(process.env.CLIPROXY_DASHBOARD_PORT || 8318);
 const origin = `http://127.0.0.1:${PORT}`;
 const upstream = process.env.CLIPROXY_API_URL || 'http://127.0.0.1:8317';
@@ -78,7 +79,7 @@ async function status() {
     const saved = snapshot.accounts.find(q => q.id === a.auth_index);
     return { windows: [], checkedAt: null, error: null, quotaSupported: false, ...saved, ...quota.safeAccount(a), plan: saved?.plan || null };
   });
-  return { checkedAt: snapshot.checkedAt, refreshing: quota.isRefreshing(), refreshIntervalSeconds: 60, accounts, connections: keys, providers: catalog, models };
+  return { antigravity: agy.snapshot(), checkedAt: snapshot.checkedAt, refreshing: quota.isRefreshing(), refreshIntervalSeconds: 60, accounts, connections: keys, providers: catalog, models };
 }
 async function connect(data) {
   const provider = providers.find(p => p.id === data.provider && p.modes.includes('key'));
@@ -127,7 +128,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, origin);
   const nativeQuotaRequest = url.pathname === '/local/claude-quota';
   const nativePlanRequest = url.pathname === '/local/claude-plan';
-  const nativeHistoryRequest = url.pathname === '/local/quota-history';
+  const nativeUsageRequest = url.pathname === '/local/antigravity-usage';
+  const nativeHistoryRequest = url.pathname === '/local/quota-history' || nativeUsageRequest;
   const nativeNamesRequest = ['/local/account-names', '/local/account-name'].includes(url.pathname);
   const allowedOrigins = [origin, `http://localhost:${PORT}`, ...((nativeQuotaRequest || nativePlanRequest || nativeHistoryRequest || nativeNamesRequest) ? ['http://127.0.0.1:8317', 'http://localhost:8317'] : [])];
   if (req.headers.origin && !allowedOrigins.includes(req.headers.origin)) return json(res, 403, { error: 'Origin is not allowed.' });
@@ -158,6 +160,7 @@ const server = http.createServer(async (req, res) => {
       if (!files.some(file => String(file.auth_index) === data.id)) return json(res, 404, { error: 'Account no longer exists.' });
       return json(res, 200, { names: require('./account-names.cjs').setName(quota.root, data.id, data.name) });
     }
+    if (req.method === 'GET' && nativeUsageRequest) return json(res, 200, agy.snapshot());
     if (req.method === 'GET' && nativeHistoryRequest) return json(res, 200, require('./quota-history.cjs').readHistory(quota.root));
     if (req.method === 'POST' && (nativeQuotaRequest || nativePlanRequest)) {
       const data = await body(req);
@@ -212,6 +215,10 @@ const server = http.createServer(async (req, res) => {
 server.on('error', error => { console.error(error.message); process.exitCode = 1; });
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`CLIProxy account panel: ${origin}`);
-  quota.refresh().catch(error => console.error(error.message));
+  update();
 });
-setInterval(() => quota.refresh().catch(error => console.error(error.message)), 60000).unref();
+function update() {
+  if (process.env.CLIPROXY_AGY !== 'off') agy.refresh().catch(() => console.error('Could not save Antigravity usage.'));
+  quota.refresh().catch(error => console.error(error.message));
+}
+setInterval(update, 60000).unref();

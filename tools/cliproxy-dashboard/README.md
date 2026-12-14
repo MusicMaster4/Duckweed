@@ -38,11 +38,15 @@ Claude, two Codex accounts and Grok are signed in on this PC. OpenRouter and the
 
 ## Antigravity
 
-Run `agy` in Duckweed for an Antigravity session. Duckweed launches Google's CLI over ACP. Sign in through the CLI with `agy acp --login`. Account quota is unavailable in the proxy dashboard. If an older CLIProxy installation has an enabled Antigravity credential, pause it in **Accounts** to stop that proxy from routing requests through it. [Google's ACP documentation](https://antigravity.google/docs/cli/acp) and [Antigravity terms](https://antigravity.google/terms)
+Duckweed runs Google's official CLI over ACP. Both `agy acp --login` and the updated local `cliproxy login antigravity` helper sign in through Google's CLI. Keep legacy Antigravity credentials out of the proxy auth directory and exclude Antigravity models with `oauth.excluded-models.antigravity: ["*"]`. See [Google's FAQ](https://antigravity.google/docs/faq/) and [ACP documentation](https://antigravity.google/docs/cli/acp/).
+
+The monitor runs [agy usage --json](https://antigravity.google/docs/cli/commands/usage/) every five minutes using CLI 1.5.22 or later. On Windows it uses the official installation under `%LOCALAPPDATA%/agy/bin`. Duckweed, the account page and the ledger share the sanitized `antigravity-usage.json` snapshot. A failed read clears the display and backs off up to one hour. Snapshots expire after ten minutes if the monitor stops. Set `CLIPROXY_AGY=off` before starting the dashboard to skip CLI checks.
+
+Pool weights, totals and forecasts include enabled accounts with usable balances. The read-only Antigravity session shows separate Gemini and Claude/GPT limits, including exhausted windows while signed in. It never becomes a routing credential.
 
 ## Duckweed and command line
 
-Duckweed's Usage and statistics panels read `priority-status.json` when Claude is configured to use the local CLIProxy endpoint. Each enabled Claude account gets its own limits and cache timestamp. Deleted or paused credentials are excluded. Duckweed does not make an additional Anthropic request in this mode, including when the monitor is offline or cooling down. Custom endpoints without a local quota source show an unavailable explanation instead of the unrelated local OAuth account.
+Duckweed's Usage and statistics panels read `priority-status.json` when Claude is configured to use the local CLIProxy endpoint. Each available Claude account gets its own limits and cache timestamp. Deleted, paused, exhausted and unauthorized credentials are excluded. Duckweed does not make an additional Anthropic request in this mode, including when the monitor is offline or cooling down. Custom endpoints without a local quota source show an unavailable explanation instead of the unrelated local OAuth account.
 
 Without a proxy, Duckweed checks Claude's OAuth usage at most once every ten minutes. It persists the last successful observation and retry deadline under `~/.cache/duckweed`, with a credential fingerprint and a filesystem lock to coordinate app instances. HTTP errors retain the last reading, show its timestamp and retry deadline, and back off up to one hour while honoring longer `Retry-After` values. Restarting Duckweed or switching dashboard ranges does not bypass the deadline. Cached or failed observations do not generate a fresh burn-rate estimate, and a known reset does not invent a replenished balance.
 

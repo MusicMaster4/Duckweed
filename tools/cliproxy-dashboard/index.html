@@ -756,7 +756,7 @@
 
   function renderFilters() {
     const d = S.data || {};
-    const accounts = arr(d.accounts).filter(Boolean), conns = arr(d.connections).filter(Boolean);
+    const accounts = visibleAccounts(d), conns = arr(d.connections).filter(Boolean);
     const counted = providers()
       .map((p) => ({
         p,
@@ -776,11 +776,17 @@
     for (const { p, n } of counted) nav.append(mk(p.id, p.name, n));
   }
 
+  function visibleAccounts(d) {
+    const accounts = arr(d.accounts).filter(a => a && !(a.provider === 'antigravity' && a.disabled));
+    if (d.antigravity) accounts.push({ ...d.antigravity, name: 'Antigravity CLI', official: true });
+    return accounts;
+  }
+
   function renderMain() {
     const d = S.data || {};
     const main = $('main');
     main.replaceChildren();
-    const accounts = arr(d.accounts).filter(Boolean);
+    const accounts = visibleAccounts(d);
     const conns = arr(d.connections).filter(Boolean);
     const ps = providers();
     const shown = S.filter === 'all' ? ps : ps.filter((p) => p.id === S.filter);
@@ -855,6 +861,10 @@
     if (id.technical) ident.append(el('span', { class: 'sr-only', text: `Credential ${id.technical}` }));
     row.append(ident);
 
+    if (a.official) {
+      row.append(quotaBlock(a));
+      return row;
+    }
     if (a.provider === 'antigravity') {
       row.append(el('div', { class: 'quota-na', text: 'Use the official agy CLI in Duckweed.' }));
       if (disabled) return row;

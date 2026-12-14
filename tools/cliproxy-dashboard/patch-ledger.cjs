@@ -15,6 +15,27 @@ function enhanceLedger(html) {
   const previousThresholds = ':r>=70?t.quotaBarFillHigh:r>=30?t.quotaBarFillMedium:t.quotaBarFillLow';
   const requestedThresholds = ':r>30?t.quotaBarFillHigh:r>10?t.quotaBarFillMedium:t.quotaBarFillLow';
   if (html.includes(previousThresholds)) html = html.replace(previousThresholds, requestedThresholds);
+  // Add one read-only CLI observation to the native quota page, after its
+  // credential filters. Never pass it to the proxy's batch or per-file fetch.
+  if (html.includes('globalThis.duckweedLedger.render({React:y,entries:re,') && !html.includes('dqOfficialAgy=')) {
+    const edits = [
+      ['I=(0,y.useMemo)(()=>sN(r),[r])',
+       'dqOfficialAgy=globalThis.duckweedLedger.useAgy(y,b,x),I=(0,y.useMemo)(()=>dqOfficialAgy?[...sN(r),dqOfficialAgy]:sN(r),[r,dqOfficialAgy])'],
+      ['e=>N[e.type][km(e.file)],[N]', 'e=>e.officialQuota??N[e.type][km(e.file)],[N]'],
+      ['let r=N[n.type][km(n.file)]?.status', 'let r=n.officialQuota?.status??N[n.type][km(n.file)]?.status'],
+      ['aN(t,x,S,!!s,b)&&fe(z)', 'aN(t,x,S,!!s,b)&&fe(z.filter(e=>!e.officialQuota))'],
+      ['entry:e,quota:ee(e),resolvedTheme:n,canRefresh:ye&&!e.file.disabled', 'entry:e,quota:ee(e),resolvedTheme:n,canRefresh:ye&&!e.file.disabled&&!e.officialQuota']
+    ];
+    for (const [before, after] of edits) {
+      if (html.split(before).length !== 2) throw new Error('Unrecognized native quota page. No changes written.');
+      html = html.replace(before, after);
+    }
+  }
+  if (html.includes('dqOfficialAgy=') && !html.includes('dqCounted=')) {
+    const counts = 'L=(0,y.useMemo)(()=>dN(I),[I])';
+    if (html.split(counts).length !== 2) throw new Error('Unrecognized quota tabs.');
+    html = html.replace(counts, 'dqCounted=globalThis.duckweedLedger.useCountedEntries(y,I,ee,e),L=dN(dqCounted)');
+  }
   const marker = '<!-- duckweed-quota-ledger:v1 -->';
   const block = /<!-- duckweed-quota-ledger:v1 -->\s*<style>[\s\S]*?<\/style>\s*<script>[\s\S]*?<\/script>/;
   if (!block.test(html)) throw new Error('The installed ledger injection is not recognized.');
