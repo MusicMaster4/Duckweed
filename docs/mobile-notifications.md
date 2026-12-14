@@ -115,8 +115,10 @@ Conversation drafts are encrypted locally and survive navigation or an app
 restart. Agent conversations accept one PNG, JPEG, GIF, or WebP image per
 message; large images are resized on the phone before the complete prompt is
 encrypted. Outgoing bubbles distinguish sending, relay acceptance, desktop
-receipt, and failure. A failed bubble can be tapped to retry with the same
-idempotent command identity.
+receipt, and failure. A retry after a network failure keeps the original
+command ID to avoid duplicate delivery. If the desktop explicitly rejects a
+command, only the requesting phone receives the reason. Retrying that message
+replaces its failed bubble with a fresh command ID and preserves its attachment.
 The composer paints outgoing messages before encryption or network submission.
 Pairing credentials are resolved by the send queue, and encrypted draft reads,
 writes, and clears use an ordered background queue that survives Activity

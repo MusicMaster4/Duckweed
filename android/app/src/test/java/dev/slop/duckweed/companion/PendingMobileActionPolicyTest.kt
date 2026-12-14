@@ -135,6 +135,20 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
+    fun desktopRejectionRemovesOnlyTheMatchingPendingCreate() {
+        val request = action("create", PendingMobileAction.CREATE_TERMINAL, projectId = "project-1")
+        val other = request.copy(id = "other")
+        val state = snapshot().copy(rejectedCommands = listOf(
+            RejectedCommand(request.pairId, request.id, "The folder is unavailable."),
+            RejectedCommand("different-pair", other.id, "Unrelated command."),
+        ))
+        val result = PendingMobileActionPolicy.reconcile(listOf(request, other), listOf(state), 2_000L)
+        assertEquals(listOf(other), result.pending)
+        assertTrue(result.completedIds.isEmpty())
+        assertEquals(setOf(request.id), result.expiredIds)
+    }
+
+    @Test
     fun abandonedActionsExpire() {
         val action = action(id = "old", kind = PendingMobileAction.CLOSE_TERMINAL)
         val now = PendingMobileActionPolicy.MAX_PENDING_AGE_MS + 1_001L

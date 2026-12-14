@@ -116,6 +116,8 @@ import {
   type AppPort,
   type LaunchIntent,
   type MobileScheduledCompletionDelivery,
+  type MobileRejectedCommand,
+  type MobileRemoteCommand,
   type ShellIntegrationStatus,
 } from "./lib/ipc";
 import { cKeyAction, isFullscreenHotkey } from "./lib/platform";
@@ -416,6 +418,9 @@ export default function App() {
   // but don't focus its input or acknowledge completions behind this page.
   const [home, setHome] = useState(true);
   const homeRef = useRef(true);
+  // A view transition may be skipped or superseded before its update callback.
+  // Only navigation that actually commits changes the current view.
+  const navigationVersion = useRef(0);
   const opening = useRef(false);
   const [openingProject, setOpeningProject] = useState(false);
   const [threadError, setThreadError] = useState<string | null>(null);
@@ -423,6 +428,7 @@ export default function App() {
   const [settingsActive, setSettingsActive] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
   const showProjects = useCallback(() => {
+    navigationVersion.current++;
     if (homeRef.current) document.querySelector<HTMLInputElement>(".project-home-search input")?.select();
     terminals.clearAllBlockSelections();
     homeRef.current = true;
@@ -431,6 +437,7 @@ export default function App() {
     setThreadError(null);
   }, []);
   const showThread = useCallback((id: string) => {
+    navigationVersion.current++;
     homeRef.current = false;
     setHome(false);
     setSettingsActive(false);
@@ -451,7 +458,6 @@ export default function App() {
   /** Kept here because the dock unmounts while Settings is up: the tool the
       user left open has to be the one waiting when they switch back. */
   const [toolsSection, setToolsSection] = useState<ToolsSectionId>("files");
-  const [unreadTermIds, setUnreadTermIds] = useState<Set<string>>(() => new Set());
   const [completionFlashes, setCompletionFlashes] = useState<Map<string, CompletionFlash>>(
     () => new Map(),
   );
@@ -474,16 +480,6 @@ export default function App() {
       return messages.length ? [[node.term, messages] as const] : [];
     }))),
   );
-  const unreadTermIdsRef = useRef(unreadTermIds);
-  // Agent and mobile callbacks can run within the same paint. Commit to
-  // the ref synchronously so they see each other's completions and receipts.
-  const updateUnread = useCallback((next: Set<string>) => {
-    if (next === unreadTermIdsRef.current) return;
-    unreadTermIdsRef.current = next;
-    setUnreadTermIds(next);
-  }, []);
-  const mobileCompletionSeqs = useRef(new Map<string, number>());
-  const readCompletionSeqsRef = useRef(new Map<string, number>());
   const completionFlashesRef = useRef(completionFlashes);
   completionFlashesRef.current = completionFlashes;
   const [toolsWidth, setToolsWidth] = useState(
@@ -528,7 +524,8 @@ export default function App() {
   const mobileAllGzipRef = useRef(false);
   const mobileFocusedTerminalsRef = useRef(new Map<string, string>());
   const mobileSentHistoryRef = useRef(new Map<string, string>());
-  const pendingMobileInputsRef = useRef(new Map<string, MobileInput[]>());
+  const rejectedCommands = useRef<MobileRejectedCommand[]>([]);
+  const mobileRawLaunches = useRef(new Map<string, number>());
   const mobileHistoryRef = useRef(new Map<string, { rows: import("./lib/ipc").AgentSessionSummary[]; error: string | null; requestId: string }>());
   /** Last folder opened in any tab — only ever used to seed the folder picker. */
   const lastProject = useRef<string | null>(initial.lastProject);
@@ -539,7 +536,16 @@ export default function App() {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeNode = activeTab && findLeaf(activeTab.root, activeTab.activeLeaf);
   const activeTerm = activeNode?.term ?? null;
-  const { reviews, review, dismiss, order: inboxOrder } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm);
+  const termIds = useMemo(
+    () => tabs.flatMap((tab) => leaves(tab.root).map((node) => node.term)),
+    [tabs],
+  );
+  const termIdsKey = termIds.join("\0");
+
+  const {
+    reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
+  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -695,6 +701,7 @@ export default function App() {
   // A reply consumes an Inbox item even when it was submitted by a phone
   // or a schedule. Only a local send may also change the visible thread.
   const resolveInbox = useCallback((termId: string) => {
+    inboxAttention.current.delete(termId);
     dismiss(termId);
     if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
   }, [acknowledgeTerm, dismiss]);
@@ -848,7 +855,8 @@ export default function App() {
       setTimedSends(nextTimedSends);
     }
     spawnOpts.current.delete(term);
-    pendingMobileInputsRef.current.delete(term);
+    mobileRawLaunches.current.delete(term);
+    inboxAttention.current.delete(term);
     mobileCompletionSeqs.current.delete(term);
     readCompletionSeqsRef.current.delete(term);
     mobileHistoryRef.current.delete(term);
@@ -884,12 +892,6 @@ export default function App() {
     dismiss(term);
     clearGreetings(term);
   }, [acknowledgeTerm, dismiss]);
-
-  const termIds = useMemo(
-    () => tabs.flatMap((tab) => leaves(tab.root).map((node) => node.term)),
-    [tabs],
-  );
-  const termIdsKey = termIds.join("\0");
 
   const scheduleSend = useCallback((termId: string, target: AgentTarget, payload?: ScheduledSend["payload"]) => {
     const meta = terminals.getMeta(termId);
@@ -1063,13 +1065,18 @@ export default function App() {
 
   useEffect(() => {
     if (dailyLocked || ![...scheduledSends.values()].some((send) => send.triggered)) return;
+    let timer = 0;
+    const wake = () => {
+      if (!timer) timer = window.setTimeout(retry, 500);
+    };
     const retry = () => {
+      timer = 0;
       const pending = scheduledSendsRef.current;
-      deliverTriggeredSends(pending, dailyLockedRef.current, (termId, send) => {
-        if (scheduledSendsRef.current.get(termId) !== send || !terminals.readyForScheduledSend(termId)) return false;
+      const waiting = deliverTriggeredSends(pending, dailyLockedRef.current, (termId, send) => {
         const agent = agentSessions.get(termId);
         const meta = terminals.getMeta(termId);
-        if (!matchesScheduleDestination(send, agent, meta?.agent)) return false;
+        if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
+        if (scheduledSendsRef.current.get(termId) !== send || !terminals.readyForScheduledSend(termId)) return false;
         if (!agent && meta?.busy && !meta.agent) return false;
         const text = send.payload?.text ?? (agent
           ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
@@ -1078,10 +1085,23 @@ export default function App() {
         return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", !!send.payload);
       }, cancelSchedule);
       if (pending !== scheduledSendsRef.current) agentSessions.flushRecovery();
+      if (waiting) wake();
     };
-    const timer = window.setInterval(retry, 500);
+    // Live draft edits do not publish events, so keep retrying compatible
+    // schedules. An incompatible destination sleeps until the owner returns.
+    const off: Array<() => void> = [];
+    for (const [termId, send] of scheduledSends) {
+      if (!send.triggered) continue;
+      const changed = () => {
+        if (!timer && matchesScheduleDestination(send, agentSessions.get(termId), terminals.getMeta(termId)?.agent)) wake();
+      };
+      off.push(agentSessions.subscribe(termId, changed), terminals.subscribeSession(termId, changed));
+    }
     retry();
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(timer);
+      off.forEach(stop => stop());
+    };
   }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow]);
 
   const beforeScheduledSubmit = useCallback(
@@ -1118,28 +1138,36 @@ export default function App() {
     if (TAURI_RUNTIME) return startMobilePromptSync();
   }, []);
 
-  const createMobileThread = useCallback(async (command: import("./lib/ipc").MobileRemoteCommand) => {
-    if (!command.projectId || dailyLockedRef.current) return;
+  const createMobileThread = useCallback(async (command: MobileRemoteCommand) => {
+    if (!command.projectId || dailyLockedRef.current) return false;
     // Accept both current project ids and legacy tab ids. Never interpret a
     // remote id as a local path. Check the folder again if it is no longer open.
     const owner = tabsRef.current.find(tab => mobileProjectId(tab) === command.projectId || tab.id === command.projectId);
     const path = owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
-    if (!path) return;
-    const folder = owner?.project ?? await projectInfo(path).catch(() => null);
-    if (!folder || dailyLockedRef.current) return;
+    if (!path) return false;
+    const folder = await projectInfo(path).catch(() => null);
+    if (!folder || dailyLockedRef.current) return false;
     const requested = command.terminalId;
-    if (requested && (!/^[A-Za-z0-9_-]{4,64}$/.test(requested) || spawnOpts.current.has(requested) || terminals.getMeta(requested) ||
-        tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === requested)))) return;
+    if (requested && !/^[A-Za-z0-9_-]{4,64}$/.test(requested)) return false;
+    if (requested && (spawnOpts.current.has(requested) || terminals.getMeta(requested) ||
+        tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === requested)))) {
+      return tabsRef.current.some(tab => tab.project && projectKey(tab.project.path) === projectKey(path) &&
+        leaves(tab.root).some(node => node.term === requested));
+    }
     const text = (command.text ?? command.agent ?? "").trim();
     let launch = parseAgentLaunch(text);
+    const bareProgram = launch?.program === text;
     // The quick picker uses a canonical name. A desktop may have another
     // supported binary for this provider (for example agy vs antigravity).
-    if (launch && text === launch.program && !agentSessions.isAvailable(launch)) {
+    if (launch && bareProgram && !agentSessions.isAvailable(launch)) {
       launch = AGENTS[launch.agent].binaries.map(parseAgentLaunch)
         .find(candidate => candidate && agentSessions.isAvailable(candidate)) ?? launch;
     }
     const structured = launch && terminals.getAgentUi(launch.agent) && agentSessions.isAvailable(launch) ? launch : null;
-    const term = createTerm({ cwd: folder.path, termId: requested, command: structured ? null : text });
+    if (launch && !agentSessions.isAvailable(launch)) return false;
+    const startup = bareProgram && launch ? launch.program : text;
+    const term = createTerm({ cwd: folder.path, termId: requested, command: structured ? null : startup });
+    if (launch && !structured) mobileRawLaunches.current.set(term, Date.now() + 15_000);
     try {
       if (structured) terminals.openThread(term, spawnFor(term), structured, "");
       else terminals.restore(term, spawnFor(term));
@@ -1155,25 +1183,26 @@ export default function App() {
     mobileFocusedTerminalsRef.current.set(command.deviceId, term);
     setTabs(prev => [...prev, next]);
     setRecents(prev => pushRecent(prev, folder.path));
+    return true;
   }, [createTerm, releaseTerm, spawnFor]);
 
   const deliverMobileInput = useCallback((term: string, input: MobileInput) => {
     const meta = terminals.getMeta(term);
     const known = !!meta || spawnOpts.current.has(term) ||
       tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === term));
-    const route = mobileInputRoute(input, meta, !!agentSessions.get(term), known);
-    if (route === "wait") {
-      const queued = pendingMobileInputsRef.current.get(term) ?? [];
-      queued.push({ ...input, expectedMode: input.expectedMode ?? (meta?.agentUi ? "conversation" : null) });
-      pendingMobileInputsRef.current.set(term, queued);
-    } else if (route === "agent") {
-      if (agentSessions.submit(term, input.text, input.images, "default", { preserveDraft: true })) resolveInbox(term);
+    const startingRaw = (mobileRawLaunches.current.get(term) ?? 0) > Date.now();
+    const route = mobileInputRoute(input, meta, !!agentSessions.get(term), known, startingRaw);
+    if (route === "wait") return "wait";
+    mobileRawLaunches.current.delete(term);
+    if (route === "agent") {
+      if (!agentSessions.submit(term, input.text, input.images, "default", { preserveDraft: true })) return "rejected";
     } else if (route === "shell") {
       const draft = terminals.getDraft(term);
       terminals.submitTerminalInput(term, input.text);
       if (draft) terminals.setDraft(term, draft);
-      resolveInbox(term);
-    }
+    } else return "rejected";
+    if (!input.text.trimStart().startsWith("/")) resolveInbox(term);
+    return "sent";
   }, [resolveInbox]);
 
   // Keep a compact remote workspace on paired phones. Structured agents send
@@ -1190,15 +1219,6 @@ export default function App() {
     const usageDays = loadUsageSettings().days;
     let usageLimits = mobileUsageLimits(cachedUsage(usageDays)?.quotas ?? []);
     let hasPairedDevice = mobileHasPairedRef.current;
-
-    const flushPendingMobileInputs = (termId: string) => {
-      const queued = pendingMobileInputsRef.current.get(termId);
-      if (!queued || queued.length === 0) return;
-      pendingMobileInputsRef.current.delete(termId);
-      for (const entry of queued) deliverMobileInput(termId, entry);
-    };
-
-    for (const termId of termIds) flushPendingMobileInputs(termId);
 
     const publish = (urgent = false) => {
       // An unpaired desktop has no recipient for this expensive projection.
@@ -1221,6 +1241,7 @@ export default function App() {
 
       const snapshot = {
         usageLimits,
+        rejectedCommands: rejectedCommands.current.length ? rejectedCommands.current : undefined,
         projects: mobileProjects(tabsRef.current.map((tab) => ({
           id: mobileProjectId(tab),
           path: tab.project?.path ?? "",
@@ -1459,15 +1480,9 @@ export default function App() {
       });
     };
     const offAgents = agentSessions.subscribeAll(() => {
-      // A starting agent can re-queue its input. Iterating the live Map
-      // would revisit the reinserted key indefinitely.
-      for (const termId of [...pendingMobileInputsRef.current.keys()]) {
-        flushPendingMobileInputs(termId);
-      }
       schedule(120);
     });
     const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => {
-      flushPendingMobileInputs(termId);
       schedule(140);
     }));
     const offTerminalOutput = termIds.map((termId) =>
@@ -1564,7 +1579,7 @@ export default function App() {
       offTerminals.forEach((off) => off());
       offTerminalOutput.forEach((off) => off());
     };
-  }, [termIdsKey, deliverMobileInput]);
+  }, [termIdsKey]);
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
@@ -1578,12 +1593,18 @@ export default function App() {
     let polling = false;
     const handling = new Set<string>();
     const applied = new Set<string>();
+    // Leave the encrypted input on the relay until its recipient is ready.
+    // This also survives a WebView reload during agent startup.
+    const waitingSince = new Map<string, number>();
 
     const poll = async () => {
       if (stopped || polling) return;
       polling = true;
       try {
         const commands = await mobilePollCommands();
+        if (stopped) return;
+        const commandKeys = new Set(commands.map(command => command.deviceId + ":" + command.commandId));
+        for (const key of waitingSince.keys()) if (!commandKeys.has(key)) waitingSince.delete(key);
         if (commands.some((command) => command.supportsGzip) && !mobileAllGzipRef.current) {
           void mobileStatus().then((status) => {
             if (!stopped && status.devices.length > 0) {
@@ -1598,6 +1619,14 @@ export default function App() {
           const key = `${command.deviceId}:${command.commandId}`;
           if (handling.has(key)) continue;
           handling.add(key);
+          const reject = (reason: string) => {
+            const { deviceId, commandId } = command;
+            rejectedCommands.current = [
+              ...rejectedCommands.current.filter(item => item.deviceId !== deviceId || item.commandId !== commandId),
+              { deviceId, commandId, reason },
+            ].slice(-64);
+            triggerWorkspaceRefresh = true;
+          };
           try {
             if (!applied.has(key)) {
               if (command.kind === "refresh") {
@@ -1611,6 +1640,7 @@ export default function App() {
                 }
               } else if (command.kind === "agent_control" && command.terminalId) {
                 const session = agentSessions.get(command.terminalId);
+                if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
                 if (session) {
                   const action = command.action;
                   if (action === "interrupt") agentSessions.interrupt(command.terminalId);
@@ -1638,22 +1668,24 @@ export default function App() {
                   } else if (action === "schedule" && (command.text?.trim() || command.images.length > 0)) {
                     const timed = command.scheduledAt && command.scheduledAt > Date.now() && command.scheduledAt < Date.now() + 31 * 86_400_000;
                     const triggered = command.targetTerminalId && command.targetTerminalId !== command.terminalId && terminals.getMeta(command.targetTerminalId);
-                    if (timed || triggered) {
-                      if (timed) scheduleTimedSend(command.terminalId, { at: command.scheduledAt!, text: command.text ?? "", images: command.images });
+                    let accepted = false;
+                    if (timed || (triggered && !triggered.exited)) {
+                      if (timed) accepted = scheduleTimedSend(command.terminalId, { at: command.scheduledAt!, text: command.text ?? "", images: command.images });
                       else if (command.targetTerminalId) {
                         // A mobile prompt has its own payload. Never replace a local draft.
                         const target = agentSessions.get(command.targetTerminalId);
-                        scheduleSend(command.terminalId, {
+                        accepted = scheduleSend(command.terminalId, {
                           termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "",
                         }, { text: command.text ?? "", images: command.images });
                       }
-                      agentSessions.flushRecovery();
                     }
+                    if (accepted) agentSessions.flushRecovery();
+                    else reject("Schedule not saved. Check the time and make sure the target thread is available.");
                   }
                 }
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "create_terminal" && command.projectId) {
-                await createMobileThread(command);
+                if (!await createMobileThread(command)) reject("Could not start the thread. Check the folder, agent and desktop lock.");
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "close_terminal" && command.terminalId) {
                 window.dispatchEvent(new CustomEvent("duckweed:mobile-close-terminal", {
@@ -1718,9 +1750,19 @@ export default function App() {
                 command.terminalId &&
                 (command.text || command.images.length > 0)
               ) {
-                deliverMobileInput(command.terminalId, {
+                const result = deliverMobileInput(command.terminalId, {
                   text: command.text ?? "", images: command.images, expectedMode: command.expectedMode,
                 });
+                if (result === "wait") {
+                  const since = waitingSince.get(key) ?? Date.now();
+                  if (Date.now() - since < 15_000) {
+                    waitingSince.set(key, since);
+                    handling.delete(key);
+                    continue;
+                  }
+                }
+                waitingSince.delete(key);
+                if (result !== "sent") reject("Message not sent. Check that the original agent or terminal is ready, then retry.");
                 triggerWorkspaceRefresh = true;
               }
               applied.add(key);
@@ -1813,8 +1855,9 @@ export default function App() {
     const readState = (termId: string) => {
       const meta = terminals.getMeta(termId);
       if (!meta) {
+        // Restoring a window can subscribe before the PTY is attached. Only
+        // releaseTerm removes the persisted Inbox state of a closed thread.
         processState.current.delete(termId);
-        acknowledgeTerm(termId);
         return;
       }
 
@@ -1839,9 +1882,11 @@ export default function App() {
       }
 
       const transition = inboxTransition(previous, current,
-        hasPendingAutomaticApproval(agentState, automaticApprovalRef.current));
+        hasPendingAutomaticApproval(agentState, automaticApprovalRef.current), inboxAttention.current.has(termId));
       if (transition === "resolved") resolveInbox(termId);
       if (transition !== "completed") return;
+      if (current.needsAttention) inboxAttention.current.add(termId);
+      else inboxAttention.current.delete(termId);
       const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(termId));
       mobileCompletionSeqs.current.set(termId, receipt);
       const sessionExited = !previous.exited && current.exited;
@@ -1915,8 +1960,9 @@ export default function App() {
       // The selected thread may be open behind a draft or another window.
       // Every completion starts a fresh unread cycle, including this one.
       dismiss(termId);
-      const unread = unreadTermIdsRef.current;
-      if (!unread.has(termId)) updateUnread(new Set(unread).add(termId));
+      // A second completion can supersede one that is still unread. Publish
+      // the new receipt even when membership did not change.
+      updateUnread(new Set(unreadTermIdsRef.current).add(termId));
     };
 
     const unsubscribers = termIds.map((termId) => {
@@ -1932,7 +1978,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     termIdsKey,
-    acknowledgeTerm,
+    inboxAttention,
     resolveInbox,
     dismiss,
     completeScheduledSendsForTarget,
@@ -2328,6 +2374,7 @@ export default function App() {
   }, [reviewTerm, flashCompletion, showThread]);
 
   const openSettings = useCallback(() => {
+    navigationVersion.current++;
     terminals.clearAllBlockSelections();
     // Warm Usage only when Settings is actually entered. The frontend cache
     // coalesces repeated clicks and keeps quick reopenings from touching disk
@@ -2562,9 +2609,10 @@ export default function App() {
       const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
       const title = threadTitle(activeTab, first?.text, activeTitle);
       resolveInbox(termId);
-      homeRef.current = true;
+      const departure = ++navigationVersion.current;
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
-        if (!homeRef.current || settingsActiveRef.current) return;
+        if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
+            settingsActiveRef.current || dailyLockedRef.current) return;
         const next = order && nextInboxThread(order, termId, reviews, inboxOrder.current ?? []);
         const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
         if (target) selectTab(target.id);
@@ -2796,6 +2844,7 @@ export default function App() {
   const saveWorkspaceRef = useRef<() => void>(() => {});
   saveWorkspaceRef.current = () => {
     if (!booted) return;
+    checkpointInbox();
     save({
       project: lastProject.current,
       recents,

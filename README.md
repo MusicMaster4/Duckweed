@@ -59,14 +59,15 @@ use sample projects and simulated agent responses.
 
 **Settings > Projects** controls two independent features.
 
-- **Index new folders in the background** is on by default. Opening a folder
-  without a description queues a short analysis. Duckweed starts with your
+- **Index projects in the background** is on by default. Duckweed queues
+  new folders and previously opened projects without a description. It
+  processes one project at a time, starting with your
   most recent CLI and model at low effort when available. If it fails,
   Duckweed tries earlier combinations in order of use. Each attempt may
   consume agent quota. A bounded summary can include folder and module
   names, filtered README excerpts, dependency names and language counts.
-  The process runs in a separate temporary folder. You can disable indexing
-  or explicitly queue previously saved folders in Settings.
+  The process runs in a separate temporary folder. After all providers fail,
+  Duckweed waits for a manual retry. You can retry or disable indexing in Settings.
 - **Search by meaning across languages** is off by default. Enabling it
   sends descriptions and search phrases to Qwen3 Embedding 8B via
   OpenRouter. Charges may apply. The key stays in your system credential
@@ -95,13 +96,16 @@ an unread result arrives. Shell commands, slash commands and scheduled
 messages keep the current view. Reduced motion skips the transition.
 
 The sidebar remembers your last filter across launches. **Inbox** collects
-approvals, errors and recent completions. Arrivals leave the current draft and
-selection alone. Opening a result clears its red title. If you leave without
+approvals, errors and recent completions, including the thread you already
+have open. Arrivals leave the current draft and selection alone. Clicking a
+result clears its red title. Focusing the window or scrolling keeps it unread. If you leave without
 replying, it stays in Inbox for 30 minutes. Sending a reply removes it
 immediately and opens the next visible item, prioritizing unread results.
 When nothing remains, you return to Projects.
 
-Click a folder icon to set its color in both views. Hover over a project to
+Click the folder icon in the sidebar or the edit button in a project preview
+to change its display name, icon and color. Renaming a project leaves the
+folder on disk untouched. You can still search by its path. Hover over a project to
 pin it or close all its open threads. Closing a project stops its sessions and
 cancels linked schedules after one confirmation. Its folder stays in Projects.
 Pinned projects stay first.
@@ -296,8 +300,13 @@ the desktop and stay available offline after they have been downloaded. Pair it 
 notifications**. See [mobile notifications](docs/mobile-notifications.md) for
 the privacy model and deployment setup.
 
+In [Threads](docs/mobile-experience.md), the phone remembers your filter and
+shares the desktop Inbox. Open **Projects** to start a terminal or agent
+without changing the desktop selection. Recent folders use the remaining
+space in the encrypted sync message after open threads have been included.
+
 The desktop download action displays a phone-scannable QR code. After install,
-the companion's **Updates** tab checks its own stable or beta feed, verifies the
+the companion checks its stable or beta feed from **Settings**, verifies the
 APK checksum, and opens Android's installation confirmation.
 
 The Windows installer is per-user. It does not ask for administrator access, and
@@ -498,9 +507,11 @@ not invent limits for agents that do not expose them.
 
 ## Local data and public sharing
 
-Projects, presets, settings, agent sessions, and usage indexes stay on your
-computer. Duckweed does not upload repository contents or agent transcripts.
-Provider CLIs may still contact their own services, and Claude quota cards can
+Duckweed stores workspace state and usage indexes locally. Background
+indexing can send filtered project metadata to your agent provider. Optional
+semantic search sends descriptions and queries to OpenRouter. Pairing a phone
+syncs encrypted workspace metadata and conversation history through the relay.
+Provider CLIs can contact their own services, and Claude quota cards can
 query Claude's official usage endpoint with the local Claude Code session.
 
 The Ports tool's **Share publicly** action creates a temporary HTTPS address

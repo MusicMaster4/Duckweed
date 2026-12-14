@@ -135,6 +135,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             .put("deliveryState", message.deliveryState)
             .put("expectedMode", message.expectedMode)
             .put("deliveryError", message.deliveryError)
+            .put("rejectedByDesktop", message.rejectedByDesktop)
             .put("unreadOnDesktop", message.unreadOnDesktop)
             .put("completionSeq", message.completionSeq)
             .put(
@@ -473,8 +474,10 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
 
     private fun updateOutgoingStateLocked(messageId: String, state: String, error: String?) {
         val current = message(messageId) ?: return
-        if (MobileSyncPolicy.nextDeliveryState(current.deliveryState, state) != state) return
-        val attachments = if (state == "sent" || state == "delivered") {
+        if (current.rejectedByDesktop || MobileSyncPolicy.nextDeliveryState(current.deliveryState, state) != state) return
+        // Relay acceptance cannot confirm that the agent accepted the prompt.
+        // Keep encrypted image data available for a rejected message's retry.
+        val attachments = if (state == "delivered") {
             current.attachments.map { it.copy(dataUrl = null) }
         } else {
             current.attachments
@@ -488,17 +491,33 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         )
     }
 
+    // A desktop rejection is final for this specific command id. Reusing it
+    // would be ignored by the desktop's idempotency check. Swap the encrypted
+    // record atomically so repeated taps cannot create duplicate sends.
+    fun replaceRejectedOutgoing(previousId: String, retry: CompletionRecord): Boolean {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            val current = message(previousId) ?: return false
+            if (!current.rejectedByDesktop || current.kind != "user" || retry.kind != "user" ||
+                current.pairId != retry.pairId || current.terminalId != retry.terminalId ||
+                (current.expectedMode != null && current.expectedMode != retry.expectedMode) ||
+                retry.id.isBlank() ||
+                recordExists(database, retry.id)) return false
+            database.delete("messages", "id = ?", arrayOf(previousId))
+            putLocked(retry.copy(deliveryState = "sending", deliveryError = null, rejectedByDesktop = false))
+            database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
+            return true
+        } finally {
+            database.endTransaction()
+        }
+    }
+
     fun recoverInterruptedSends() {
         read("kind = ? OR kind IS NULL", arrayOf("user"))
             .filter { it.kind == "user" && it.deliveryState == "sending" }
-            .forEach {
-                put(
-                    it.copy(
-                        deliveryState = "failed",
-                        deliveryError = "Sending was interrupted. Tap to retry.",
-                    ),
-                )
-            }
+            .forEach { updateOutgoingState(it.id, "failed", "Sending was interrupted. Tap to retry.") }
     }
 
     fun putSyncedConversation(snapshot: WorkspaceSnapshot): List<String> {
@@ -509,6 +528,17 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             // Snapshot tails repeat on every update. Read their small routing
             // metadata once so unchanged history requires no writes or encryption.
             val storedRoutes = syncedMessageRouting(database)
+            // A relay acknowledgement means only that the command was read.
+            // Rejections from the paired desktop take precedence, even when
+            // this worker runs in the background or the thread has closed.
+            for (rejection in snapshot.rejectedCommands) {
+                if (rejection.deviceId != snapshot.pairId) continue
+                val outgoing = message(rejection.commandId) ?: continue
+                if (outgoing.kind != "user" || outgoing.pairId != snapshot.pairId || outgoing.rejectedByDesktop) continue
+                putLocked(outgoing.copy(
+                    deliveryState = "failed", deliveryError = rejection.reason, rejectedByDesktop = true,
+                ))
+            }
             snapshot.projects.forEach { project ->
                 project.terminals.forEach { terminal ->
                     val mobileReadAt = conversationReadAt(database, snapshot.pairId, terminal.id)
@@ -570,21 +600,24 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                             storedRoutes[id] = StoredMessageRouting(snapshot.pairId, terminal.id, kind)
                         }
                     }
-                    if (terminal.unreadOnDesktop == false || terminal.readCompletionSeq != null) {
+                    // After a desktop restart the first snapshot has no receipt
+                    // sequence. It cannot establish a read boundary for an
+                    // earlier completion, even if the terminal id survived.
+                    MobileSyncPolicy.readBoundary(terminal)?.let { readSeq ->
                         val through = if (terminal.unreadOnDesktop == false) snapshot.updatedAt else 0L
                         clearedNotificationIds += unreadMessageIds(
                             database,
                             snapshot.pairId,
                             terminal.id,
                             through,
-                            terminal.readCompletionSeq,
+                            readSeq,
                         )
                         markConversationReadThrough(
                             database,
                             snapshot.pairId,
                             terminal.id,
                             through,
-                            terminal.readCompletionSeq,
+                            readSeq,
                         )
                     }
                 }
@@ -666,6 +699,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                         deliveryState = if (json.isNull("deliveryState")) null else json.optString("deliveryState"),
                         expectedMode = json.optString("expectedMode").takeIf { it == "conversation" || it == "terminal" },
                         deliveryError = if (json.isNull("deliveryError")) null else json.optString("deliveryError"),
+                        rejectedByDesktop = json.optBoolean("rejectedByDesktop"),
                         unreadOnDesktop = if (json.has("unreadOnDesktop") && !json.isNull("unreadOnDesktop")) {
                             json.optBoolean("unreadOnDesktop")
                         } else {

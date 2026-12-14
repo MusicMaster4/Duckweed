@@ -44,6 +44,13 @@ describe("mobile conversation order", () => {
       .toEqual(["prompt", "thinking", "reply"]);
   });
 
+  test("retains failed sends even when a different turn has the same prompt", () => {
+    const failed = { ...send("failed", 100, "Continue"), state: "failed" };
+    const result = mobileConversationTimeline([{ kind: "user", id: "accepted", at: 100, text: "Continue" }], [failed]);
+    expect(ids(result.visibleItems)).toEqual(["accepted", "failed"]);
+    expect(result.outgoing).toEqual([failed]);
+  });
+
   test("keeps failed sends in chronological position for retry", () => {
     const message = { ...send("failed", 100), state: "failed" };
     const result = mobileConversationTimeline([answer("reply", 200)], [message]);

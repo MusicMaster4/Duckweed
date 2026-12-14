@@ -15,6 +15,11 @@ object MobileSyncPolicy {
             progress.indexOf(current) > progress.indexOf(incoming)) current!! else incoming
     }
 
+    fun readBoundary(terminal: RemoteTerminal): Long? =
+        terminal.readCompletionSeq ?: terminal.completionSeq.takeIf {
+            terminal.unreadOnDesktop == false && it > 0L
+        }
+
     fun isCompletionAlreadyRead(
         completionSeq: Long?,
         readCompletionSeq: Long?,

@@ -349,6 +349,25 @@ pub struct WorkspaceSnapshot {
     pub projects: Vec<WorkspaceProject>,
     #[serde(default)]
     pub usage_limits: Vec<WorkspaceUsageQuota>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_commands: Vec<WorkspaceRejection>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRejection {
+    pub device_id: String,
+    pub command_id: String,
+    pub reason: String,
+}
+
+impl WorkspaceSnapshot {
+    fn rejections_for(&self, device_id: &str) -> Vec<&WorkspaceRejection> {
+        self.rejected_commands
+            .iter()
+            .filter(|rejection| rejection.device_id == device_id)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -388,6 +407,8 @@ struct PlainWorkspace<'a> {
     kind: &'static str,
     projects: &'a [WorkspaceProject],
     usage_limits: &'a [WorkspaceUsageQuota],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rejected_commands: Vec<&'a WorkspaceRejection>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1370,6 +1391,7 @@ fn send_workspace_to_device(
         kind: "workspace",
         projects: &snapshot.projects,
         usage_limits: &snapshot.usage_limits,
+        rejected_commands: snapshot.rejections_for(&device.id),
     })
     .map_err(|error| error.to_string())?;
     let wire_plain = if device_supports_gzip(device) {
@@ -2580,6 +2602,22 @@ mod tests {
         }
         fields["expectedMode"] = "other".into();
         assert!(!valid(fields));
+    }
+
+    #[test]
+    fn command_rejections_only_reach_the_requesting_phone() {
+        let snapshot: super::WorkspaceSnapshot = serde_json::from_value(serde_json::json!({
+            "projects": [],
+            "rejectedCommands": [
+                {"deviceId": "phone1", "commandId": "abc", "reason": "This thread closed."},
+                {"deviceId": "phone2", "commandId": "def", "reason": "The folder is unavailable."}
+            ]
+        }))
+        .unwrap();
+        let rows = snapshot.rejections_for("phone2");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].command_id, "def");
+        assert!(snapshot.rejections_for("phone3").is_empty());
     }
 
     #[test]

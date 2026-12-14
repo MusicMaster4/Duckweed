@@ -198,6 +198,12 @@ class WorkspaceStore(private val context: Context) {
             .put("presenceAt", presenceAt)
             .put("projects", projects)
             .put("usageLimits", usageLimits)
+            .put("rejectedCommands", JSONArray().apply {
+                snapshot.rejectedCommands.forEach { rejected ->
+                    put(JSONObject().put("deviceId", rejected.deviceId)
+                        .put("commandId", rejected.commandId).put("reason", rejected.reason))
+                }
+            })
             .toString()
             .toByteArray(Charsets.UTF_8)
         val encrypted = SecretStore.encryptLocal(raw)
@@ -325,6 +331,7 @@ class WorkspaceStore(private val context: Context) {
                     )
                 },
                 usageLimits = UsageLimitsJson.parse(json.optJSONArray("usageLimits")),
+                rejectedCommands = Crypto.parseRejectedCommands(json.getString("pairId"), json),
                 presenceAt = if (json.has("presenceAt") && !json.isNull("presenceAt")) {
                     json.optLong("presenceAt")
                 } else {

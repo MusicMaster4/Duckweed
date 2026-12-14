@@ -33,6 +33,7 @@ data class CompletionRecord(
     val completionSeq: Long? = null,
     val streaming: Boolean = false,
     val expectedMode: String? = null,
+    val rejectedByDesktop: Boolean = false,
 )
 
 data class MobileImageAttachment(
@@ -45,12 +46,19 @@ data class MobileImageAttachment(
 
 data class EncryptedEnvelope(val nonce: String, val ciphertext: String)
 
+data class RejectedCommand(
+    val deviceId: String,
+    val commandId: String,
+    val reason: String,
+)
+
 data class WorkspaceSnapshot(
     val pairId: String,
     val updatedAt: Long,
     val projects: List<RemoteProject>,
     val usageLimits: List<RemoteUsageQuota> = emptyList(),
     val presenceAt: Long? = null,
+    val rejectedCommands: List<RejectedCommand> = emptyList(),
 ) {
     val lastSeenAt: Long get() = presenceAt ?: updatedAt
 }

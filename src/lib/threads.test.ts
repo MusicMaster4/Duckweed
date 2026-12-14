@@ -31,7 +31,7 @@ describe("thread navigation", () => {
     expect(inFilter({ ...a, unread: true }, "Inbox")).toBeTrue();
     expect(inFilter({ ...a, status: "error" }, "Inbox")).toBeTrue();
     expect(inFilter({ ...b, scheduled: [{ at: 30 }] }, "Scheduled")).toBeTrue();
-    expect(inFilter({ ...b, after: "Build" }, "Scheduled")).toBeTrue();
+    expect(inFilter({ ...b, after: { targetTermId: "builder", targetLabel: "Build" } }, "Scheduled")).toBeTrue();
   });
 
   test("dictation labels and line breaks stay out of the title", () => {

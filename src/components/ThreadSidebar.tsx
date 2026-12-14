@@ -218,6 +218,7 @@ export function ThreadSidebar(props: Props) {
                 const status = stateText(row);
                 const description = row.unread ? `${status || "Completed"}, unread` : status;
                 const scheduled = inFilter(row, "Scheduled");
+                const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
                 if (editing === row.term) return (
@@ -262,17 +263,21 @@ export function ThreadSidebar(props: Props) {
                     </div>
                     {filter === "Scheduled" && <>
                       {row.after && <div className="thread-queue">
-                        <span>After {row.after}</span>
-                        <button onClick={() => props.onCancelAfter(row.term)}>Cancel</button>
+                        <span title={row.after.targetLabel}>
+                          After {row.after.targetLabel}
+                          {!matchesScheduleDestination(row.after, conversation, row.rawAgent)
+                            ? <small>Paused until the original thread resumes</small>
+                            : row.after.triggered && <small>Waiting to send</small>}
+                        </span>
+                        <button aria-label={"Cancel trigger for " + row.title}
+                          onClick={() => props.onCancelAfter(row.term)}>Cancel</button>
                       </div>}
                       {row.scheduled.map((message, i) =>
                         <div className="thread-queue" key={message.id ?? i}>
                           <span title={message.text}>
                             {new Date(message.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
                             {message.repeat && ` · ${message.repeat.remaining} left`}
-                            {!matchesScheduleDestination(message, row.agent ? {
-                              agent: row.agent, sessionId: row.sessionId,
-                            } : null, row.rawAgent) && <small>Paused until the original thread resumes</small>}
+                            {!matchesScheduleDestination(message, conversation, row.rawAgent) && <small>Paused until the original thread resumes</small>}
                             <small>{message.text || "Current draft"}</small>
                           </span>
                           <button onClick={() => props.onCancel(row.term, message.id)}>Cancel</button>

@@ -95,13 +95,19 @@ export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetT
 export function deliverTriggeredSends(
   sends: ReadonlyMap<string, ScheduledSend>,
   locked: boolean,
-  deliver: (termId: string, send: ScheduledSend) => boolean,
+  deliver: (termId: string, send: ScheduledSend) => boolean | "paused",
   delivered: (termId: string) => void,
-) {
-  if (locked) return;
+): boolean {
+  if (locked) return false;
+  let retry = false;
   for (const [termId, send] of sends) {
-    if (send.triggered && deliver(termId, send)) delivered(termId);
+    if (!send.triggered) continue;
+    const result = deliver(termId, send);
+    if (result === true) delivered(termId);
+    // A different conversation can only become eligible on a session change.
+    else if (result !== "paused") retry = true;
   }
+  return retry;
 }
 
 export type SubmitDelivery = "default" | "alternate";

@@ -227,8 +227,16 @@ export interface MobileUsageQuotaSnapshot {
   limits: MobileUsageLimitSnapshot[];
 }
 
+export interface MobileRejectedCommand {
+  /** Pairing id from MobileRemoteCommand. Only that recipient sees the failure. */
+  deviceId: string;
+  commandId: string;
+  reason: string;
+}
+
 export interface MobileWorkspaceSnapshot {
   projects: MobileProjectSnapshot[];
+  rejectedCommands?: MobileRejectedCommand[];
   /** Compact provider-reported limits for the companion Settings page. */
   usageLimits?: MobileUsageQuotaSnapshot[];
 }

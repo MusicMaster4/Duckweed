@@ -123,6 +123,10 @@ class MobilePolishTest {
                 ready
             }
             scenario.onActivity {
+                val markRead = it.findViewById<View>(R.id.conversation_mark_read)
+                assertTrue(markRead.isShown)
+                markRead.performClick()
+                assertEquals(View.GONE, markRead.visibility)
                 assertEquals("Keep this draft", it.findViewById<EditText>(R.id.conversation_input).text.toString())
                 it.findViewById<View>(R.id.conversation_back).performClick()
                 it.findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).performClick()

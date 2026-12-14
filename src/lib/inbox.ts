@@ -8,15 +8,72 @@ export interface InboxProcess extends ProcessState {
 
 // Selection controls presentation, never eligibility for the Inbox. A prompt
 // that stopped blocking the agent must not linger for the review grace period.
-export function inboxTransition(previous: InboxProcess, current: InboxProcess, autoApproval: boolean) {
+export function inboxTransition(previous: InboxProcess, current: InboxProcess,
+  autoApproval: boolean, ownsAttention: boolean) {
   if (!previous.exited && current.exited) return "completed";
   if (shouldSignalCompletion(previous, current)) return autoApproval ? "none" : "completed";
-  if (previous.needsAttention && !current.needsAttention) return "resolved";
+  // An automatic approval or auth prompt may have interrupted a still-unread
+  // answer without creating a notification of its own.
+  if (ownsAttention && previous.needsAttention && !current.needsAttention) return "resolved";
   return "none";
 }
 
 export const reviewWindow = 30 * 60_000;
 export type InboxReviews = ReadonlyMap<string, number>;
+
+export interface InboxSnapshot {
+  unread: Set<string>;
+  reviews: InboxReviews;
+  completionSeqs: Map<string, number>;
+  readSeqs: Map<string, number>;
+  attention: Set<string>;
+}
+
+// Persist only live thread identities and receipt metadata. A reviewed thread
+// left open at shutdown gets a real deadline, never JSON's null for Infinity.
+export function inboxRowsToSave(terms: readonly string[], state: InboxSnapshot, now: number) {
+  const rows = [];
+  for (const term of terms) {
+    const unread = state.unread.has(term);
+    const seq = state.completionSeqs.get(term);
+    const read = state.readSeqs.get(term);
+    const until = state.reviews.get(term) ?? 0;
+    const reviewUntil = !unread && until > now ? Math.min(until, now + reviewWindow) : undefined;
+    if (unread || reviewUntil || seq) {
+      rows.push({ term, unread, seq, read, reviewUntil, attention: state.attention.has(term) || undefined });
+    }
+  }
+  return rows;
+}
+
+export function restoreInbox(raw: string | null, terms: readonly string[], now: number): InboxSnapshot {
+  const live = new Set(terms);
+  const reviews = new Map<string, number>();
+  const result: InboxSnapshot = {
+    unread: new Set(), reviews, completionSeqs: new Map(), readSeqs: new Map(), attention: new Set(),
+  };
+  if (!raw) return result;
+  try {
+    const rows = JSON.parse(raw)?.rows;
+    if (!Array.isArray(rows)) return result;
+    for (const row of rows) {
+      if (!row || !live.delete(row.term)) continue;
+      const { term, seq, read, unread, reviewUntil, attention } = row;
+      if (Number.isSafeInteger(seq) && seq > 0 && seq < Number.MAX_SAFE_INTEGER) {
+        result.completionSeqs.set(term, seq);
+        if (Number.isSafeInteger(read) && read > 0 && (read < seq || (read === seq && !unread))) {
+          result.readSeqs.set(term, read);
+        }
+      }
+      if (unread === true) result.unread.add(term);
+      else if (Number.isSafeInteger(reviewUntil) && reviewUntil > now) {
+        reviews.set(term, Math.min(reviewUntil, now + reviewWindow));
+      }
+      if (attention === true && (result.unread.has(term) || reviews.has(term))) result.attention.add(term);
+    }
+  } catch { /* A malformed snapshot cannot prevent workspace recovery. */ }
+  return result;
+}
 
 // The active review has no deadline. Start its clock on departure, reset it on
 // re-entry, and let the next completion replace it with a fresh unread item.

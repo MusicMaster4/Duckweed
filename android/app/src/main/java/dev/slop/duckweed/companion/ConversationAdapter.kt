@@ -131,7 +131,7 @@ class ConversationAdapter(
                 "sent" -> "Sent. Waiting for desktop..."
                 "received" -> "Received by desktop"
                 "delivered" -> "Updated on desktop"
-                "failed" -> "Not sent. Tap to retry"
+                "failed" -> (message.deliveryError ?: "Message not sent.") + " Tap to retry"
                 else -> deliveryState
             }
             delivery.setTextColor(
@@ -148,7 +148,7 @@ class ConversationAdapter(
             bubble.isClickable = retryable || pending
             bubble.isFocusable = retryable || pending
             bubble.contentDescription = when {
-                retryable -> "Message not sent. Double tap to retry."
+                retryable -> delivery.text
                 deliveryState == "sending" -> "Sending message securely."
                 pending -> "Message sent. Waiting for the desktop to update."
                 else -> null

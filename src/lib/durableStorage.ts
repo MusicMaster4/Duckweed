@@ -10,6 +10,7 @@ export const COMMAND_HISTORY_KEY = "duckweed:command-history:v1";
 export const DURABLE_KEYS = [
   "duckweed:state:v1",
   "duckweed:workspace-recovery:v1",
+  "duckweed:inbox:v1",
   "duckweed:usage:v1",
   "duckweed:suggest-feedback:v1",
   // Per-tab checklists. These are the user's own notes rather than app state,
@@ -125,7 +126,7 @@ export async function restoreDurableStorage(): Promise<void> {
       if (typeof nativeValue === "string") {
         // A crash can interrupt the native mirror after the synchronous save.
         // Keep the newer checkpoint instead of replacing it with an older one.
-        if ((key === "duckweed:state:v1" || key === "duckweed:workspace-recovery:v1") &&
+        if ((key === "duckweed:state:v1" || key === "duckweed:workspace-recovery:v1" || key === "duckweed:inbox:v1") &&
             existing && checkpointTime(existing) > checkpointTime(nativeValue)) {
           await invoke("settings_save", { key, value: existing });
         } else {

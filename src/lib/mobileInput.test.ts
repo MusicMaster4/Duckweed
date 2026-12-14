@@ -21,3 +21,11 @@ test("legacy paired devices still work and exited sessions reject stale commands
   expect(mobileInputRoute(legacy, shell, false, true)).toBe("shell");
   expect(mobileInputRoute(legacy, { ...agent, exited: true }, true, true)).toBe("ignore");
 });
+
+test("a new mobile conversation waits for a raw CLI and never types into a bare shell", () => {
+  const cli = { ...shell, agent: "claude", busy: true };
+  expect(mobileInputRoute(prompt, shell, false, true, true)).toBe("wait");
+  expect(mobileInputRoute(prompt, { ...shell, busy: true }, false, true)).toBe("ignore");
+  expect(mobileInputRoute(prompt, cli, false, true, true)).toBe("shell");
+  expect(mobileInputRoute(prompt, { ...cli, busy: false }, false, true)).toBe("ignore");
+});

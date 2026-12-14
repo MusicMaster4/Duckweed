@@ -116,6 +116,28 @@ describe("completion schedules", () => {
     expect(pending.size).toBe(0);
   });
 
+  test("a paused trigger sleeps until its original conversation returns, then runs once", () => {
+    const original = { agent: "codex", sessionId: "original" };
+    const trigger = { ...send, triggered: true, destination: scheduleDestination(original) };
+    const pending = new Map([["source", trigger]]);
+    const delivered: string[] = [];
+    const retry = (session: typeof original | null, ready = true) =>
+      deliverTriggeredSends(pending, false, (_, scheduled) =>
+        matchesScheduleDestination(scheduled, session) ? ready : "paused", id => {
+          delivered.push(id);
+          pending.delete(id);
+        });
+
+    expect(retry({ ...original, sessionId: "other" })).toBeFalse();
+    expect(retry(null)).toBeFalse();
+    expect(delivered).toEqual([]);
+    expect(pending.size).toBe(1);
+    expect(retry(original, false)).toBeTrue();
+    expect(retry(original)).toBeFalse();
+    expect(retry(original)).toBeFalse();
+    expect(delivered).toEqual(["source"]);
+  });
+
   test("agent prompts cannot leak into a shell, another provider or a new conversation", () => {
     const conversation = { agent: "codex", sessionId: "original" };
     const destination = scheduleDestination(conversation);

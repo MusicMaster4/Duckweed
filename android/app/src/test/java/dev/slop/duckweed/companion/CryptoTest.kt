@@ -109,6 +109,26 @@ class CryptoTest {
     }
 
     @Test
+    fun workspaceOnlyAcceptsCompleteCommandRejectionsForItsOwnPairing() {
+        val payload = JSONObject(
+            """
+            {
+              "kind":"workspace", "projects":[],
+              "rejectedCommands":[
+                {"deviceId":"pair","commandId":"id1","reason":"This thread closed."},
+                {"deviceId":"other","commandId":"id2","reason":"Wrong phone."},
+                {"deviceId":"pair","commandId":"id3"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val snapshot = Crypto.parseWorkspace("pair", payload)!!
+        assertEquals(listOf(RejectedCommand("pair", "id1", "This thread closed.")), snapshot.rejectedCommands)
+        payload.remove("rejectedCommands")
+        assertEquals(emptyList<RejectedCommand>(), Crypto.parseWorkspace("pair", payload)!!.rejectedCommands)
+    }
+
+    @Test
     fun keepsCommandsAndDiffsFromAgentActivity() {
         val snapshot = Crypto.parseWorkspace(
             "pair",

@@ -157,9 +157,10 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 13] = [
+const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
+    "duckweed:inbox:v1",
     "duckweed:usage:v1",
     // Ghost-text unlearning table — must match frontend DURABLE_KEYS or restore
     // aborts when seeding WebView feedback into app-data and never reaches history.

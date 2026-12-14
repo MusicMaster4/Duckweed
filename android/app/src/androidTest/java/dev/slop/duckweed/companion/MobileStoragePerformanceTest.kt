@@ -103,6 +103,57 @@ class MobileStoragePerformanceTest {
     }
 
     @Test
+    fun restoredTerminalWithoutAReadSequencePreservesTheUnreadMessage() {
+        MessageStore(context).use { store ->
+            val initial = snapshot()
+            val key = pairId to terminalId
+            store.putSyncedConversation(initial)
+            val restart = initial.copy(updatedAt = 800L, projects = initial.projects.map { project ->
+                project.copy(terminals = project.terminals.map {
+                    it.copy(unreadOnDesktop = false, completionSeq = 0L, readCompletionSeq = null)
+                })
+            })
+            assertTrue(store.putSyncedConversation(restart).isEmpty())
+            assertTrue(key in store.unreadConversationKeys())
+            assertTrue(store.pendingReadSyncs().isEmpty())
+        }
+    }
+
+    @Test
+    fun desktopRejectionBeatsRelayAcknowledgementAndCanBeRetriedOnlyOnce() {
+        val outgoing = CompletionRecord(
+            id = "cmd", pairId = pairId, terminalId = terminalId, sentAt = 100L,
+            agent = "You", project = "Test", kind = "user", response = "Continue",
+            durationMs = null, deliveryState = "sending", expectedMode = "conversation",
+            attachments = listOf(MobileImageAttachment("img", "test.png", "image/png", "data:image/png;base64,AA==", 1)),
+        )
+        val rejection = RejectedCommand(pairId, outgoing.id, "The agent closed.")
+        val state = WorkspaceSnapshot(pairId, 300L, emptyList(), rejectedCommands = listOf(rejection))
+        MessageStore(context).use { store ->
+            store.put(outgoing)
+            store.updateOutgoingState(outgoing.id, "sent")
+            store.updateOutgoingState(outgoing.id, "received")
+            store.putSyncedConversation(state)
+            store.updateOutgoingState(outgoing.id, "delivered")
+            val failed = store.message(outgoing.id)!!
+            assertTrue(failed.rejectedByDesktop)
+            assertEquals("failed", failed.deliveryState)
+            assertEquals(rejection.reason, failed.deliveryError)
+            assertEquals(outgoing.attachments, failed.attachments)
+            val retry = failed.copy(id = "retry", sentAt = 400L)
+            assertFalse(store.replaceRejectedOutgoing(outgoing.id, retry.copy(expectedMode = "terminal")))
+            assertTrue(store.replaceRejectedOutgoing(outgoing.id, retry))
+            assertFalse(store.replaceRejectedOutgoing(outgoing.id, retry.copy(id = "other")))
+            store.putSyncedConversation(state)
+            assertNull(store.message(outgoing.id))
+            val replacement = store.message(retry.id)!!
+            assertEquals("sending", replacement.deliveryState)
+            assertFalse(replacement.rejectedByDesktop)
+            assertNull(replacement.deliveryError)
+        }
+    }
+
+    @Test
     fun approvalRefreshSelectsOnlyActiveAttentionMessagesIncludingLegacyRows() {
         MessageStore(context).use { store ->
             fun put(id: String, kind: String) = store.put(CompletionRecord(

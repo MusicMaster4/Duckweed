@@ -1,6 +1,6 @@
 import type { AgentId, AgentItem, AgentStatus, AgentSessionState } from "./agents/types";
 import { normalizeProjectPath } from "./agents/history";
-import type { TimedSend } from "./scheduledSend";
+import type { ScheduledSend, TimedSend } from "./scheduledSend";
 import { leaves, uid } from "./layout";
 import { TAB_COLORS, tabColorHex } from "./tabColors";
 import type { Tab } from "./types";
@@ -87,7 +87,7 @@ export interface Thread {
   at: number;
   sessionId: string | null;
   scheduled: readonly TimedSend[];
-  after: string | null;
+  after: ScheduledSend | null;
   pending: number;
   hasContext: boolean;
 }

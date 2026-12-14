@@ -247,6 +247,7 @@ object RelayClient {
         projectId: String,
         command: String,
         terminalId: String? = null,
+        commandId: String = UUID.randomUUID().toString(),
     ): SentCommand = sendEncryptedCommand(
         credentials,
         JSONObject()
@@ -256,6 +257,7 @@ object RelayClient {
             .apply {
                 if (!terminalId.isNullOrBlank()) put("terminalId", terminalId)
             },
+        commandId,
     )
 
     fun closeTerminal(

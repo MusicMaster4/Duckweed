@@ -43,7 +43,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
       sessionId: session?.sessionId ?? null,
       scheduled: timed.get(term) ?? [],
-      after: scheduled.get(term)?.targetLabel ?? null,
+      after: scheduled.get(term) ?? null,
       pending: session?.pending.length ?? 0,
       hasContext: !!first,
     };

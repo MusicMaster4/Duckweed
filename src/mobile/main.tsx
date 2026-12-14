@@ -268,7 +268,8 @@ function Conversation() {
             label={session.label} mark={session.mark} program={session.program} cwd={session.cwd} />}
         </div>
       </div>
-      {outgoing.length > 0 && <div className="mobile-delivery" role="status">{outgoing.at(-1)?.state === "failed" ? "Message could not be sent. Open conversation actions to retry." : "Sending to desktop..."}</div>}
+      {outgoing.some(message => message.state !== "failed") &&
+        <div className="mobile-delivery" role="status">Sending to desktop...</div>}
       {jump && <button className="mobile-jump" onClick={() => {
         pinned.current = true; setJump(false); scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
       }}>Jump to latest</button>}

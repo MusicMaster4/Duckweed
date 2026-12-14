@@ -885,6 +885,12 @@
                         android:textColor="@color/duckweed_text_faint"
                         android:textSize="11sp" />
                 </LinearLayout>
+                <Button android:id="@+id/conversation_mark_read"
+                    android:layout_width="wrap_content" android:layout_height="48dp"
+                    android:background="@drawable/nav_item" android:text="Mark read"
+                    android:textAllCaps="false" android:textColor="@color/duckweed_accent"
+                    android:paddingStart="12dp" android:paddingEnd="12dp"
+                    android:textSize="13sp" android:visibility="gone" />
             </LinearLayout>
 
             <LinearLayout android:id="@+id/conversation_controls"
@@ -910,6 +916,14 @@
                     android:background="@drawable/nav_item" android:contentDescription="Thread actions"
                     android:padding="12dp" android:src="@drawable/ic_more" app:tint="@color/duckweed_text" />
             </LinearLayout>
+
+            <TextView android:id="@+id/conversation_retry"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:background="@drawable/nav_item" android:gravity="center_vertical"
+                android:minHeight="48dp" android:padding="8dp" android:maxLines="3"
+                android:ellipsize="end" android:textSize="13sp" android:focusable="true"
+                android:accessibilityLiveRegion="polite" android:textColor="@color/duckweed_error"
+                android:visibility="gone" />
 
             <TextView android:id="@+id/conversation_schedule_notice"
                 android:layout_width="match_parent" android:layout_height="wrap_content"

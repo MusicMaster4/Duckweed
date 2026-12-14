@@ -143,6 +143,19 @@ object Crypto {
         )
     }
 
+    internal fun parseRejectedCommands(pairId: String, json: JSONObject): List<RejectedCommand> {
+        val rows = json.optJSONArray("rejectedCommands") ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            if (row.optString("deviceId") != pairId) return@mapNotNull null
+            val id = row.optString("commandId").takeIf { it.isNotBlank() && it != "null" }
+                ?: return@mapNotNull null
+            val reason = row.optString("reason").takeIf { it.isNotBlank() && it != "null" }
+                ?: return@mapNotNull null
+            RejectedCommand(pairId, id, reason)
+        }
+    }
+
     internal fun parseWorkspace(pairId: String, json: JSONObject): WorkspaceSnapshot? {
         if (json.optString("kind") != "workspace" || !json.has("projects")) return null
         val projectsJson = json.optJSONArray("projects") ?: JSONArray()
@@ -236,6 +249,7 @@ object Crypto {
             updatedAt = json.optLong("sentAt", System.currentTimeMillis()),
             projects = projects,
             usageLimits = usageLimits,
+            rejectedCommands = parseRejectedCommands(pairId, json),
         )
     }
 
