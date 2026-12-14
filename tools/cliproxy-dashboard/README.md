@@ -42,7 +42,7 @@ Duckweed runs Google's official CLI over ACP. Both `agy acp --login` and the upd
 
 The monitor runs [agy usage --json](https://antigravity.google/docs/cli/commands/usage/) every five minutes using CLI 1.5.22 or later. On Windows it uses the official installation under `%LOCALAPPDATA%/agy/bin`. Duckweed, the account page and the ledger share the sanitized `antigravity-usage.json` snapshot. A failed read clears the display and backs off up to one hour. Snapshots expire after ten minutes if the monitor stops. Set `CLIPROXY_AGY=off` before starting the dashboard to skip CLI checks.
 
-Pool weights, totals and forecasts include enabled accounts with usable balances. The read-only Antigravity session shows separate Gemini and Claude/GPT limits, including exhausted windows while signed in. It never becomes a routing credential.
+Pool weights, totals and forecasts include enabled accounts with a measured quota, even at 0% so the next reset stays visible. Accounts without a measured limit are hidden. The read-only Antigravity session shows separate Gemini and Claude/GPT limits, including exhausted windows while signed in. It never becomes a routing credential.
 
 ## Duckweed and command line
 

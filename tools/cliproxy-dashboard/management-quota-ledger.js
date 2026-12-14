@@ -175,13 +175,11 @@
     return !disconnected && reading && reading.generation === generation ? reading.entry : null;
   }
 
-  function usableRow(row, now) {
-    if (row.quota.localCache?.reauthRequired || row.quota.available === false) return false;
-    const meters = row.data.meters;
-    const usable = m => m.remaining > 0 && (m.resetAtMs === null || m.resetAtMs > now);
-    // Model-specific allowances cannot revive an exhausted shared limit.
-    const shared = meters.filter(m => /^(five[-_]hour|seven[-_]day|weekly|monthly|(?:main[-_])?(primary|secondary)(?:[-_]window)?)$/.test(m.id));
-    return shared.length ? shared.every(usable) : meters.some(usable);
+  function hasMeasuredQuota(row, now) {
+    // An exhausted account still has a measured limit and a reset schedule.
+    // Routing availability is separate from whether the ledger can show it.
+    return !row.quota.localCache?.reauthRequired && row.data.meters.some(m =>
+      Number.isFinite(m.remaining) && (m.resetAtMs === null || m.resetAtMs > now));
   }
 
   function quotaRows(type, entries, props, now) {
@@ -190,7 +188,7 @@
       const quota = props.quotaFor(entry);
       if (quota?.status !== 'success') return [];
       const row = { entry, quota, status: quota.status, data: normalize(type, quota, props.t) };
-      return entry.officialQuota || usableRow(row, now) ? [row] : [];
+      return entry.officialQuota || hasMeasuredQuota(row, now) ? [row] : [];
     });
   }
 

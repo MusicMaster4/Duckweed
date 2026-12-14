@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const { monitor, parseUsage } = require('./antigravity-usage.cjs');
 const context = { module: { exports: {} }, localStorage: { getItem: () => null } };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'management-quota-ledger.js'), 'utf8'), context);
-const { officialEntry, buildGroup, historyWindow, historySeries, burnAnalysis } = context.module.exports;
+const { officialEntry, buildGroup, historyWindow, historySeries, burnAnalysis, nextReset, poolMembers } = context.module.exports;
 
 const t = key => key;
 const now = Date.parse('2026-11-20T20:50:00Z');
@@ -187,17 +187,44 @@ test('monitor coalesces concurrent calls and clears a signed-out session', async
   } finally { fs.rmSync(file, { force: true }); fs.rmdirSync(root); }
 });
 
-test('ledger removes unusable rows before counting capacity, weights and forecasts', () => {
+test('ledger omits missing, expired, paused and unauthorized readings', () => {
   const weekly = { id: 'seven_day', usedPercent: 40 };
   const ok = { status: 'success', windows: [weekly] };
   const cases = [ok, { status: 'error' }, { status: 'idle' }, { ...ok, windows: [] },
-    { ...ok, available: false }, { ...ok, localCache: { reauthRequired: true } },
+    { ...ok, localCache: { reauthRequired: true } },
     { ...ok, windows: [{ ...weekly, resetAtMs: now }] },
-    { ...ok, windows: [weekly, { id: 'five_hour', usedPercent: 100 }] },
     { ...ok, windows: [{ ...weekly, usedPercent: null }] }, ok];
   const entries = cases.map((quota, i) => ({ quota, type: 'claude', file: { name: String(i), disabled: i === cases.length - 1 } }));
   const group = buildGroup('claude', entries, { t, quotaFor: e => e.quota }, now);
   assert.equal(group.rows.length, 1);
   assert.equal(group.primary.capacity, 100);
   assert.equal(group.primary.sum, 60);
+});
+
+test('exhausted accounts keep their reset schedule while unmeasured xAI accounts stay hidden', () => {
+  const reset = now + 3600000;
+  const groupFor = (type, data) => buildGroup(type, [{ type, file: { auth_index: 'id' } }],
+    { t, quotaFor: () => ({ status: 'success', available: false, ...data }) }, now);
+  const claude = groupFor('claude', { windows: [
+    { id: 'seven-day', usedPercent: 100, resetAtMs: reset, periodHours: 168 }
+  ] });
+  assert.equal(claude.rows.length, 1);
+  assert.equal(claude.primary.capacity, 100);
+  assert.equal(claude.primary.sum, 0);
+  assert.equal(poolMembers(claude)[0].remaining, 0);
+  assert.equal(nextReset(claude, now).at, reset);
+  assert.equal(nextReset(claude, now).gain, 100);
+
+  const codex = groupFor('codex', { windows: [
+    { id: 'five-hour', usedPercent: 100, resetAtMs: reset, periodHours: 5 },
+    { id: 'weekly', usedPercent: 16, resetAtMs: reset + 86400000, periodHours: 168 }
+  ] });
+  assert.equal(codex.rows.length, 1);
+  assert.equal(codex.session.sum, 0);
+  assert.equal(codex.session.reset, reset);
+  assert.equal(codex.primary.sum, 84);
+
+  const billing = { periodType: 'weekly', resetAtMs: reset, usagePercent: null };
+  assert.equal(groupFor('xai', { billing }).rows.length, 0);
+  assert.equal(groupFor('xai', { billing: { ...billing, usagePercent: 100 } }).rows.length, 1);
 });
