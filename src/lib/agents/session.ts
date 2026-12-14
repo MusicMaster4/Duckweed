@@ -130,6 +130,10 @@ interface Session {
   queued: Array<{ id: string; prompt: AgentPrompt; echoed: boolean }>;
   /** Stop suspends queued work until another explicit send, including after recovery. */
   queuePaused: boolean;
+  /** An unsent prompt awaits an explicit retry after a rejected selection. */
+  configurationBlocked: boolean;
+  /** The provider may echo the user before reporting that work has started. */
+  dispatching?: boolean;
   protocolWriter: ProtocolWriter;
   /** Reserves the surface while outstanding requests settle before reconnection. */
   reconnecting: boolean;
@@ -215,7 +219,8 @@ function launchSelection({ state, preparing }: Session) {
   const stagedModel = state.nextModel ?? preparing?.model;
   const model = stagedModel ?? state.model;
   const choice = stagedModel && findModelChoice(stagedModel, state.models);
-  const inherited = choice && state.effort && !choice.efforts.includes(state.effort) ? null : state.effort;
+  const inherited = choice && choice.reportsEfforts !== false && state.effort &&
+    !choice.efforts.includes(state.effort) ? null : state.effort;
   return { model, effort: state.nextEffort ?? preparing?.effort ?? inherited };
 }
 
@@ -247,7 +252,10 @@ function checkpoint(session: Session): void {
       ...session.launch,
       prompt: null,
       resume: false,
-      ...launchSelection(session),
+      // Never relaunch the provider with the choice it just rejected.
+      ...(session.configurationBlocked
+        ? { model: session.state.model, effort: session.state.effort }
+        : launchSelection(session)),
       accessMode: session.state.accessMode,
     },
     cwd: session.state.cwd,
@@ -263,6 +271,7 @@ function checkpoint(session: Session): void {
       ...session.queued,
     ],
     queuePaused: session.queuePaused,
+    configurationBlocked: session.configurationBlocked,
     items: session.restoring && session.recovery ? session.recovery.items : session.state.items,
     usage: session.state.usage,
     goal: session.state.goal,
@@ -806,7 +815,12 @@ function dispatchNow(session: Session, prompt: AgentPrompt, echoUser = true): vo
   session.userInitiatedTurn = true;
   session.interactionEpoch += 1;
   session.queuePaused = false;
-  session.adapter.prompt(prompt, context);
+  session.dispatching = true;
+  try {
+    session.adapter.prompt(prompt, context);
+  } finally {
+    session.dispatching = false;
+  }
 }
 
 function hasNextConfiguration(session: Session): boolean {
@@ -855,7 +869,8 @@ function dispatch(session: Session, prompt: AgentPrompt, echoUser = true): void 
   const effort = session.state.nextEffort ?? null;
   const previousModel = session.state.model;
   const previousEffort = session.state.effort;
-  session.preparing = { id: nextQueuedPromptId(), prompt, echoed: !echoUser, model, effort };
+  const id = nextQueuedPromptId();
+  session.preparing = { id, prompt, echoed: !echoUser, model, effort };
   session.state = {
     ...session.state,
     nextModel: null,
@@ -901,13 +916,14 @@ function dispatch(session: Session, prompt: AgentPrompt, echoUser = true): void 
       // Queue events and background catalog refreshes are also idle events.
       // Never retry a rejected configuration in a loop without user input.
       session.queuePaused = true;
+      session.configurationBlocked = true;
       // Preserve both the message and every setting that was not applied. A
       // native config command may have updated the header optimistically, so
       // restore the last confirmed value as well as restaging the requested one.
       session.state = {
         ...session.state,
         model: failedKind === "model" ? previousModel : session.state.model,
-        effort: previousEffort,
+        effort: failedKind === "model" ? previousEffort : session.state.effort,
         nextModel:
           failedKind === "model" ? session.state.nextModel ?? model : session.state.nextModel,
         nextEffort: effort ? session.state.nextEffort ?? effort : session.state.nextEffort,
@@ -916,8 +932,12 @@ function dispatch(session: Session, prompt: AgentPrompt, echoUser = true): void 
         model: session.state.model,
         effort: session.state.effort,
       });
+      // Newer submissions may have arrived during the RPC. Return this
+      // prompt to the front, including when it was originally optimistic.
       session.preparing = null;
-      queuePrompt(session, prompt, !echoUser);
+      session.queued.unshift({ id, prompt, echoed: false });
+      session.state = { ...session.state, pending: [{ ...prompt, id }, ...session.state.pending] };
+      checkpoint(session);
       notify(session);
       return;
     }
@@ -1046,7 +1066,9 @@ function emitNow(session: Session, event: AgentEvent): void {
       // Codex's wire state can temporarily name an internal reviewer or a
       // rerouted model. Its preference is recorded only at user selection.
       ...(session.launch.agent !== "codex" ? { model: next.model } : {}),
-      effort: next.effort,
+      // A model-only acknowledgement may arrive before effort metadata.
+      // Clear a known level only if the provider actually changed it.
+      ...(next.effort || next.effort !== session.state.effort ? { effort: next.effort } : {}),
       accessMode: next.accessMode ?? "default",
     });
   }
@@ -1096,7 +1118,7 @@ function emitNow(session: Session, event: AgentEvent): void {
   // would just make the agent reject the rest.
   const releasingQueued =
     next.status === "idle" && !afterHasActiveSubagents && !session.interrupted &&
-    !session.queuePaused && !session.restoring && !session.configuring &&
+    !session.queuePaused && !session.dispatching && !session.restoring && !session.configuring &&
     !next.loadingHistory && !next.authenticationRequired && session.queued.length > 0;
   const turnEndState = {
     before,
@@ -1679,6 +1701,7 @@ export async function start(
     stderr: [],
     queued: recovery?.queued.map((entry) => ({ ...entry, echoed: false })) ?? [],
     queuePaused: recovery?.queuePaused === true,
+    configurationBlocked: recovery?.configurationBlocked === true,
     protocolWriter,
     reconnecting: false,
     connectionError: null,
@@ -2063,7 +2086,7 @@ export function submit(
     });
     return true;
   }
-  if (session.configuring) {
+  if (session.configuring || (session.configurationBlocked && session.queued.length)) {
     queuePrompt(session, prompt);
     return true;
   }
@@ -2314,14 +2337,29 @@ export async function promptSubagent(
   }
 }
 
+/** A model change is not consent to send. Retry only on an explicit user action. */
+export function canRetryQueued(termId: string, id: string): boolean {
+  const session = sessions.get(termId);
+  return !!session && !session.disposed && session.configurationBlocked && !session.configuring &&
+    !session.restoring && !session.reconnecting && session.queued[0]?.id === id &&
+    session.state.status === "idle" && !session.state.authenticationRequired &&
+    !session.state.loadingHistory && !hasActiveSubagents(session.state.items);
+}
+
+function removeQueued(session: Session, index: number) {
+  const [entry] = session.queued.splice(index, 1);
+  if (!session.queued.length) session.configurationBlocked = false;
+  emit(session, { type: "unqueue", id: entry.id });
+  return entry;
+}
+
 /** Remove one waiting follow-up without affecting the turn in flight. */
 export function cancelQueued(termId: string, id: string): void {
   const session = sessions.get(termId);
   if (!session || session.disposed) return;
   const index = session.queued.findIndex((queued) => queued.id === id && !queued.echoed);
   if (index < 0) return;
-  session.queued.splice(index, 1);
-  emit(session, { type: "unqueue", id });
+  removeQueued(session, index);
 }
 
 /** Pull the newest queued follow-up back into the composer for editing. */
@@ -2331,8 +2369,7 @@ export function editLastQueued(termId: string): AgentPrompt | null {
   for (let index = session.queued.length - 1; index >= 0; index -= 1) {
     const queued = session.queued[index];
     if (queued.echoed) continue;
-    session.queued.splice(index, 1);
-    emit(session, { type: "unqueue", id: queued.id });
+    removeQueued(session, index);
     return {
       text: queued.prompt.text,
       images: [...queued.prompt.images],
@@ -2344,7 +2381,15 @@ export function editLastQueued(termId: string): AgentPrompt | null {
 /** Send one queued follow-up into the active turn, keeping it queued on failure. */
 export function sendQueuedNow(termId: string, id: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed || !session.adapter.steer) return;
+  if (!session || session.disposed) return;
+  if (canRetryQueued(termId, id)) {
+    const entry = removeQueued(session, 0);
+    session.configurationBlocked = false;
+    dispatch(session, entry.prompt, !entry.echoed);
+    notify(session);
+    return;
+  }
+  if (!session.adapter.steer || session.configurationBlocked) return;
   // A staged model or effort belongs to the next turn. Sending a queued
   // follow-up now steers the turn already in flight, so it must keep using
   // that turn's active settings and leave the staged choices untouched.
@@ -2414,7 +2459,12 @@ export function configure(
       nextModel: clean === session.state.model ? null : clean,
       nextEffort: null,
     };
-    rememberPreferences(session.launch, { model: clean, effort: launchSelection(session).effort });
+    rememberPreferences(session.launch, {
+      model: clean,
+      // A provider can still be discovering the current level. Absence
+      // of a report must not erase a saved preference.
+      ...(session.state.effort ? { effort: launchSelection(session).effort } : {}),
+    });
   } else {
     rememberConfigurationChoice(session.launch, kind, clean);
     session.state = {

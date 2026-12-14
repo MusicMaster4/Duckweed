@@ -526,6 +526,8 @@ export interface AgentModelChoice {
   /** Short label for the UI; falls back to {@link id}. */
   label: string;
   efforts: string[];
+  /** False if the CLI omitted level metadata. Missing data cannot invalidate a saved choice. */
+  reportsEfforts?: boolean;
   /** Exact model behind a CLI alias, reported by the running CLI. */
   resolvedModel?: string;
 }

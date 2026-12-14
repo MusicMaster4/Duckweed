@@ -976,8 +976,10 @@ export function AgentSurface({
           )}
         </SubagentUiProvider>
 
-        {session.pending.map((prompt) => (
-          <div key={prompt.id} className="agent-turn is-pending">
+        {session.pending.map((prompt) => {
+          const retry = agents.canRetryQueued(termId, prompt.id);
+          const canSteer = agents.canSteer(termId) && (session.status === "working" || session.status === "waiting");
+          return <div key={prompt.id} className="agent-turn is-pending">
             <span className="agent-turn-mark" aria-hidden="true" />
             <div className="agent-turn-pending-copy">
               <p className="agent-turn-text">
@@ -991,19 +993,19 @@ export function AgentSurface({
               )}
             </div>
             <div className="agent-turn-pending-actions">
-              <span className="agent-turn-queued">queued</span>
+              <span className="agent-turn-queued">{retry ? "paused" : "queued"}</span>
               <button
                 type="button"
                 className="agent-turn-send-now"
-                disabled={!agents.canSteer(termId)}
+                disabled={!retry && !canSteer}
                 onClick={() => agents.sendQueuedNow(termId, prompt.id)}
                 title={
-                  agents.canSteer(termId)
+                  retry ? "Retry with the selected model and effort" : canSteer
                     ? "Send this message into the active turn"
                     : `${session.label} does not support same-turn steering`
                 }
               >
-                Send now
+                {retry ? "Retry" : "Send now"}
               </button>
               <button
                 type="button"
@@ -1017,8 +1019,8 @@ export function AgentSurface({
                 </svg>
               </button>
             </div>
-          </div>
-        ))}
+          </div>;
+        })}
 
         {session.error && (
           <div className="agent-fatal">

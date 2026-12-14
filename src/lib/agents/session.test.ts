@@ -696,7 +696,26 @@ describe("Custom agent UI sessions", () => {
     expect(sent.map(rpc).filter(message => message.type === "user")).toHaveLength(0);
     expect(sent.map(rpc).filter(message => (message.request as { subtype?: string })?.subtype === "list_models")).toHaveLength(2);
     expect(session.get(term)).toMatchObject({ nextModel: "retired", pending: [{ text: "Keep my request" }] });
-    expect(workspaceRecovery.get(term)?.agent?.queuePaused).toBe(true);
+    expect(workspaceRecovery.get(term)?.agent).toMatchObject({
+      queuePaused: true, configurationBlocked: true, launch: { model: "default" },
+    });
+    session.configure(term, "model", "default");
+    expect(session.submit(term, "Follow up")).toBe(true);
+    await flush();
+    const [first, second] = session.get(term)!.pending;
+    expect(first.text).toBe("Keep my request");
+    expect(second.text).toBe("Follow up");
+    session.sendQueuedNow(term, second.id);
+    expect(sent.map(rpc).filter(message => message.type === "user")).toHaveLength(0);
+    expect(session.canRetryQueued(term, first.id)).toBe(true);
+    session.sendQueuedNow(term, first.id);
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Keep my request" }] } });
+    expect(session.get(term)!.pending.map(p => p.text)).toEqual(["Follow up"]);
+    feed({ type: "result", is_error: false });
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Follow up" }] } });
+    expect(session.get(term)!.pending).toEqual([]);
   });
 
   test("keeps a submitted prompt while a model change is still being negotiated", async () => {

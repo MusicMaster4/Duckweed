@@ -156,7 +156,7 @@ describe("claude adapter", () => {
     } });
     expect(h.state().models).toEqual([
       { id: "haiku", label: "Haiku 5.5", resolvedModel: "claude-haiku-5-5", efforts: ["low", "high"] },
-      { id: "new-family", label: "New family", efforts: [] },
+      { id: "new-family", label: "New family", efforts: [], reportsEfforts: false },
     ]);
     expect(h.state().status).toBe("working");
     expect(h.state().items).toEqual([]);
@@ -218,7 +218,33 @@ describe("claude adapter", () => {
     expect(h.state().effort).toBeNull();
   });
 
-  test("recovers after a missing initialize and ignores its stale catalog", () => {
+  test("retains legacy effort commands and selection until a model explicitly rules them out", async () => {
+    const h = harness({ effort: "high" });
+    const ack = (response: unknown) => h.feed({ type: "control_response", response: {
+      subtype: "success", request_id: (h.sent.at(-1) as { request_id: string }).request_id, response,
+    } });
+    const switchTo = async (id: string) => {
+      const pending = h.adapter.configure?.("model", id, h.ctx);
+      ack({});
+      await pending;
+    };
+    h.adapter.start(h.ctx);
+    ack({ models: [
+      { value: "default" }, { value: "opus" },
+      { value: "no-effort", supportsEffort: false }, { value: "no-levels", supportedEffortLevels: [] },
+    ] });
+    expect(h.adapter.command?.("/effort high", h.ctx)).toBe("prompt");
+    await switchTo("opus");
+    expect(h.state().effort).toBe("high");
+    expect(h.adapter.command?.("/effort high", h.ctx)).toBe("prompt");
+    for (const id of ["no-effort", "no-levels"]) {
+      await switchTo(id);
+      expect(h.state().effort).toBeNull();
+      expect(h.adapter.command?.("/effort high", h.ctx)).toBe("handled");
+    }
+  });
+
+  test.each([true, false])("keeps commands from a late initialize without replacing newer models (query answered first: %s)", (queryFirst) => {
     const h = harness();
     const now = jest.spyOn(Date, "now");
     try {
@@ -227,13 +253,18 @@ describe("claude adapter", () => {
       now.mockReturnValue(11_500);
       h.adapter.refreshModels?.(h.ctx);
       expect(h.sent).toHaveLength(2);
-      for (const i of [1, 0]) {
+      for (const i of queryFirst ? [1, 0] : [0, 1]) {
         h.feed({ type: "control_response", response: {
           subtype: "success", request_id: (h.sent[i] as { request_id: string }).request_id,
-          response: { models: [{ value: i ? "updated" : "obsolete" }] },
+          response: {
+            models: [{ value: i ? "updated" : "obsolete" }],
+            commands: i ? [] : [{ name: "late", description: "Available after startup" }],
+          },
         } });
       }
+      expect(h.sent).toHaveLength(2);
       expect(h.state().models.map(row => row.id)).toEqual(["updated"]);
+      expect(h.state().commands).toEqual([{ name: "/late", description: "Available after startup" }]);
     } finally { now.mockRestore(); }
   });
 
@@ -271,7 +302,7 @@ describe("claude adapter", () => {
       { id: "default", label: "Default (Opus 7.2)", resolvedModel: "claude-opus-7-2", efforts: ["medium", "max"] },
       { id: "opus", label: "Opus 7.2", resolvedModel: "claude-opus-7-2", efforts: ["medium", "max"] },
       { id: "claude-fable-6-1[1m]", label: "Fable 6.1 (1M)", resolvedModel: "claude-fable-6-1[1m]", efforts: ["high"] },
-      { id: "haiku", label: "Haiku 5.1", resolvedModel: "claude-haiku-5-1", efforts: [] },
+      { id: "haiku", label: "Haiku 5.1", resolvedModel: "claude-haiku-5-1", efforts: [], reportsEfforts: false },
     ]);
     expect(h.state().commands).toEqual([{ name: "/new-command", description: "Native capability" }]);
     const change = h.adapter.configure?.("model", "opus", h.ctx);

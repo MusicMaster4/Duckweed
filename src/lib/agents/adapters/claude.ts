@@ -622,6 +622,7 @@ export function createClaudeAdapter(): AgentAdapter {
   let settledMessageSeq = 0;
   let controlSeq = 0;
   let initializeRequestId: string | null = null;
+  let lateInitializeId: string | null = null;
   let initializedAt = 0;
   let catalog: AgentModelChoice[] = [];
   let activeModel: string | null = null;
@@ -841,16 +842,26 @@ export function createClaudeAdapter(): AgentAdapter {
   }
 
   function availableEfforts(ctx: AdapterContext): string[] {
-    if (!catalog.length) return fallbackModels("claude", ctx.launch.program)[0]?.efforts ?? [];
-    return effortsFor({ models: catalog, model: ctx.modelSelection?.().model ?? activeModel ?? ctx.launch.model });
+    const model = ctx.modelSelection?.().model ?? activeModel ?? ctx.launch.model;
+    const choice = findModelChoice(model ?? "default", catalog);
+    // Legacy Claude versions can list models without reporting which effort
+    // levels they support. Keep typed commands usable until the CLI tells us.
+    if (!catalog.length || choice?.reportsEfforts === false ||
+        (!choice && catalog.every(row => row.reportsEfforts === false))) {
+      return fallbackModels("claude", ctx.launch.program)[0]?.efforts ?? [];
+    }
+    return effortsFor({ models: catalog, model });
   }
 
   function refreshModels(ctx: AdapterContext): void {
     if (disposed || ctx.launch.program === "claudex") return;
-    // Older CLIs can drop initialize. Ignore a late reply once a newer
-    // catalog query owns discovery, even after reattaching to the process.
-    if (initializeRequestId && Date.now() - initializedAt < 10_000) return;
-    initializeRequestId = null;
+    // Slow initialization can still deliver native commands after a newer
+    // list_models query has taken over discovery of model choices.
+    if (initializeRequestId) {
+      if (Date.now() - initializedAt < 10_000) return;
+      lateInitializeId = initializeRequestId;
+      initializeRequestId = null;
+    }
     // Coalesce picker opens while a request is in flight. A lost reply must
     // not prevent discovery the next time the user opens the picker.
     if (catalogRequest && Date.now() - catalogRequest.sentAt < 10_000) return;
@@ -1961,18 +1972,21 @@ export function createClaudeAdapter(): AgentAdapter {
     const requestId = asString(response?.request_id);
     if (!requestId) return;
     const initialized = requestId === initializeRequestId;
-    if (initialized || requestId === catalogRequest?.id) {
+    const commandsOnly = requestId === lateInitializeId;
+    if (initialized || commandsOnly || requestId === catalogRequest?.id) {
       if (initialized) initializeRequestId = null;
+      else if (commandsOnly) lateInitializeId = null;
       else catalogRequest = null;
       if (response?.subtype !== "success" || ctx.launch.program === "claudex") return;
       const payload = asRecord(response.response);
       const fallbackEfforts = fallbackModels("claude")[0]?.efforts ?? [];
       const models: AgentModelChoice[] = [];
-      for (const raw of asArray(payload?.models)) {
+      for (const raw of commandsOnly ? [] : asArray(payload?.models)) {
         const row = asRecord(raw);
         const id = (asString(row?.value) ?? asString(row?.id))?.trim();
         if (!id || row?.disabled === true || row?.hidden === true || models.some((model) => model.id === id)) continue;
         const levels = row?.supportedEffortLevels ?? row?.supportedReasoningEfforts;
+        const reportsEfforts = row?.supportsEffort === false || Array.isArray(levels);
         const efforts = row?.supportsEffort === false ? []
           : Array.isArray(levels) ? effortLevels(levels)
           : row?.supportsEffort === true ? [...fallbackEfforts] : [];
@@ -1983,6 +1997,7 @@ export function createClaudeAdapter(): AgentAdapter {
           id,
           label: resolvedModel ? (id === "default" ? `Default (${shortModelLabel(resolvedModel)})` : shortModelLabel(resolvedModel)) : label,
           ...(resolvedModel ? { resolvedModel } : {}),
+          ...(reportsEfforts ? {} : { reportsEfforts: false }),
           efforts,
         });
       }
@@ -2032,7 +2047,8 @@ export function createClaudeAdapter(): AgentAdapter {
         ctx.emit({
           type: "session",
           model: activeModel,
-          ...(selected && effort && !matchEffort(selected.efforts, effort) ? { effort: null } : {}),
+          ...(selected && selected.reportsEfforts !== false && effort && !matchEffort(selected.efforts, effort)
+            ? { effort: null } : {}),
         });
         if (modelChange.announce) {
           ctx.emit({
@@ -2404,7 +2420,8 @@ export function createClaudeAdapter(): AgentAdapter {
       workflowsByCallId: [...workflowsByCallId], workflowCallByTaskId: [...workflowCallByTaskId],
       backgroundAgentCallByTaskId: [...backgroundAgentCallByTaskId], backgroundAgents: [...backgroundAgents],
       latestWorkflowCallId, goalToolUndo: [...goalToolUndo], turnResultPending, interruptRequested,
-      messageSeq, settledMessageSeq, controlSeq, initializeRequestId, initializedAt, catalogRequest, catalog, activeModel,
+      messageSeq, settledMessageSeq, controlSeq, initializeRequestId, lateInitializeId, initializedAt,
+      catalogRequest, catalog, activeModel,
       pendingPermissions: [...pendingPermissions],
       pendingModelChanges: [...pendingModelChanges].map(([id, entry]) => [id, { model: entry.model, announce: entry.announce }] as const),
       pendingAccessChanges: [...pendingAccessChanges], pendingSideQuestions: [...pendingSideQuestions],
@@ -2436,6 +2453,7 @@ export function createClaudeAdapter(): AgentAdapter {
       ({ latestWorkflowCallId, turnResultPending, interruptRequested, messageSeq, settledMessageSeq,
         controlSeq, initializeRequestId, catalogRequest, activeSideQuestionRequestId,
         currentGoal, extensions, goalBeforeCommand, goalResponsePending } = saved);
+      lateInitializeId = saved.lateInitializeId ?? null;
       initializedAt = saved.initializedAt ?? 0;
       catalog = saved.catalog ?? [];
       activeModel = saved.activeModel ?? null;

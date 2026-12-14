@@ -2350,7 +2350,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   // compatible choices, otherwise use the provider's default for this model.
   function reconcileEffort() {
     if (!currentEffort) return {};
-    const active = models.find(model => model.id === currentModel || model.displayName === currentModel);
+    const active = models.find(model => model.id === currentModel) ?? models.find(model => model.displayName === currentModel);
     if (!active || (!active.reportsEfforts && currentEffort !== "persistent")) return {};
     const level = matchEffort(active.efforts, currentEffort);
     if (level === currentEffort) return {};
@@ -2359,10 +2359,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   }
 
   let loadingCatalog: number | null = null;
+  let catalogChanged = false;
   async function refreshModels(ctx: AdapterContext): Promise<void> {
     const generation = accountGeneration;
     if (disposed || !initialized || !threadId || authenticationRequired || loadingCatalog === generation) return;
     loadingCatalog = generation;
+    catalogChanged = false;
     try {
       let result = await request(ctx, "model/list", {});
       const data = [...asArray(result.data)];
@@ -2438,12 +2440,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           id: model.id,
           label: model.displayName || model.id,
           efforts: [...model.efforts],
+          ...(!model.reportsEfforts ? { reportsEfforts: false } : {}),
         })),
       });
     } catch {
       // Unsupported or temporarily unreachable. Keep the last good choices.
     } finally {
-      if (loadingCatalog === generation) loadingCatalog = null;
+      if (loadingCatalog === generation) {
+        loadingCatalog = null;
+        if (catalogChanged && generation === accountGeneration) void refreshModels(ctx);
+      }
     }
   }
 
@@ -4176,7 +4182,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         });
         return "handled";
       }
-      const known = models.find((model) => model.id === arg || model.displayName === arg);
+      const known = models.find(model => model.id === arg) ?? models.find(model => model.displayName === arg);
       if (models.length && !known) {
         ctx.emit({
           type: "notice",
@@ -4419,7 +4425,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       const params = asRecord(frame.params) ?? {};
 
       if (method === "model/list/updated") {
-        void refreshModels(ctx);
+        // Coalesce provider invalidations during pagination into one fresh read.
+        if (loadingCatalog === accountGeneration) catalogChanged = true;
+        else void refreshModels(ctx);
         return;
       }
       if (method === "account/updated") {

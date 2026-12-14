@@ -69,6 +69,7 @@ interface AcpModel {
   id: string;
   name: string;
   efforts: string[];
+  reportsEfforts?: boolean;
 }
 
 const ACP_STATUS: Record<string, ToolStatus> = {
@@ -815,6 +816,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       id: model.id,
       label: model.name || model.id,
       efforts: [...model.efforts],
+      ...(!model.reportsEfforts && !model.efforts.length ? { reportsEfforts: false } : {}),
     }));
   }
 
@@ -839,10 +841,12 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     for (const row of entries) {
       const id = asString(row.modelId)?.trim();
       if (!id || row.disabled === true || row.hidden === true) continue;
+      const levels = modelEfforts(row);
       models.set(id, {
         id,
         name: asString(row.name) || id,
-        efforts: modelEfforts(row) ?? known.get(id)?.efforts ?? [],
+        efforts: levels ?? known.get(id)?.efforts ?? [],
+        reportsEfforts: levels !== undefined || known.get(id)?.reportsEfforts === true,
       });
     }
     if (models.size) {
@@ -921,18 +925,22 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         const variants = agent === "antigravity"
           ? variantEfforts([...listed.keys()], rawModelVariantIds, efforts)
           : null;
-        availableModels = [...listed].map(([id, row]) => ({
-          id,
-          name: asString(row.name) || known.get(id)?.name || id,
+        availableModels = [...listed].map(([id, row]) => {
           // OpenCode only supplies levels for the active model. Preserve each
           // other model's own last report until it is selected again.
-          efforts: modelEfforts(row) ?? variants?.get(id) ?? known.get(id)?.efforts ?? [],
-        }));
+          const levels = modelEfforts(row) ?? variants?.get(id);
+          return {
+            id,
+            name: asString(row.name) || known.get(id)?.name || id,
+            efforts: levels ?? known.get(id)?.efforts ?? [],
+            reportsEfforts: levels !== undefined || !!variants || known.get(id)?.reportsEfforts === true,
+          };
+        });
       }
     }
     if (currentModelId && (modelOption || effortOption)) {
       availableModels = availableModels.map((model) =>
-        model.id === currentModelId ? { ...model, efforts } : model,
+        model.id === currentModelId ? { ...model, efforts, reportsEfforts: true } : model,
       );
     }
 
@@ -987,12 +995,18 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       : await request(ctx, "session/set_model", { sessionId, modelId });
     const changed = currentModelId !== modelId;
     currentModelId = modelId;
-    if (changed) currentEffort = null;
+    const update = readCatalog(result);
+    // An empty acknowledgement does not mean the provider reset the level.
+    // Explicit configuration results still override the old selection.
+    const selected = availableModels.find(model => model.id === currentModelId);
+    const incompatible = changed && currentEffort && selected && (selected.reportsEfforts || selected.efforts.length) &&
+      !matchEffort(selected.efforts, currentEffort);
+    if (incompatible && update.effort === undefined) currentEffort = null;
     ctx.emit({
       type: "session",
       model: modelId,
-      ...(changed ? { effort: null } : {}),
-      ...readCatalog(result),
+      ...(incompatible ? { effort: null } : {}),
+      ...update,
     });
   }
 
@@ -2432,12 +2446,12 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
 
     configure: async (kind, value, ctx) => {
       if (kind === "model") {
-        const match = resolveModel(value);
-        if (match === "ambiguous") throw new Error(`"${value}" matches more than one model.`);
-        if (match === null && availableModels.length) {
-          throw new Error(`Unknown model "${value}".`);
+        // Picker values are exact protocol IDs. Only typed /model commands
+        // may use a partial name, especially after a catalog changed.
+        if (availableModels.length && !availableModels.some(model => model.id === value)) {
+          throw new Error('Unknown model "' + value + '".');
         }
-        const modelId = match === null ? value : match.id;
+        const modelId = value;
         await setModel(modelId, ctx);
         ctx.emit({ type: "notice", tone: "info", text: `Model set to ${modelId}.` });
         return true;

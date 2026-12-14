@@ -194,7 +194,8 @@ export function AgentControls({
     }
   };
 
-  const modelLabel = selectedModel
+  const retired = session.nextModel && models.length && !models.some(model => model.id === session.nextModel);
+  const modelLabel = retired ? "Choose model" : selectedModel
     ? displayModelLabel(selectedModel, choice)
     : allowProviderChange
       ? session.label
@@ -234,7 +235,7 @@ export function AgentControls({
           kind="model"
           label={modelLabel}
           title={
-            session.nextModel
+            retired ? "The selected model is no longer available. Choose a replacement." : session.nextModel
               ? `Model for next message: ${session.nextModel}`
               : session.model
                 ? `Model: ${session.model}`

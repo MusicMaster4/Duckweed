@@ -1227,6 +1227,39 @@ describe("acp adapter", () => {
     expect(h.sent).toHaveLength(2);
   });
 
+  test("an empty model acknowledgement preserves compatible effort and clears incompatible effort", async () => {
+    const h = harness();
+    await h.handshake({ _meta: { modelState: {
+      currentModelId: "first", availableModels: [
+        { modelId: "first", _meta: { reasoningEfforts: ["Deep"], reasoningEffort: "Deep" } },
+        { modelId: "second", _meta: { reasoningEfforts: ["Deep", "Quick"] } },
+        { modelId: "third", _meta: { reasoningEfforts: ["Quick"] } },
+      ],
+    } } });
+    for (const id of ["second", "third"]) {
+      const select = h.adapter.configure?.("model", id, h.ctx);
+      h.feed({ id: h.sent.at(-1)?.id, jsonrpc: "2.0", result: {} });
+      await select;
+      expect(h.state().effort).toBe(id === "second" ? "Deep" : null);
+    }
+  });
+
+  test("never expands a retired picker ID into another model by substring", async () => {
+    const h = harness({ agent: "opencode" });
+    const model = { id: "model", currentValue: "current" };
+    await h.handshake({}, { configOptions: [
+      { ...model, options: [{ value: "current" }, { value: "lab/next" }] },
+    ] });
+    h.update({ sessionUpdate: "config_option_update", configOptions: [
+      { ...model, options: [{ value: "current" }, { value: "lab/next-expensive" }] },
+    ] });
+    await expect(h.adapter.configure?.("model", "lab/next", h.ctx)).rejects.toThrow("Unknown model");
+    expect(h.sent).toHaveLength(2);
+    expect(h.adapter.command?.("/model next", h.ctx)).toBe("handled");
+    expect(h.sent.at(-1)).toMatchObject({ params: { value: "lab/next-expensive" } });
+    h.feed({ jsonrpc: "2.0", id: 3, result: {} });
+  });
+
   test("refreshes Grok metadata without replacing live settings with catalog defaults", async () => {
     const h = harness();
     await h.handshake({ _meta: { modelState: GROK_MODEL_STATE } });

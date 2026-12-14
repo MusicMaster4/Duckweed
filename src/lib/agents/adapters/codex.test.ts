@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
 import type { AdapterContext } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
@@ -456,6 +456,25 @@ describe("codex adapter", () => {
     h.adapter.command?.("/effort deep-2", h.ctx);
     h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
     expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { model: "novel-id", effort: "Deep-2" } });
+  });
+
+  test("coalesces invalidations during a Codex catalog read and favors an exact model ID", async () => {
+    const h = harness();
+    await h.handshake();
+    const requests = () => h.sent.filter(m => m.method === "model/list");
+    h.notify("model/list/updated", {});
+    h.notify("model/list/updated", {});
+    expect(requests()).toHaveLength(1);
+    h.feed({ id: requests()[0].id, result: { data: [{ id: "old" }] } });
+    await Promise.resolve();
+    expect(requests()).toHaveLength(2);
+    h.feed({ id: requests()[1].id, result: { data: [
+      { id: "old", displayName: "NEW" }, { id: "NEW", displayName: "New version" },
+    ] } });
+    await Promise.resolve();
+    expect(requests()).toHaveLength(2);
+    h.adapter.command?.("/model NEW", h.ctx);
+    expect(h.state().model).toBe("NEW");
   });
 
   test("retains the last successful Codex catalog on empty, incomplete and failed reads", async () => {
@@ -5305,8 +5324,8 @@ describe("codex adapter", () => {
         }
       };
       const run = async (ms: number) => {
-        const deadline = Date.now() + ms;
-        while (Date.now() < deadline) {
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
           pump();
           await wait(1);
         }
@@ -5477,15 +5496,24 @@ describe("codex adapter", () => {
       // thread still reads idle for a moment.
       const threads: Record<string, FakeThread> = { fresh: { status: "idle" } };
       const server = serveThreads(h, threads);
-      rootActivity(h, "call_fresh", "started", "fresh", "/root/fresh");
-      await server.run(25);
-      expect(server.reads.length).toBeGreaterThan(0);
-      expect(row(h, "call_fresh")).toMatchObject({ status: "running" });
+      // A busy test runner can delay a 25 ms timer beyond the 60 ms
+      // grace period. Keep the clock that gates settlement independent.
+      const start = Date.now();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+      try {
+        rootActivity(h, "call_fresh", "started", "fresh", "/root/fresh");
+        clock.mockReturnValue(start + 25);
+        await server.run(25);
+        expect(server.reads.length).toBeGreaterThan(0);
+        expect(row(h, "call_fresh")).toMatchObject({ status: "running" });
 
-      // A child that really is idle past the grace period does settle.
-      await server.run(80);
-      expect(row(h, "call_fresh")).toMatchObject({ status: "done" });
-      await h.adapter.dispose?.(h.ctx);
+        clock.mockReturnValue(start + 105);
+        await server.run(80);
+        expect(row(h, "call_fresh")).toMatchObject({ status: "done" });
+      } finally {
+        clock.mockRestore();
+        await h.adapter.dispose?.(h.ctx);
+      }
     });
 
     test("does not read a newly created thread as finished work", async () => {
