@@ -159,6 +159,13 @@
   display: none;
 }
 
+.official-answer-time {
+  display: flex;
+  margin-top: 9px;
+  white-space: normal;
+  user-select: none;
+}
+
 .official-interim-time {
   flex: none;
   color: color-mix(in srgb, var(--text-faint) 93%, transparent);

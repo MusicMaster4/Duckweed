@@ -102,6 +102,23 @@ export function InterimDivider({ at }: { at: number }) {
   );
 }
 
+/** Discreet sent-time footer under a final assistant answer (no divider rule). */
+export function AnswerTime({ at }: { at: number }) {
+  const time = formatMessageTime(at);
+  if (!time) return null;
+  return (
+    <div className="official-answer-time">
+      <time
+        className="official-interim-time"
+        dateTime={new Date(at).toISOString()}
+        aria-label={`Sent at ${time}`}
+      >
+        {time}
+      </time>
+    </div>
+  );
+}
+
 /** Compact, stable duration used by the live activity clock. */
 export function formatActivityElapsed(elapsedMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1_000));
@@ -556,7 +573,11 @@ export const MessageItem = memo(function MessageItem({
       >
         <AssistantMarkdown text={item.text} />
         {streaming && <span className="official-stream-caret" aria-hidden="true" />}
-        {isInterim && <InterimDivider at={item.at} />}
+        {isInterim ? (
+          <InterimDivider at={item.at} />
+        ) : (
+          !streaming && <AnswerTime at={item.at} />
+        )}
       </article>
     );
   }

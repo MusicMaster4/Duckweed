@@ -1626,6 +1626,9 @@ describe("activity group projection reuse", () => {
     expect(claudeHtml).toContain("official-interim-time");
     expect(claudeHtml).toContain(">08:07</time>");
     expect(claudeHtml).toContain('aria-label="Sent at 08:07"');
+    // The final answer also shows its own sent time.
+    expect(claudeHtml).toContain("official-answer-time");
+    expect(claudeHtml.match(/>08:07<\/time>/g)).toHaveLength(2);
 
     // Synthetic test timestamps fall back to a plain hairline with no bogus 1970 clock.
     const syntheticHtml = renderAgentActivity(
