@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { cancelProjectSearch, listDir, projectSearch } from "../lib/ipc";
+import { cancelProjectSearch, listDir, projectSearch, revealFolder } from "../lib/ipc";
 import type {
   DirEntry,
   EditorReveal,
@@ -281,9 +281,35 @@ export function ProjectExplorer({
           </svg>
         </button>
         {!searchOpen && root && (
-          <button type="button" className="tools-btn" title="Re-read the folder" onClick={refresh}>
-            refresh
-          </button>
+          <>
+            <button
+              type="button"
+              className="project-search-toggle"
+              title="Open folder in file explorer"
+              aria-label="Open folder in file explorer"
+              onClick={() => {
+                revealFolder(root).catch((error: unknown) =>
+                  console.error("could not open folder in file explorer", error),
+                );
+              }}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2 12.5v-8a1 1 0 0 1 1-1h3l1.4 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="project-search-toggle"
+              title="Re-read the folder"
+              aria-label="Re-read the folder"
+              onClick={refresh}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+                <path d="M13 2.5v3h-3" />
+              </svg>
+            </button>
+          </>
         )}
       </div>
 

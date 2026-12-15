@@ -1138,6 +1138,21 @@ async fn open_agent_document(path: String) -> Result<Option<AgentEditorTarget>, 
     }).await
 }
 
+/// Show a folder in the system file manager (Explorer, Finder, ...).
+///
+/// Only existing directories are accepted, so this can never be used to launch
+/// a file through its default handler.
+#[tauri::command]
+async fn reveal_folder(path: String) -> Result<(), String> {
+    blocking(move || {
+        let folder = std::path::Path::new(&path);
+        if !folder.is_dir() {
+            return Err(format!("not a folder: {path}"));
+        }
+        open_with_default_handler(&path)
+    }).await
+}
+
 /// Suspend or shut the machine down for the power watch.
 ///
 /// Runs on a blocking task: a Windows sleep does not return until the machine
@@ -1645,6 +1660,7 @@ fn main() {
             open_codex_desktop,
             codex_desktop_bridge,
             open_agent_document,
+            reveal_folder,
             play_completion_sound,
             power_action,
             take_launch_intent,

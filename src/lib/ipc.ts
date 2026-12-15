@@ -61,6 +61,9 @@ export const openUrl = (url: string) => invoke<void>("open_url", { url });
 export const openAgentDocument = (path: string) =>
   invoke<{ path: string; line: number | null } | null>("open_agent_document", { path });
 
+/** Show a folder in the system file manager (Explorer on Windows). */
+export const revealFolder = (path: string) => invoke<void>("reveal_folder", { path });
+
 /**
  * Play one completion cue from the app process instead of the WebView, so the
  * Windows volume mixer lists it as Duckweed. Resolves when the cue starts.
