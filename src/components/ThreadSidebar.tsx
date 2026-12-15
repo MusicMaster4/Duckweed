@@ -110,6 +110,8 @@ export function ThreadSidebar(props: Props) {
   const selected = useRef<HTMLButtonElement>(null);
   const previous = useRef<readonly string[]>([]);
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox")));
+  const running = rows.filter(row => inFilter(row, "Running")).length;
+  const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
   const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name);
   const list = useRef<HTMLDivElement>(null);
   const displayed = filter === "Inbox" ? groups.flatMap(([, group]) => group.map(row => row.term)) : null;
@@ -178,7 +180,7 @@ export function ThreadSidebar(props: Props) {
         {filters.map(name => (
           <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}
             title={name === "Inbox" ? "Approvals, errors and completed threads. Read threads stay for 30 minutes after you leave." : undefined}>
-            {name}{name === "Inbox" && inbox.length > 0 && <i>{inbox.length}</i>}
+            {name}{!!counts[name] && <i>{counts[name]}</i>}
           </button>
         ))}
       </div>
