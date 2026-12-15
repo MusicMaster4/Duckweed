@@ -4,8 +4,8 @@ import { inboxRowsToSave, restoreInbox, updateReviews, type InboxReviews } from 
 
 const key = "duckweed:inbox:v1";
 
-export function useInbox(active: string | null, terms: readonly string[]) {
-  const [initial] = useState(() => restoreInbox(readStoredValue(key), terms, Date.now()));
+export function useInbox(active: string | null, terms: readonly string[], reviewMs: number) {
+  const [initial] = useState(() => restoreInbox(readStoredValue(key), terms, Date.now(), reviewMs));
   const [unreadTermIds, setUnreadTermIds] = useState(initial.unread);
   const unreadTermIdsRef = useRef(unreadTermIds);
   // Agent and mobile callbacks can run within the same paint. Commit to
@@ -35,14 +35,14 @@ export function useInbox(active: string | null, terms: readonly string[]) {
   useEffect(() => {
     if (!reviews.size) return;
     const now = Date.now();
-    const next = updateReviews(reviews, active, now);
+    const next = updateReviews(reviews, active, now, reviewMs);
     if (next !== reviews) {
-      setReviews(prev => updateReviews(prev, active, now));
+      setReviews(prev => updateReviews(prev, active, now, reviewMs));
       return;
     }
     const expire = () => {
       const time = Date.now();
-      setReviews(prev => updateReviews(prev, active, time));
+      setReviews(prev => updateReviews(prev, active, time, reviewMs));
     };
     const deadline = Math.min(...reviews.values());
     if (!Number.isFinite(deadline)) return;
@@ -52,7 +52,7 @@ export function useInbox(active: string | null, terms: readonly string[]) {
       window.clearTimeout(timer);
       window.removeEventListener("focus", expire);
     };
-  }, [active, reviews]);
+  }, [active, reviews, reviewMs]);
 
   const previous = useRef<string>();
   const checkpointInbox = useCallback(() => {
@@ -61,14 +61,14 @@ export function useInbox(active: string | null, terms: readonly string[]) {
       unread: unreadTermIdsRef.current, reviews,
       completionSeqs: mobileCompletionSeqs.current, readSeqs: readCompletionSeqsRef.current,
       attention: attention.current,
-    }, savedAt);
+    }, savedAt, reviewMs);
     const serialized = JSON.stringify(rows);
     if (serialized === previous.current) return;
     previous.current = serialized;
     const raw = JSON.stringify({ savedAt, rows });
     try { localStorage.setItem(key, raw); } catch { /* Use the native mirror. */ }
     saveDurably(key, raw);
-  }, [terms, reviews]);
+  }, [terms, reviews, reviewMs]);
 
   useEffect(checkpointInbox, [checkpointInbox, unreadTermIds]);
   return {

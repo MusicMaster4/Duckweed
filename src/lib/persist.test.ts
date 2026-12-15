@@ -25,6 +25,9 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     expect(loaded.recents).toEqual(paths);
     // Saves from before the setting existed keep moving to the next thread.
     expect(loaded.advanceAfterSend).toBe(true);
+    expect(loaded.inboxReviewMinutes).toBe(30);
+    expect(loaded.closeUnusedThreads).toBe(true);
+    expect(loaded.unusedThreadDays).toBe(3);
     const promoted = pushRecent(loaded.recents, "d:\\Work\\2047");
     const expected = ["d:\\Work\\2047", ...paths.slice(0, -1)];
     expect(promoted).toEqual(expected);
@@ -33,6 +36,8 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     expect(load()?.recents).toEqual(expected);
     save({ ...loaded, tabs: [], activeTabId: "", advanceAfterSend: false });
     expect(load()?.advanceAfterSend).toBe(false);
+    save({ ...loaded, tabs: [], activeTabId: "", inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7 });
+    expect(load()).toMatchObject({ inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7 });
   } finally {
     if (previous === null) storage.removeItem(key);
     else storage.setItem(key, previous);

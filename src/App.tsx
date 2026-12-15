@@ -25,7 +25,12 @@ import { useProjectAppearance } from "./hooks/useProjectAppearance";
 import { ProjectHome } from "./components/ProjectHome";
 import { uniqueProjectPaths } from "./lib/recentProjects";
 import { useInbox } from "./hooks/useInbox";
-import { inboxNavigation, inboxTransition, nextInboxThread, type InboxProcess } from "./lib/inbox";
+import { useUnusedThreadCleanup } from "./hooks/useUnusedThreadCleanup";
+import { DEFAULT_UNUSED_THREAD_DAYS, unusedThreadDays as unusedThreadDaysSetting } from "./lib/unusedThreads";
+import {
+  DEFAULT_INBOX_REVIEW_MINUTES, inboxNavigation, inboxReviewMinutes as inboxReviewMinutesSetting,
+  inboxTransition, nextInboxThread, type InboxProcess,
+} from "./lib/inbox";
 import { minimizeThread } from "./lib/minimizeThread";
 import { ThreadHeader } from "./components/ThreadHeader";
 import { WorkspaceAgentMap } from "./components/agent/subagents/WorkspaceAgentMap";
@@ -313,6 +318,9 @@ function boot() {
       customAgentUi: saved.customAgentUi,
       agentFollowupMode: saved.agentFollowupMode,
       advanceAfterSend: saved.advanceAfterSend,
+      inboxReviewMinutes: saved.inboxReviewMinutes,
+      closeUnusedThreads: saved.closeUnusedThreads,
+      unusedThreadDays: saved.unusedThreadDays,
       codexCapacityReply: saved.codexCapacityReply,
       autoApproveLockedRequests: saved.autoApproveLockedRequests,
       automaticApproval: saved.automaticApproval,
@@ -347,6 +355,9 @@ function boot() {
     customAgentUi: agentUiPreferences(),
     agentFollowupMode: "queue" as const,
     advanceAfterSend: true,
+    inboxReviewMinutes: DEFAULT_INBOX_REVIEW_MINUTES,
+    closeUnusedThreads: true,
+    unusedThreadDays: DEFAULT_UNUSED_THREAD_DAYS,
     codexCapacityReply: codexCapacityReplySettings(),
     autoApproveLockedRequests: false,
     automaticApproval: automaticApprovalSetting(),
@@ -400,6 +411,9 @@ export default function App() {
   const [advanceAfterSend, setAdvanceAfterSend] = useState(initial.advanceAfterSend);
   const advanceAfterSendRef = useRef(advanceAfterSend);
   advanceAfterSendRef.current = advanceAfterSend;
+  const [inboxReviewMinutes, setInboxReviewMinutes] = useState(initial.inboxReviewMinutes);
+  const [closeUnusedThreads, setCloseUnusedThreads] = useState(initial.closeUnusedThreads);
+  const [unusedThreadDays, setUnusedThreadDays] = useState(initial.unusedThreadDays);
   const [codexCapacityReply, setCodexCapacityReply] = useState(initial.codexCapacityReply);
   const [autoApproveLockedRequests, setAutoApproveLockedRequests] = useState(
     initial.autoApproveLockedRequests,
@@ -554,7 +568,7 @@ export default function App() {
   const {
     reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
     mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
-  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds);
+  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -2361,6 +2375,19 @@ export default function App() {
     [removeThreads],
   );
 
+  // Close threads where nothing was ever sent once they sit unused for the
+  // configured number of days. Inbox items and scheduled sends stay open.
+  useUnusedThreadCleanup({
+    tabs, active: activeTerm, enabled: closeUnusedThreads, days: unusedThreadDays,
+    keep: () => {
+      const keep = new Set([...unreadTermIdsRef.current, ...mobileView.current.reviews.keys()]);
+      for (const [term, sends] of timedSendsRef.current) if (sends.length) keep.add(term);
+      for (const [source, send] of scheduledSendsRef.current) keep.add(source).add(send.targetTermId);
+      return keep;
+    },
+    close: closing => removeThreads(closing, false),
+  });
+
   const pinTab = useCallback((tabId: string) => {
     setTabs((prev) => {
       const index = prev.findIndex((t) => t.id === tabId);
@@ -2890,6 +2917,9 @@ export default function App() {
       customAgentUi,
       agentFollowupMode,
       advanceAfterSend,
+      inboxReviewMinutes,
+      closeUnusedThreads,
+      unusedThreadDays,
       codexCapacityReply,
       autoApproveLockedRequests,
       automaticApproval,
@@ -2918,6 +2948,9 @@ export default function App() {
     customAgentUi,
     agentFollowupMode,
     advanceAfterSend,
+    inboxReviewMinutes,
+    closeUnusedThreads,
+    unusedThreadDays,
     codexCapacityReply,
     autoApproveLockedRequests,
     automaticApproval,
@@ -3835,7 +3868,8 @@ export default function App() {
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
             highlighted={highlightedAgentTermId} onRename={(id, title) => updateTab(id, t => ({ ...t, title }))}
-            unread={unreadTermIds} reviews={reviews} inboxOrder={inboxOrder} working={workingAgentTermIds}
+            unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
+            inboxOrder={inboxOrder} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
@@ -3895,6 +3929,9 @@ export default function App() {
                 customAgentUi={customAgentUi}
                 agentFollowupMode={agentFollowupMode}
                 advanceAfterSend={advanceAfterSend}
+                inboxReviewMinutes={inboxReviewMinutes}
+                closeUnusedThreads={closeUnusedThreads}
+                unusedThreadDays={unusedThreadDays}
                 codexCapacityReply={codexCapacityReply}
                 autoApproveLockedRequests={autoApproveLockedRequests}
                 automaticApproval={automaticApproval}
@@ -3922,6 +3959,9 @@ export default function App() {
                   setAgentFollowupMode(mode);
                 }}
                 onToggleAdvanceAfterSend={() => setAdvanceAfterSend((enabled) => !enabled)}
+                onInboxReviewMinutes={(minutes) => setInboxReviewMinutes(inboxReviewMinutesSetting(minutes))}
+                onToggleCloseUnusedThreads={() => setCloseUnusedThreads((enabled) => !enabled)}
+                onUnusedThreadDays={(days) => setUnusedThreadDays(unusedThreadDaysSetting(days))}
                 onAutoApproveLockedRequests={setAutoApproveLockedRequests}
                 onAutomaticApproval={(setting) => {
                   automaticApprovalRef.current = setting;

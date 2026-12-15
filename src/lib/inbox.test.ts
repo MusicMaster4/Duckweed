@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import {
   inboxNavigation, inboxRows, inboxRowsToSave, inboxTransition, nextInboxThread,
-  restoreInbox, reviewWindow, updateReviews, type InboxProcess,
+  inboxReviewMinutes, restoreInbox, reviewRemaining, reviewWindow, stepInboxMinutes, updateReviews,
+  type InboxProcess,
 } from "./inbox";
 import { inFilter, type Thread } from "./threads";
 import type { Tab } from "./types";
@@ -121,4 +122,37 @@ test("invalid or contradictory receipts cannot acknowledge an unread completion"
   expect(restored.reviews.size).toBe(0);
   expect(restored.readSeqs.size).toBe(0);
   expect(restored.completionSeqs.size).toBe(1);
+});
+
+test("the Inbox review window follows the configured length", () => {
+  const span = 10 * 60_000;
+  const away = updateReviews(new Map([["a", Infinity]]), null, 1000, span);
+  expect(away.get("a")).toBe(1000 + span);
+  // Shortening the setting also shortens clocks that are already running.
+  const long = new Map([["a", 1000 + reviewWindow], ["b", Infinity]]);
+  const shorter = updateReviews(long, "b", 1000, span);
+  expect(shorter.get("a")).toBe(1000 + span);
+  expect(shorter.get("b")).toBe(Infinity);
+  const raw = JSON.stringify({ rows: [{ term: "a", unread: false, reviewUntil: 1000 + reviewWindow }] });
+  expect(restoreInbox(raw, ["a"], 1000, span).reviews.get("a")).toBe(1000 + span);
+});
+
+test("the Inbox timer drains from full to empty", () => {
+  const span = 30 * 60_000;
+  expect(reviewRemaining(Infinity, 0, span)).toBe(1);
+  expect(reviewRemaining(span, 0, span)).toBe(1);
+  expect(reviewRemaining(span, span / 2, span)).toBe(0.5);
+  expect(reviewRemaining(span, span * 2, span)).toBe(0);
+  expect(reviewRemaining(span * 3, 0, span)).toBe(1);
+});
+
+test("Inbox minutes are clamped and step through common durations", () => {
+  expect(inboxReviewMinutes(undefined)).toBe(30);
+  expect(inboxReviewMinutes(1)).toBe(5);
+  expect(inboxReviewMinutes(99_999)).toBe(1440);
+  expect(stepInboxMinutes(30, 1)).toBe(45);
+  expect(stepInboxMinutes(30, -1)).toBe(20);
+  expect(stepInboxMinutes(5, -1)).toBe(5);
+  expect(stepInboxMinutes(1440, 1)).toBe(1440);
+  expect(stepInboxMinutes(37, 1)).toBe(45);
 });

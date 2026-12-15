@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
-import { inboxRows } from "../lib/inbox";
+import { inboxRows, reviewRemaining } from "../lib/inbox";
 import { useThreads, type ThreadSource } from "../hooks/useThreads";
 import * as bus from "../lib/bus";
 import { matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
@@ -16,6 +16,8 @@ import "./ThreadSidebar.css";
 
 interface Props extends ThreadSource {
   inboxOrder: MutableRefObject<readonly string[] | null>;
+  /** How long a read thread stays in the Inbox after you leave it. */
+  reviewMs: number;
   projects: ProjectControls;
   active: string | null;
   highlighted: string | null;
@@ -46,6 +48,33 @@ function stateText(row: Thread) {
   if (row.status === "exited") return "Exited";
   if (row.unread) return "";
   return timeAgo(row.at).replace("just now", "").replace(" ago", "");
+}
+
+function minutesLeft(ms: number) {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+// Countdown for a read Inbox thread. It starts full when you leave the
+// thread and drains until the thread leaves the Inbox.
+function InboxTimer({ until, span }: { until: number; span: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!Number.isFinite(until)) return;
+    setNow(Date.now());
+    const step = Math.min(15_000, Math.max(1000, span / 200));
+    const timer = window.setInterval(() => setNow(Date.now()), step);
+    return () => window.clearInterval(timer);
+  }, [until, span]);
+  const remaining = reviewRemaining(until, now, span);
+  const label = Number.isFinite(until)
+    ? `Leaves the Inbox in ${minutesLeft(until - now)}`
+    : `Leaves the Inbox ${minutesLeft(span)} after you close it`;
+  return <span className="thread-inbox-timer" role="img" aria-label={label} title={label}
+    style={{ "--remaining": remaining } as CSSProperties} />;
 }
 
 function reveal(termId: string) {
@@ -179,7 +208,7 @@ export function ThreadSidebar(props: Props) {
       <div className="thread-filters">
         {filters.map(name => (
           <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}
-            title={name === "Inbox" ? "Approvals, errors and completed threads. Read threads stay for 30 minutes after you leave." : undefined}>
+            title={name === "Inbox" ? `Approvals, errors and completed threads. Read threads stay for ${minutesLeft(props.reviewMs)} after you leave.` : undefined}>
             {name}{!!counts[name] && <i>{counts[name]}</i>}
           </button>
         ))}
@@ -223,7 +252,9 @@ export function ThreadSidebar(props: Props) {
               </div>
               {expanded && group.map(row => {
                 const active = row.term === props.active;
-                const status = stateText(row);
+                const until = props.reviews?.get(row.term);
+                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle";
+                const status = timer ? "" : stateText(row);
                 const description = row.unread ? `${status || "Completed"}, unread` : status;
                 const scheduled = inFilter(row, "Scheduled");
                 const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
@@ -257,6 +288,7 @@ export function ThreadSidebar(props: Props) {
                       </span>
                       <span className="thread-row-state">
                         {scheduled && <ThreadIcon name="clock" />}{status}
+                        {timer && <InboxTimer until={until} span={props.reviewMs} />}
                       </span>
                     </button>
                     <div className="thread-row-actions">

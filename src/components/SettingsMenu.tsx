@@ -19,6 +19,8 @@ import { AGENTS, AGENT_IDS } from "../lib/agents/catalog";
 import type { AgentUiPreferences } from "../lib/agents/uiPreferences";
 import type { CodexCapacityReplySettings } from "../lib/agents/capacityReply";
 import type { Channel } from "../lib/version";
+import { MAX_INBOX_REVIEW_MINUTES, MIN_INBOX_REVIEW_MINUTES, stepInboxMinutes } from "../lib/inbox";
+import { MAX_UNUSED_THREAD_DAYS, MIN_UNUSED_THREAD_DAYS } from "../lib/unusedThreads";
 
 interface Props {
   /** False while the settings tab exists but another tab is selected. */
@@ -40,6 +42,11 @@ interface Props {
   agentFollowupMode: AgentFollowupMode;
   /** Minimize a thread after sending and open the next Inbox thread. */
   advanceAfterSend: boolean;
+  /** Minutes a read thread stays in the Inbox after you leave it. */
+  inboxReviewMinutes: number;
+  /** Close threads where nothing was sent after this many idle days. */
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -61,6 +68,9 @@ interface Props {
   onToggleCustomAgentUi: (agent: AgentId) => void;
   onAgentFollowupMode: (mode: AgentFollowupMode) => void;
   onToggleAdvanceAfterSend: () => void;
+  onInboxReviewMinutes: (minutes: number) => void;
+  onToggleCloseUnusedThreads: () => void;
+  onUnusedThreadDays: (days: number) => void;
   onCodexCapacityReply: (settings: CodexCapacityReplySettings) => void;
   onAutoApproveLockedRequests: (enabled: boolean) => void;
   onAutomaticApproval: (setting: AutomaticApproval) => void;
@@ -178,6 +188,9 @@ export function SettingsMenu({
   customAgentUi,
   agentFollowupMode,
   advanceAfterSend,
+  inboxReviewMinutes,
+  closeUnusedThreads,
+  unusedThreadDays,
   codexCapacityReply,
   autoApproveLockedRequests,
   automaticApproval,
@@ -198,6 +211,9 @@ export function SettingsMenu({
   onToggleCustomAgentUi,
   onAgentFollowupMode,
   onToggleAdvanceAfterSend,
+  onInboxReviewMinutes,
+  onToggleCloseUnusedThreads,
+  onUnusedThreadDays,
   onCodexCapacityReply,
   onAutoApproveLockedRequests,
   onAutomaticApproval,
@@ -261,6 +277,12 @@ export function SettingsMenu({
   const advanceAfterSendHit = matches(
     "move to next thread after sending enter send minimize inbox advance stay same thread",
   );
+  const inboxReviewHit = matches(
+    "inbox read threads stay minutes timer remove leave review window pie countdown",
+  );
+  const unusedThreadsHit = matches(
+    "close unused threads automatically empty idle days never sent message cleanup inactive",
+  );
   const capacityReplyHit = matches("codex automatic capacity reply retry message selected model is at capacity continue two seconds");
   const showAppearance =
     (section === "General" || section === "Appearance" || searching) &&
@@ -286,7 +308,7 @@ export function SettingsMenu({
   const showAgents =
     (section === "General" || section === "Agents" || searching) &&
     (agentUiHit || AGENT_IDS.some(agentUiAgentHit) || capacityReplyHit || automaticApprovalHit ||
-      advanceAfterSendHit ||
+      advanceAfterSendHit || inboxReviewHit || unusedThreadsHit ||
       matches(
         "active turn messages follow-up queue steer send now alt shift enter agent delivery",
       ) ||
@@ -726,6 +748,80 @@ export function SettingsMenu({
                   </span>
                   <SettingsToggle enabled={advanceAfterSend} />
                 </button>
+              )}
+              {inboxReviewHit && (
+                <div className="settings-row">
+                  <span className="settings-copy">
+                    <strong>Keep read threads in Inbox</strong>
+                    <span>
+                      After you leave a read thread, a timer shows how long it stays before
+                      leaving the Inbox
+                    </span>
+                  </span>
+                  <div className="settings-stepper wellbeing-stepper">
+                    <button
+                      type="button"
+                      aria-label="Decrease Inbox time"
+                      disabled={inboxReviewMinutes <= MIN_INBOX_REVIEW_MINUTES}
+                      onClick={() => onInboxReviewMinutes(stepInboxMinutes(inboxReviewMinutes, -1))}
+                    >
+                      −
+                    </button>
+                    <span>{formatDailyLimit(inboxReviewMinutes)}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase Inbox time"
+                      disabled={inboxReviewMinutes >= MAX_INBOX_REVIEW_MINUTES}
+                      onClick={() => onInboxReviewMinutes(stepInboxMinutes(inboxReviewMinutes, 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+              {unusedThreadsHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={closeUnusedThreads}
+                  onClick={onToggleCloseUnusedThreads}
+                >
+                  <span className="settings-copy">
+                    <strong>Close unused threads</strong>
+                    <span>
+                      Close open threads where you never sent a message after they sit idle.
+                      Pinned, scheduled and Inbox threads stay open
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={closeUnusedThreads} />
+                </button>
+              )}
+              {unusedThreadsHit && (
+                <div className={`settings-row${closeUnusedThreads ? "" : " is-disabled"}`}>
+                  <span className="settings-copy">
+                    <strong>Unused for</strong>
+                    <span>Days without use before an empty thread closes</span>
+                  </span>
+                  <div className="settings-stepper wellbeing-stepper">
+                    <button
+                      type="button"
+                      aria-label="Decrease unused thread days"
+                      disabled={!closeUnusedThreads || unusedThreadDays <= MIN_UNUSED_THREAD_DAYS}
+                      onClick={() => onUnusedThreadDays(unusedThreadDays - 1)}
+                    >
+                      −
+                    </button>
+                    <span>{unusedThreadDays === 1 ? "1 day" : `${unusedThreadDays} days`}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase unused thread days"
+                      disabled={!closeUnusedThreads || unusedThreadDays >= MAX_UNUSED_THREAD_DAYS}
+                      onClick={() => onUnusedThreadDays(unusedThreadDays + 1)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
               )}
               {automaticApprovalHit && (
                 <button type="button" className="settings-row settings-action"

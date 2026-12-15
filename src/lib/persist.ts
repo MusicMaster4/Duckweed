@@ -9,6 +9,8 @@ import { agentUiPreferences, type AgentUiPreferences } from "./agents/uiPreferen
 import { codexCapacityReplySettings, type CodexCapacityReplySettings } from "./agents/capacityReply";
 
 import { automaticApprovalSetting, type AutomaticApproval } from "./agents/automaticApproval";
+import { inboxReviewMinutes } from "./inbox";
+import { unusedThreadDays } from "./unusedThreads";
 
 const KEY = "duckweed:state:v1";
 export const DEFAULT_TOOLS_WIDTH = 260;
@@ -65,6 +67,11 @@ export interface Persisted {
    * Inbox thread. When off, the sent thread stays selected.
    */
   advanceAfterSend: boolean;
+  /** Minutes a read thread stays in the Inbox after you leave it. */
+  inboxReviewMinutes: number;
+  /** Close threads where nothing was ever sent after `unusedThreadDays` idle days. */
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
   codexCapacityReply: CodexCapacityReplySettings;
   /**
    * Approve agent permission requests while the daily usage lockout is active.
@@ -163,6 +170,9 @@ export function load(): Persisted | null {
       agentFollowupMode: parsed.agentFollowupMode === "steer" ? "steer" : "queue",
       // Default on: older saves keep the move-to-next-thread behavior.
       advanceAfterSend: parsed.advanceAfterSend !== false,
+      inboxReviewMinutes: inboxReviewMinutes(parsed.inboxReviewMinutes),
+      closeUnusedThreads: parsed.closeUnusedThreads !== false,
+      unusedThreadDays: unusedThreadDays(parsed.unusedThreadDays),
       codexCapacityReply: codexCapacityReplySettings(parsed.codexCapacityReply),
       // Never infer consent from an older save.
       autoApproveLockedRequests: parsed.autoApproveLockedRequests === true,
@@ -193,6 +203,9 @@ export function save(state: {
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
   advanceAfterSend: boolean;
+  inboxReviewMinutes: number;
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -218,6 +231,9 @@ export function save(state: {
       customAgentUi: state.customAgentUi,
       agentFollowupMode: state.agentFollowupMode,
       advanceAfterSend: state.advanceAfterSend,
+      inboxReviewMinutes: inboxReviewMinutes(state.inboxReviewMinutes),
+      closeUnusedThreads: state.closeUnusedThreads,
+      unusedThreadDays: unusedThreadDays(state.unusedThreadDays),
       codexCapacityReply: state.codexCapacityReply,
       autoApproveLockedRequests: state.autoApproveLockedRequests,
       automaticApproval: automaticApprovalSetting(state.automaticApproval),

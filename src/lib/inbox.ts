@@ -18,7 +18,26 @@ export function inboxTransition(previous: InboxProcess, current: InboxProcess,
   return "none";
 }
 
-export const reviewWindow = 30 * 60_000;
+export const DEFAULT_INBOX_REVIEW_MINUTES = 30;
+export const MIN_INBOX_REVIEW_MINUTES = 5;
+export const MAX_INBOX_REVIEW_MINUTES = 24 * 60;
+export const reviewWindow = DEFAULT_INBOX_REVIEW_MINUTES * 60_000;
+
+export function inboxReviewMinutes(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_INBOX_REVIEW_MINUTES;
+  return Math.min(MAX_INBOX_REVIEW_MINUTES, Math.max(MIN_INBOX_REVIEW_MINUTES, Math.round(value)));
+}
+
+const INBOX_MINUTE_STEPS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440];
+
+// Settings steps through common durations instead of single minutes.
+export function stepInboxMinutes(minutes: number, direction: 1 | -1) {
+  const next = direction > 0
+    ? INBOX_MINUTE_STEPS.find(step => step > minutes)
+    : [...INBOX_MINUTE_STEPS].reverse().find(step => step < minutes);
+  return next ?? minutes;
+}
+
 export type InboxReviews = ReadonlyMap<string, number>;
 
 export interface InboxSnapshot {
@@ -31,14 +50,15 @@ export interface InboxSnapshot {
 
 // Persist only live thread identities and receipt metadata. A reviewed thread
 // left open at shutdown gets a real deadline, never JSON's null for Infinity.
-export function inboxRowsToSave(terms: readonly string[], state: InboxSnapshot, now: number) {
+export function inboxRowsToSave(terms: readonly string[], state: InboxSnapshot, now: number,
+  span = reviewWindow) {
   const rows = [];
   for (const term of terms) {
     const unread = state.unread.has(term);
     const seq = state.completionSeqs.get(term);
     const read = state.readSeqs.get(term);
     const until = state.reviews.get(term) ?? 0;
-    const reviewUntil = !unread && until > now ? Math.min(until, now + reviewWindow) : undefined;
+    const reviewUntil = !unread && until > now ? Math.min(until, now + span) : undefined;
     if (unread || reviewUntil || seq) {
       rows.push({ term, unread, seq, read, reviewUntil, attention: state.attention.has(term) || undefined });
     }
@@ -46,7 +66,8 @@ export function inboxRowsToSave(terms: readonly string[], state: InboxSnapshot, 
   return rows;
 }
 
-export function restoreInbox(raw: string | null, terms: readonly string[], now: number): InboxSnapshot {
+export function restoreInbox(raw: string | null, terms: readonly string[], now: number,
+  span = reviewWindow): InboxSnapshot {
   const live = new Set(terms);
   const reviews = new Map<string, number>();
   const result: InboxSnapshot = {
@@ -67,7 +88,7 @@ export function restoreInbox(raw: string | null, terms: readonly string[], now: 
       }
       if (unread === true) result.unread.add(term);
       else if (Number.isSafeInteger(reviewUntil) && reviewUntil > now) {
-        reviews.set(term, Math.min(reviewUntil, now + reviewWindow));
+        reviews.set(term, Math.min(reviewUntil, now + span));
       }
       if (attention === true && (result.unread.has(term) || reviews.has(term))) result.attention.add(term);
     }
@@ -77,7 +98,9 @@ export function restoreInbox(raw: string | null, terms: readonly string[], now: 
 
 // The active review has no deadline. Start its clock on departure, reset it on
 // re-entry, and let the next completion replace it with a fresh unread item.
-export function updateReviews(reviews: InboxReviews, active: string | null, now: number): InboxReviews {
+// A shorter window from Settings also shortens clocks that are already running.
+export function updateReviews(reviews: InboxReviews, active: string | null, now: number,
+  span = reviewWindow): InboxReviews {
   let next: Map<string, number> | undefined;
   for (const [term, until] of reviews) {
     if (until <= now) {
@@ -85,10 +108,20 @@ export function updateReviews(reviews: InboxReviews, active: string | null, now:
     } else if (term === active && until !== Infinity) {
       (next ??= new Map(reviews)).set(term, Infinity);
     } else if (term !== active && until === Infinity) {
-      (next ??= new Map(reviews)).set(term, now + reviewWindow);
+      (next ??= new Map(reviews)).set(term, now + span);
+    } else if (term !== active && until > now + span) {
+      (next ??= new Map(reviews)).set(term, now + span);
     }
   }
   return next ?? reviews;
+}
+
+// Share of the review window still left, from 1 (just left) down to 0.
+// The thread being read has no deadline yet, so its clock stays full.
+export function reviewRemaining(until: number, now: number, span = reviewWindow) {
+  if (!(span > 0)) return 0;
+  if (until === Infinity) return 1;
+  return Math.min(1, Math.max(0, (until - now) / span));
 }
 
 // New arrivals join the end of the list (or their project group). Opening
