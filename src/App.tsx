@@ -2286,7 +2286,10 @@ export default function App() {
     const schedules = [...terms].reduce((n, term) => n + (timedSendsRef.current.get(term)?.length ?? 0), 0)
       + [...scheduledSendsRef.current].filter(([source, send]) => terms.has(source) || terms.has(send.targetTermId)).length;
     const count = closing.length;
-    const ok = await confirmCloseRunning({
+    // Only ask when closing would interrupt something: a working agent or
+    // subagent, a busy shell, a linked schedule, or a pinned thread.
+    const busy = await terminals.anyHasCloseBlockingWork([...terms]);
+    const ok = !busy && !schedules && !pinned ? true : await confirmCloseRunning({
       title: "Close " + appearance.name(path) + "?",
       message: [
         "Close " + count + (count === 1 ? " thread" : " threads") +
