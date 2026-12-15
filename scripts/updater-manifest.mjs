@@ -26,16 +26,26 @@ const LINUX_ARTIFACT = /\.AppImage(?:\.tar\.gz)?$/;
 const DEB_ARTIFACT = /\.deb$/;
 const MACOS_ARTIFACT = /\.app\.tar\.gz$/;
 
+/**
+ * macOS release builds are paused. Flip this back to true together with the
+ * macOS entry in .github/workflows/release.yml to require them again.
+ */
+export const MACOS_RELEASES_ENABLED = false;
+
+const MACOS_PLATFORMS = [
+  "darwin-x86_64",
+  "darwin-x86_64-app",
+  "darwin-aarch64",
+  "darwin-aarch64-app",
+];
+
 export const REQUIRED_PLATFORMS = [
   "windows-x86_64",
   "windows-x86_64-nsis",
   "linux-x86_64",
   "linux-x86_64-appimage",
   "linux-x86_64-deb",
-  "darwin-x86_64",
-  "darwin-x86_64-app",
-  "darwin-aarch64",
-  "darwin-aarch64-app",
+  ...(MACOS_RELEASES_ENABLED ? MACOS_PLATFORMS : []),
 ];
 
 export function downloadUrl(repo, tag, assetName) {

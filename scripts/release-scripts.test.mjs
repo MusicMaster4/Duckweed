@@ -11,6 +11,7 @@ import {
 } from "./apply-version.mjs";
 import { parseArgs as parseVersionArgs } from "./release-version.mjs";
 import {
+  MACOS_RELEASES_ENABLED,
   REQUIRED_PLATFORMS,
   buildManifest,
   collectAssets,
@@ -186,6 +187,19 @@ describe("updater manifest", () => {
     expect(manifest.platforms["windows-x86_64-nsis"]).toEqual(manifest.platforms["windows-x86_64"]);
     expect(REQUIRED_PLATFORMS.every((platform) => manifest.platforms[platform])).toBe(true);
     expect(Date.parse(manifest.pub_date)).not.toBeNaN();
+  });
+
+  test("a release without macOS artifacts still publishes while macOS builds are paused", () => {
+    const withoutMac = assets.filter((asset) => !asset.name.endsWith(".app.tar.gz"));
+    if (MACOS_RELEASES_ENABLED) {
+      expect(() => buildManifest({ version: "1.2.3", repo: REPO, tag: "v1.2.3", assets: withoutMac }))
+        .toThrow("darwin");
+      return;
+    }
+    const manifest = buildManifest({ version: "1.2.3", repo: REPO, tag: "v1.2.3", assets: withoutMac });
+    expect(manifest.platforms["windows-x86_64"]).toBeDefined();
+    expect(manifest.platforms["darwin-aarch64"]).toBeUndefined();
+    expect(REQUIRED_PLATFORMS.some((platform) => platform.startsWith("darwin"))).toBe(false);
   });
 
   test("beta manifests carry the beta version, so only beta installs accept them", () => {

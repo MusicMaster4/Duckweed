@@ -40,7 +40,8 @@ jobs:
       matrix:
         os:
           - ubuntu-22.04
-          - macos-15-intel
+          # Paused with the macOS release build. See release.yml.
+          # - macos-15-intel
           - windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BETA_POINTER_TAG, endpointFor } from "./apply-version.mjs";
+import { MACOS_RELEASES_ENABLED } from "./updater-manifest.mjs";
 import { channelForBranch, channelOf } from "../src/lib/version.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -144,7 +145,10 @@ describe("the build job", () => {
   const matrix = build.strategy.matrix.include;
 
   test("builds each supported native package on the right runner", () => {
-    expect(matrix.map((entry) => entry.platform).sort()).toEqual(["linux", "macos", "windows"]);
+    // macOS is paused. See MACOS_RELEASES_ENABLED in scripts/updater-manifest.mjs.
+    expect(matrix.map((entry) => entry.platform).sort()).toEqual(
+      MACOS_RELEASES_ENABLED ? ["linux", "macos", "windows"] : ["linux", "windows"],
+    );
     expect(matrix.find((entry) => entry.platform === "windows")).toMatchObject({
       runner: "windows-latest",
       bundles: "nsis",
@@ -153,12 +157,14 @@ describe("the build job", () => {
       runner: "ubuntu-22.04",
       bundles: "deb,appimage",
     });
-    expect(matrix.find((entry) => entry.platform === "macos")).toMatchObject({
-      runner: "macos-15-intel",
-      // app produces the updater archive; dmg is the installable image.
-      bundles: "app,dmg",
-      target_args: "--target universal-apple-darwin",
-    });
+    if (MACOS_RELEASES_ENABLED) {
+      expect(matrix.find((entry) => entry.platform === "macos")).toMatchObject({
+        runner: "macos-15-intel",
+        // app produces the updater archive; dmg is the installable image.
+        bundles: "app,dmg",
+        target_args: "--target universal-apple-darwin",
+      });
+    }
     expect(build["runs-on"]).toContain("matrix.runner");
     expect(build.strategy["fail-fast"]).toBe(false);
   });
@@ -276,9 +282,11 @@ describe("CI workflow", () => {
     expect(commands).toContain("cargo check --locked --manifest-path src-tauri/Cargo.toml");
   });
 
-  test("compiles the Rust backend on Linux, macOS, and Windows", () => {
+  test("compiles the Rust backend on every released desktop platform", () => {
     const rust = ci.jobs.rust;
-    expect(rust.strategy.matrix.os).toEqual(["ubuntu-22.04", "macos-15-intel", "windows-latest"]);
+    expect(rust.strategy.matrix.os).toEqual(MACOS_RELEASES_ENABLED
+      ? ["ubuntu-22.04", "macos-15-intel", "windows-latest"]
+      : ["ubuntu-22.04", "windows-latest"]);
     expect(rust.strategy["fail-fast"]).toBe(false);
     const linuxDeps = rust.steps.find((step) => step.if?.includes("ubuntu-22.04"));
     expect(linuxDeps.run).toContain("libwebkit2gtk-4.1-dev");
