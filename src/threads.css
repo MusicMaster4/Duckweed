@@ -323,7 +323,7 @@
 .thread-view .agent-composer {
   border: 0;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--text) 6%, var(--bg-pane));
+  background: var(--composer-bg);
   padding: 8px;
 }
 .thread-view .agent-composer-input, .thread-view .agent-composer-mirror { border: 0; }

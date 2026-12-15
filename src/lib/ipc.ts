@@ -16,6 +16,8 @@ import type {
 
 export const listShells = () => invoke<ShellInfo[]>("list_shells");
 export const homeDir = () => invoke<string>("home_dir");
+/** Duckweed's scratch folder for quick terminals, created on demand. */
+export const experimentsDir = () => invoke<string>("experiments_dir");
 export const createWorktree = (path: string, name: string) =>
   invoke<ProjectInfo>("git_create_worktree", { path, name });
 export const projectInfo = (path: string) => invoke<ProjectInfo>("project_info", { path });

@@ -95,6 +95,7 @@ import * as suggestFeedback from "./lib/suggestFeedback";
 import { observeDesktopActivity } from "./lib/desktopActivity";
 import {
   createWorktree,
+  experimentsDir,
   frontendReady,
   agentAutomaticApproval,
   listShells,
@@ -2597,6 +2598,17 @@ export default function App() {
     });
   }
 
+  /**
+   * A plain shell in Duckweed's own scratch folder. The folder is an ordinary
+   * project, so repeated clicks add terminals under the same sidebar entry.
+   */
+  function openQuickTerminal() {
+    if (opening.current || dailyLockedRef.current) return;
+    setSettingsActive(false);
+    setThreadError(null);
+    void experimentsDir().then(path => openDirect({ path, agent: null })).catch(reportOpenError);
+  }
+
   useEffect(() => {
     const offOpen = bus.on("thread:open", request => {
       if (dailyLockedRef.current || settingsActiveRef.current) return;
@@ -3804,6 +3816,7 @@ export default function App() {
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
+            onQuickTerminal={openQuickTerminal}
             onCommands={() => setPaletteOpen(true)}
             onPower={() => { setSettingsActive(false); setToolsSection("power"); setToolsOpen(true); }}
             power={powerScheduleActive} schedule={scheduleTimedSend} onCancel={cancelTimedSend} onCancelAfter={cancelSchedule} />

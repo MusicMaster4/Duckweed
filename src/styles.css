@@ -40,6 +40,11 @@
      line up as one continuous seam instead of a step. Includes the 3px rule. */
   --composer-h: 67px;
 
+  /* The thread composer's fill, and the sidebar project cards derived from it
+     (10% lighter) so they stand apart from the conversation pane. */
+  --composer-bg: color-mix(in srgb, var(--text) 6%, var(--bg-pane));
+  --thread-card-bg: color-mix(in srgb, var(--composer-bg) 90%, white);
+
   --radius: 9px;
   --titlebar-h: 48px;
   --status-h: 24px;
