@@ -60,6 +60,11 @@ export interface Persisted {
   customAgentUi: AgentUiPreferences;
   /** Default delivery for messages submitted while an agent turn is active. */
   agentFollowupMode: AgentFollowupMode;
+  /**
+   * After sending a message in an agent thread, minimize it and open the next
+   * Inbox thread. When off, the sent thread stays selected.
+   */
+  advanceAfterSend: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   /**
    * Approve agent permission requests while the daily usage lockout is active.
@@ -156,6 +161,8 @@ export function load(): Persisted | null {
       // Older saves used one boolean for all harnesses.
       customAgentUi: agentUiPreferences(parsed.customAgentUi),
       agentFollowupMode: parsed.agentFollowupMode === "steer" ? "steer" : "queue",
+      // Default on: older saves keep the move-to-next-thread behavior.
+      advanceAfterSend: parsed.advanceAfterSend !== false,
       codexCapacityReply: codexCapacityReplySettings(parsed.codexCapacityReply),
       // Never infer consent from an older save.
       autoApproveLockedRequests: parsed.autoApproveLockedRequests === true,
@@ -185,6 +192,7 @@ export function save(state: {
   tintWorkspaceWithTabColor: boolean;
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
+  advanceAfterSend: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -209,6 +217,7 @@ export function save(state: {
       tintWorkspaceWithTabColor: state.tintWorkspaceWithTabColor,
       customAgentUi: state.customAgentUi,
       agentFollowupMode: state.agentFollowupMode,
+      advanceAfterSend: state.advanceAfterSend,
       codexCapacityReply: state.codexCapacityReply,
       autoApproveLockedRequests: state.autoApproveLockedRequests,
       automaticApproval: automaticApprovalSetting(state.automaticApproval),

@@ -38,6 +38,8 @@ interface Props {
   /** Draw Duckweed's own interface for enabled coding-agent CLIs. */
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
+  /** Minimize a thread after sending and open the next Inbox thread. */
+  advanceAfterSend: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -58,6 +60,7 @@ interface Props {
   onDailyLimitMinutes: (minutes: number) => void;
   onToggleCustomAgentUi: (agent: AgentId) => void;
   onAgentFollowupMode: (mode: AgentFollowupMode) => void;
+  onToggleAdvanceAfterSend: () => void;
   onCodexCapacityReply: (settings: CodexCapacityReplySettings) => void;
   onAutoApproveLockedRequests: (enabled: boolean) => void;
   onAutomaticApproval: (setting: AutomaticApproval) => void;
@@ -174,6 +177,7 @@ export function SettingsMenu({
   openAgentCount,
   customAgentUi,
   agentFollowupMode,
+  advanceAfterSend,
   codexCapacityReply,
   autoApproveLockedRequests,
   automaticApproval,
@@ -193,6 +197,7 @@ export function SettingsMenu({
   onDailyLimitMinutes,
   onToggleCustomAgentUi,
   onAgentFollowupMode,
+  onToggleAdvanceAfterSend,
   onCodexCapacityReply,
   onAutoApproveLockedRequests,
   onAutomaticApproval,
@@ -253,6 +258,9 @@ export function SettingsMenu({
   const agentUiAgentHit = (agent: AgentId) =>
     matches(`${AGENTS[agent].label} ${AGENTS[agent].binaries.join(" ")}`);
   const automaticApprovalHit = matches("automatically allow everything automatic approvals permissions agents danger hour hours until disabled");
+  const advanceAfterSendHit = matches(
+    "move to next thread after sending enter send minimize inbox advance stay same thread",
+  );
   const capacityReplyHit = matches("codex automatic capacity reply retry message selected model is at capacity continue two seconds");
   const showAppearance =
     (section === "General" || section === "Appearance" || searching) &&
@@ -278,6 +286,7 @@ export function SettingsMenu({
   const showAgents =
     (section === "General" || section === "Agents" || searching) &&
     (agentUiHit || AGENT_IDS.some(agentUiAgentHit) || capacityReplyHit || automaticApprovalHit ||
+      advanceAfterSendHit ||
       matches(
         "active turn messages follow-up queue steer send now alt shift enter agent delivery",
       ) ||
@@ -699,6 +708,24 @@ export function SettingsMenu({
                     <option value="steer">Steer immediately</option>
                   </select>
                 </label>
+              )}
+              {advanceAfterSendHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={advanceAfterSend}
+                  onClick={onToggleAdvanceAfterSend}
+                >
+                  <span className="settings-copy">
+                    <strong>Move to next thread after sending</strong>
+                    <span>
+                      {advanceAfterSend
+                        ? "Pressing Enter minimizes the thread and opens the next one in your Inbox"
+                        : "Pressing Enter sends the message and keeps you in the same thread"}
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={advanceAfterSend} />
+                </button>
               )}
               {automaticApprovalHit && (
                 <button type="button" className="settings-row settings-action"

@@ -310,6 +310,7 @@ function boot() {
       tintWorkspaceWithTabColor: saved.tintWorkspaceWithTabColor,
       customAgentUi: saved.customAgentUi,
       agentFollowupMode: saved.agentFollowupMode,
+      advanceAfterSend: saved.advanceAfterSend,
       codexCapacityReply: saved.codexCapacityReply,
       autoApproveLockedRequests: saved.autoApproveLockedRequests,
       automaticApproval: saved.automaticApproval,
@@ -343,6 +344,7 @@ function boot() {
     tintWorkspaceWithTabColor: false,
     customAgentUi: agentUiPreferences(),
     agentFollowupMode: "queue" as const,
+    advanceAfterSend: true,
     codexCapacityReply: codexCapacityReplySettings(),
     autoApproveLockedRequests: false,
     automaticApproval: automaticApprovalSetting(),
@@ -393,6 +395,9 @@ export default function App() {
   );
   const [customAgentUi, setCustomAgentUi] = useState(initial.customAgentUi);
   const [agentFollowupMode, setAgentFollowupMode] = useState(initial.agentFollowupMode);
+  const [advanceAfterSend, setAdvanceAfterSend] = useState(initial.advanceAfterSend);
+  const advanceAfterSendRef = useRef(advanceAfterSend);
+  advanceAfterSendRef.current = advanceAfterSend;
   const [codexCapacityReply, setCodexCapacityReply] = useState(initial.codexCapacityReply);
   const [autoApproveLockedRequests, setAutoApproveLockedRequests] = useState(
     initial.autoApproveLockedRequests,
@@ -2630,6 +2635,8 @@ export default function App() {
       const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
       const title = threadTitle(activeTab, first?.text, activeTitle);
       resolveInbox(termId);
+      // With the setting off, the sent thread stays open in place.
+      if (!advanceAfterSendRef.current) return;
       const departure = ++navigationVersion.current;
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
@@ -2877,6 +2884,7 @@ export default function App() {
       tintWorkspaceWithTabColor,
       customAgentUi,
       agentFollowupMode,
+      advanceAfterSend,
       codexCapacityReply,
       autoApproveLockedRequests,
       automaticApproval,
@@ -2904,6 +2912,7 @@ export default function App() {
     tintWorkspaceWithTabColor,
     customAgentUi,
     agentFollowupMode,
+    advanceAfterSend,
     codexCapacityReply,
     autoApproveLockedRequests,
     automaticApproval,
@@ -3871,6 +3880,7 @@ export default function App() {
                 openAgentCount={openAgentCount}
                 customAgentUi={customAgentUi}
                 agentFollowupMode={agentFollowupMode}
+                advanceAfterSend={advanceAfterSend}
                 codexCapacityReply={codexCapacityReply}
                 autoApproveLockedRequests={autoApproveLockedRequests}
                 automaticApproval={automaticApproval}
@@ -3897,6 +3907,7 @@ export default function App() {
                   agentSessions.setFollowupMode(mode);
                   setAgentFollowupMode(mode);
                 }}
+                onToggleAdvanceAfterSend={() => setAdvanceAfterSend((enabled) => !enabled)}
                 onAutoApproveLockedRequests={setAutoApproveLockedRequests}
                 onAutomaticApproval={(setting) => {
                   automaticApprovalRef.current = setting;

@@ -23,12 +23,16 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     }));
     const loaded = load()!;
     expect(loaded.recents).toEqual(paths);
+    // Saves from before the setting existed keep moving to the next thread.
+    expect(loaded.advanceAfterSend).toBe(true);
     const promoted = pushRecent(loaded.recents, "d:\\Work\\2047");
     const expected = ["d:\\Work\\2047", ...paths.slice(0, -1)];
     expect(promoted).toEqual(expected);
     save({ ...loaded, tabs: [], activeTabId: "", recents: [...promoted, "D:/work/2047"] });
     expect(JSON.parse(storage.getItem(key)!).recents).toEqual(expected);
     expect(load()?.recents).toEqual(expected);
+    save({ ...loaded, tabs: [], activeTabId: "", advanceAfterSend: false });
+    expect(load()?.advanceAfterSend).toBe(false);
   } finally {
     if (previous === null) storage.removeItem(key);
     else storage.setItem(key, previous);
