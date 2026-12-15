@@ -90,7 +90,6 @@ export interface Thread {
   after: ScheduledSend | null;
   pending: number;
   hasContext: boolean;
-  hasSubagents?: boolean;
 }
 
 export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";

@@ -410,9 +410,10 @@ conversation. Open one to inspect its status, prompt, child conversation, tool
 activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
-Open **Agent map** from the thread sidebar or the subagent list to see
-delegation and direct messages. Choose a project and thread at the top.
-Select a worker to read its exchanges or open **Transcript**. Select a line
+Click **Agents** in the thread header (or **Agent map** in the subagent list)
+to see delegation and direct messages for that thread. Select a worker to read
+its exchanges, open **Transcript**, or use **Open in thread** to focus it in the
+conversation with the agent list beside it. Select a line
 to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
 The map shows the child's working folder when reported and otherwise identifies
 the thread's project. Some providers report delivery without message text or

@@ -51,7 +51,6 @@ import { AgentSideChat } from "./AgentSideQuestion";
 import { AgentTimeline } from "./AgentTimeline";
 import { copySelectedTextFromContextMenu } from "./selectionCopy";
 import { PlanTracker, type OfficialVariant } from "./official/OfficialShared";
-import { ThreadIcon } from "../ThreadIcon";
 import { SubagentFocus } from "./subagents/SubagentFocus";
 import {
   SubagentMultiPane,
@@ -258,6 +257,13 @@ export function AgentSurface({
     inspectSubagent(callId);
     closeNavigatorIfCompact();
   }, [activePaneId, closeNavigatorIfCompact, inspectSubagent, multiPane, openSubagent]);
+
+  // The agent map hands a subagent back to this thread and reveals the agent list beside it.
+  useEffect(() => bus.on("agent:open", (request) => {
+    if (request.termId !== termId) return;
+    setSubagentNavigatorOpen(true);
+    selectNavigatorSubagent(request.callId);
+  }), [selectNavigatorSubagent, termId]);
 
   const focusWorkspacePane = useCallback((id: string) => {
     if (id !== "parent") inspectSubagent(id);
@@ -712,18 +718,14 @@ export function AgentSurface({
               ? subagentStatusLabel(focusedSubagent.status)
               : workStatusLabel(session, clockNow)}
         </span>
-        {navigatorSubagents.length > 0 && <button className="agent-head-btn is-quiet"
-          title="Agent map" aria-label="Open agent map" onClick={() => showAgentMap(focusedCallId ?? undefined)}>
-          <ThreadIcon name="network" /></button>}
         {navigatorSubagents.length > 0 && (
           <button
             type="button"
             className={`agent-sub-tab${subagentNavigatorOpen ? " is-active" : ""}`}
-            onClick={() => setSubagentNavigatorOpen((open) => !open)}
-            aria-controls={subagentNavigatorId}
-            aria-expanded={subagentNavigatorOpen}
-            aria-label={`Agents, ${navigatorSubagents.length} subagents`}
-            title="Subagents"
+            onClick={() => showAgentMap(focusedCallId ?? undefined)}
+            aria-haspopup="dialog"
+            aria-label={`Agent map, ${navigatorSubagents.length} subagents`}
+            title="Agent map"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="4" cy="5" r="1.5" />

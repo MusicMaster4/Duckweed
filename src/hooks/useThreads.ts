@@ -46,7 +46,6 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       after: scheduled.get(term) ?? null,
       pending: session?.pending.length ?? 0,
       hasContext: !!first,
-      hasSubagents: session?.items.some(item => item.kind === "tool" && item.tool === "task"),
     };
   }));
 }

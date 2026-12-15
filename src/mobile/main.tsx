@@ -329,7 +329,7 @@ function Conversation() {
       }}>Jump to latest</button>}
       {!child && plan && <PlanTracker item={plan} variant={variant} />}
     </main>
-    {mapCall && <SubagentMap threads={[{ session }]} initialTerm={session.termId} initialCall={mapCall}
+    {mapCall && <SubagentMap thread={{ session }} initialCall={mapCall}
       offline={!online || paused} onClose={() => setMapCall(undefined)} />}
   </SubagentUiProvider>;
 }
