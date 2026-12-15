@@ -489,6 +489,20 @@ impl AgentProcManager {
         self.inner.processes.lock().unwrap().len()
     }
 
+    /// Terminal ids with an agent process that has not exited.
+    ///
+    /// Used at boot so a WebView reload immediately reattaches surviving
+    /// processes while a cold launch leaves idle background threads suspended.
+    pub fn live_ids(&self) -> Vec<String> {
+        self.inner
+            .processes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, process)| process.lock().unwrap().exit.is_none().then(|| id.clone()))
+            .collect()
+    }
+
     /// Aggregate protocol traffic since this Duckweed process started.
     /// Content is deliberately not retained; crash diagnostics only need the
     /// volume that preceded a renderer failure.
@@ -550,6 +564,24 @@ impl AgentProcManager {
     /// background terminals belong to the daemon and must survive reconnection.
     pub fn disconnect(&self, id: &str) -> Result<(), String> {
         self.stop_inner(id, true)
+    }
+
+    /// Detach `id` immediately and tear down its process tree off the caller's
+    /// path so switching providers never waits on graceful shutdown or `taskkill`.
+    pub fn stop_detached(&self, id: &str, preserve_codex_work: bool) -> Result<(), String> {
+        let Some(handle) = self.inner.processes.lock().unwrap().remove(id) else {
+            return Ok(());
+        };
+        let background = Arc::clone(&handle);
+        let spawned = thread::Builder::new()
+            .name("agent-proc-stop".into())
+            .spawn(move || {
+                let _ = Self::stop_handle(background, preserve_codex_work);
+            });
+        if spawned.is_err() {
+            return Self::stop_handle(handle, preserve_codex_work);
+        }
+        Ok(())
     }
 
     fn stop_inner(&self, id: &str, preserve_codex_work: bool) -> Result<(), String> {
@@ -1771,5 +1803,63 @@ mod tests {
 
         std::fs::remove_file(&shim).unwrap();
         std::fs::remove_file(&dir.join("faux-agent.cmd")).unwrap();
+    }
+
+    #[test]
+    fn live_ids_lists_only_non_exited_registered_processes() {
+        let manager = AgentProcManager::default();
+        assert!(manager.live_ids().is_empty());
+
+        let spawn_dummy = || {
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "exit", "0"]);
+                hide_console(&mut c);
+                c
+            };
+            #[cfg(not(windows))]
+            let mut cmd = {
+                let mut c = Command::new("true");
+                c
+            };
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+
+        let make_process = |exit: Option<(Option<i32>, bool)>| {
+            Arc::new(Mutex::new(Process {
+                stdin: None,
+                child: spawn_dummy(),
+                pid: None,
+                runtime_roots: Vec::new(),
+                ownership: CodexOwnership::default(),
+                service: None,
+                reconnect_on_exit: false,
+                approvals: Arc::new(Mutex::new(ApprovalQueue::default())),
+                channel: Arc::new(Mutex::new(AgentDelivery {
+                    channel: None,
+                    replayable: false,
+                    instance_id: None,
+                    sequence: 0,
+                    replay_after: 0,
+                    frames: VecDeque::new(),
+                    bytes: 0,
+                })),
+                exit,
+            }))
+        };
+
+        {
+            let mut processes = manager.inner.processes.lock().unwrap();
+            processes.insert("live-term".into(), make_process(None));
+            processes.insert("exited-term".into(), make_process(Some((Some(0), false))));
+        }
+
+        assert_eq!(manager.live_ids(), vec!["live-term".to_string()]);
+        manager.stop_all();
     }
 }

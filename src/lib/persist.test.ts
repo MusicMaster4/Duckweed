@@ -28,6 +28,10 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     expect(loaded.inboxReviewMinutes).toBe(30);
     expect(loaded.closeUnusedThreads).toBe(true);
     expect(loaded.unusedThreadDays).toBe(3);
+    expect(loaded.sleepIdleThreads).toBe(true);
+    expect(loaded.sleepIdleMinutes).toBe(5);
+    // Older saves never start sending prompts to OpenRouter.
+    expect(loaded.autoNameThreads).toBe(false);
     const promoted = pushRecent(loaded.recents, "d:\\Work\\2047");
     const expected = ["d:\\Work\\2047", ...paths.slice(0, -1)];
     expect(promoted).toEqual(expected);
@@ -36,8 +40,10 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     expect(load()?.recents).toEqual(expected);
     save({ ...loaded, tabs: [], activeTabId: "", advanceAfterSend: false });
     expect(load()?.advanceAfterSend).toBe(false);
-    save({ ...loaded, tabs: [], activeTabId: "", inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7 });
-    expect(load()).toMatchObject({ inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7 });
+    save({ ...loaded, tabs: [], activeTabId: "", inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7, sleepIdleThreads: false, sleepIdleMinutes: 15 });
+    expect(load()).toMatchObject({ inboxReviewMinutes: 90, closeUnusedThreads: false, unusedThreadDays: 7, sleepIdleThreads: false, sleepIdleMinutes: 15 });
+    save({ ...loaded, tabs: [], activeTabId: "", autoNameThreads: true });
+    expect(load()?.autoNameThreads).toBe(true);
   } finally {
     if (previous === null) storage.removeItem(key);
     else storage.setItem(key, previous);

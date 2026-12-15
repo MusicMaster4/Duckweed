@@ -16,6 +16,7 @@ mod git;
 mod launch;
 mod memory;
 mod mobile_push;
+mod openrouter;
 mod ports;
 mod power;
 mod process_tree;
@@ -46,7 +47,7 @@ use discord_presence::DiscordPresence;
 use fs::{DirEntry, FileContent, SearchGeneration, SearchProject, SearchResponse, WorkspacePath};
 use git::{Branches, Diff, DiffStats, FileDiff};
 use launch::{LaunchIntent, PendingLaunch};
-use ports::{ForwardInfo, PortManager, PortSnapshot};
+use ports::{ForwardInfo, PortManager, PortSnapshot, ProcessSnapshot};
 use project::ProjectInfo;
 use pty::{PtyManager, SpawnResult};
 use shells::ShellInfo;
@@ -157,7 +158,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 14] = [
+const DURABLE_SETTING_KEYS: [&str; 15] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
@@ -174,6 +175,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:cooldown-pools:v1",
     "duckweed:project-settings:v1",
     "duckweed:project-providers:v1",
+    "duckweed:onboarding:v1",
     COMMAND_HISTORY_KEY,
 ];
 
@@ -520,6 +522,18 @@ async fn git_create_worktree(path: String, name: String) -> Result<ProjectInfo, 
     blocking(move || git::create_worktree(&path, &name)).await
 }
 
+/// Every checkout of the repository, with what each one has uncommitted.
+#[tauri::command]
+async fn git_worktrees(path: String) -> Result<Vec<git::Worktree>, String> {
+    blocking(move || git::worktrees(&path)).await
+}
+
+/// Delete a linked worktree. Its branch and commits are kept.
+#[tauri::command]
+async fn git_remove_worktree(path: String, target: String, force: bool) -> Result<(), String> {
+    blocking(move || git::remove_worktree(&path, &target, force)).await
+}
+
 #[tauri::command]
 async fn git_checkout(path: String, branch: String) -> Result<(), String> {
     blocking(move || git::checkout(&path, &branch)).await
@@ -610,6 +624,33 @@ async fn ports_list(
     let agents = agents.inner().clone();
     let ports = ports.inner().clone();
     blocking(move || Ok(ports::snapshot(&ptys, &agents, &ports))).await
+}
+
+/// Processes still running under Duckweed's threads, and their listeners.
+#[tauri::command]
+async fn processes_list(
+    ptys: State<'_, PtyManager>,
+    agents: State<'_, AgentProcManager>,
+    ports: State<'_, PortManager>,
+) -> Result<ProcessSnapshot, String> {
+    let ptys = ptys.inner().clone();
+    let agents = agents.inner().clone();
+    let ports = ports.inner().clone();
+    blocking(move || Ok(ports::processes(&ptys, &agents, &ports))).await
+}
+
+/// Stop one listed process tree, after rechecking its Duckweed ancestry.
+#[tauri::command]
+async fn process_stop(
+    ptys: State<'_, PtyManager>,
+    agents: State<'_, AgentProcManager>,
+    ports: State<'_, PortManager>,
+    pid: u32,
+) -> Result<(), String> {
+    let ptys = ptys.inner().clone();
+    let agents = agents.inner().clone();
+    let ports = ports.inner().clone();
+    blocking(move || ports::stop_process(pid, &ptys, &agents, &ports)).await
 }
 
 /// Stop the process that owns a listener, after rechecking its Duckweed ancestry.
@@ -788,6 +829,12 @@ fn agent_proc_health(manager: State<'_, AgentProcManager>, id: String) -> Option
     manager.health(&id)
 }
 
+/// Terminal ids with a currently live native agent process.
+#[tauri::command]
+fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Vec<String> {
+    manager.live_ids()
+}
+
 /// Global unattended permission policy, independent of window focus or visibility.
 #[tauri::command]
 fn agent_automatic_approval(manager: State<'_, AgentProcManager>, setting: serde_json::Value) {
@@ -830,19 +877,12 @@ async fn agent_codex_interrupt(manager: State<'_, AgentProcManager>, id: String)
 }
 
 #[tauri::command]
-async fn agent_proc_stop(
+fn agent_proc_stop(
     manager: State<'_, AgentProcManager>,
     id: String,
     preserve_codex_work: Option<bool>,
 ) -> Result<(), String> {
-    let manager = manager.inner().clone();
-    blocking(move || {
-        if preserve_codex_work.unwrap_or(false) {
-            manager.disconnect(&id)
-        } else {
-            manager.stop(&id)
-        }
-    }).await
+    manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))
 }
 
 fn home_path() -> PathBuf {
@@ -1541,8 +1581,9 @@ fn main() {
             project_catalog::project_digest,
             project_describe::project_describe,
             project_describe::project_describe_cancel,
-            project_embeddings::project_embedding_key_set,
-            project_embeddings::project_embedding_key_present,
+            openrouter::openrouter_key_set,
+            openrouter::openrouter_key_present,
+            openrouter::openrouter_complete,
             project_embeddings::project_embed,
             usage::project_usage,
             list_dir,
@@ -1557,6 +1598,8 @@ fn main() {
             git_branches,
             git_checkout,
             git_create_worktree,
+            git_worktrees,
+            git_remove_worktree,
             git_discard_all,
             git_diff_stats,
             git_diff,
@@ -1571,6 +1614,8 @@ fn main() {
             port_close,
             port_forward,
             port_forward_stop,
+            processes_list,
+            process_stop,
             agent_watch,
             agent_unwatch,
             agent_sessions_list,
@@ -1585,6 +1630,7 @@ fn main() {
             agent_proc_attach,
             agent_proc_sequence,
             agent_proc_health,
+            agent_proc_live_ids,
             agent_proc_send,
             agent_automatic_approval,
             agent_proc_set_runtime_roots,

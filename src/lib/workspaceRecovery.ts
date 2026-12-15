@@ -1,4 +1,4 @@
-import { scheduleDestination, validRepeat } from "./scheduledSend";
+import { completionTargets, scheduleDestination, validRepeat } from "./scheduledSend";
 import { readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
@@ -30,6 +30,8 @@ export interface AgentRecovery {
   usage: AgentSessionState["usage"];
   goal?: AgentSessionState["goal"];
   serviceTier?: string | null;
+  /** True while the session had in-flight turns, subagents, goals, or background tasks. */
+  activeWork?: boolean;
 }
 
 export interface PaneRecovery {
@@ -74,6 +76,15 @@ function validTimed(send: TimedSend) {
     validRepeat(send) && (send.images === undefined || validImages(send.images));
 }
 
+function validTargets(send: ScheduledSend) {
+  const targets = completionTargets(send);
+  return Array.isArray(targets) && targets.length > 0 &&
+    targets.every(target => typeof target?.targetTermId === "string" && target.targetTermId &&
+      typeof target.targetLabel === "string") &&
+    new Set(targets.map(target => target.targetTermId)).size === targets.length &&
+    (!send.triggered || targets.length === 1);
+}
+
 export function parseRecovery(raw: string | null): RecoveryState {
   const empty: RecoveryState = { version: 1, savedAt: 0, panes: {} };
   try {
@@ -103,7 +114,7 @@ export function parseRecovery(raw: string | null): RecoveryState {
         timedMessages: Array.isArray(pane.timedMessages) ? pane.timedMessages
           .filter(send => validTimed(send) && typeof send.id === "string").map(bind) : [],
         timed: pane.timed && validTimed(pane.timed) ? bind(pane.timed) : null,
-        scheduled: typeof scheduled?.targetTermId === "string" && typeof scheduled.targetLabel === "string" &&
+        scheduled: scheduled && typeof scheduled === "object" && validTargets(scheduled) &&
           (scheduled.triggered === undefined || typeof scheduled.triggered === "boolean") &&
           (payload === undefined || (payload && typeof payload.text === "string" && validImages(payload.images)))
           ? bind(scheduled) : null,
@@ -204,7 +215,7 @@ export function createRecoveryStore(
         }
       }
       for (const [id, pane] of Object.entries(load().panes)) {
-        if (pane.scheduled && !keep.has(pane.scheduled.targetTermId)) {
+        if (pane.scheduled && completionTargets(pane.scheduled).some(target => !keep.has(target.targetTermId))) {
           load().panes[id] = { ...pane, scheduled: null };
           changed = true;
         }
@@ -217,7 +228,7 @@ export function createRecoveryStore(
       delete load().panes[id];
       serialized.delete(id);
       for (const [paneId, pane] of Object.entries(load().panes)) {
-        if (pane.scheduled?.targetTermId === id) {
+        if (pane.scheduled && completionTargets(pane.scheduled).some(target => target.targetTermId === id)) {
           load().panes[paneId] = { ...pane, scheduled: null };
           changed = true;
         }

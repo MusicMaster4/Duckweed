@@ -959,6 +959,7 @@ export function AgentComposer({
   return (
     <div
       ref={rootRef}
+      data-tour="composer"
       className={[
         "agent-composer",
         session.serviceTier === "priority" ? "is-fast" : "",

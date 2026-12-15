@@ -1,7 +1,7 @@
 import { homeDir, listDir, readFile } from "../ipc";
 import type { AgentExtension, AgentId, AgentPrompt } from "./types";
 
-interface SkillIo {
+export interface SkillIo {
   homeDir: () => Promise<string>;
   listDir: typeof listDir;
   readFile: typeof readFile;
@@ -9,7 +9,7 @@ interface SkillIo {
 
 const defaultIo: SkillIo = { homeDir, listDir, readFile };
 
-interface SkillRoot {
+export interface SkillRoot {
   path: string;
   source: string;
   priority: number;
@@ -19,7 +19,7 @@ function separator(path: string): "\\" | "/" {
   return path.includes("\\") ? "\\" : "/";
 }
 
-function joinPath(root: string, ...parts: string[]): string {
+export function joinPath(root: string, ...parts: string[]): string {
   const sep = separator(root);
   return [root.replace(/[\\/]+$/, ""), ...parts.map((part) => part.replace(/^[\\/]+|[\\/]+$/g, ""))]
     .filter(Boolean)
@@ -75,7 +75,7 @@ export function parseSkillMetadata(
   return { name: name || fallbackName, description };
 }
 
-async function skillsUnder(root: SkillRoot, io: SkillIo): Promise<AgentExtension[]> {
+export async function skillsUnder(root: SkillRoot, io: SkillIo): Promise<AgentExtension[]> {
   let entries;
   try {
     entries = await io.listDir(root.path);

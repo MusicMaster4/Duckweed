@@ -1067,40 +1067,38 @@ export function AgentSurface({
           ))}
       </div>
 
-          {session.status !== "starting" && (
-            <div className="agent-composer-shell">
-              {showJumpToBottom && (
-                <button
-                  type="button"
-                  className="agent-jump-bottom"
-                  onClick={jumpToBottom}
-                  title="Jump to bottom"
-                  aria-label="Jump to bottom"
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M3.5 6 8 10.5 12.5 6" />
-                  </svg>
-                  <span>Jump to bottom</span>
-                </button>
-              )}
-              <AgentComposer
-                session={session}
-                active={active && !session.permission && resumeQuery === null}
-                inputRef={composerRef}
-                onSubmit={submit}
-                onInterrupt={() => agents.interrupt(termId)}
-                target={
-                  composerSubagent
-                    ? {
-                        kind: "subagent",
-                        label: composerSubagent.label,
-                        canMessage: canMessageFocused,
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          )}
+          <div className="agent-composer-shell">
+            {showJumpToBottom && (
+              <button
+                type="button"
+                className="agent-jump-bottom"
+                onClick={jumpToBottom}
+                title="Jump to bottom"
+                aria-label="Jump to bottom"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3.5 6 8 10.5 12.5 6" />
+                </svg>
+                <span>Jump to bottom</span>
+              </button>
+            )}
+            <AgentComposer
+              session={session}
+              active={active && !session.permission && resumeQuery === null}
+              inputRef={composerRef}
+              onSubmit={submit}
+              onInterrupt={() => agents.interrupt(termId)}
+              target={
+                composerSubagent
+                  ? {
+                      kind: "subagent",
+                      label: composerSubagent.label,
+                      canMessage: canMessageFocused,
+                    }
+                  : undefined
+              }
+            />
+          </div>
         </div>
 
         {hasSideConversation && session.sideConversation && (
@@ -1135,13 +1133,6 @@ export function AgentSurface({
             onToggleMultiPane={multiPane ? leaveMultiPane : enterMultiPane}
             onClose={() => setSubagentNavigatorOpen(false)}
           />
-        </div>
-      )}
-
-      {session.status === "starting" && session.exitArmed && (
-        <div className="agent-exit-hint is-surface" role="status" aria-live="polite">
-          <kbd>Ctrl+C</kbd>
-          <span>again to close</span>
         </div>
       )}
 

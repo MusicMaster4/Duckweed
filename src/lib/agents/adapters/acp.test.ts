@@ -1435,16 +1435,16 @@ describe("acp adapter", () => {
   });
 
   test("applies a launch-time model over the protocol", async () => {
-    const h = harness({ model: "grok-4.5" });
+    const h = harness({ model: "grok-4.6" });
     await h.handshake({ _meta: { modelState: GROK_MODEL_STATE } });
     expect(h.sent.at(-1)).toMatchObject({
       method: "session/set_model",
-      params: { sessionId: "s1", modelId: "grok-4.5" },
+      params: { sessionId: "s1", modelId: "grok-4.6" },
     });
     h.feed({ jsonrpc: "2.0", id: 3, result: {} });
     await Promise.resolve();
     await Promise.resolve();
-    expect(h.state().model).toBe("grok-4.5");
+    expect(h.state().model).toBe("grok-4.6");
   });
 
   test("applies a launch-time effort over set_mode", async () => {
@@ -2129,26 +2129,23 @@ describe("acp adapter", () => {
     };
     await flush();
 
-    // Launch settings: flattened model+effort splits into model + thought_level + mode.
+    // Launch settings: flattened model+effort keeps the already-active model
+    // without a redundant RPC and applies only thought_level + mode.
     expect(h.sent[2]).toMatchObject({
       method: "session/set_config_option",
-      params: { sessionId: "agy-1", configId: "model", value: "gemini-4-neon" },
+      params: { sessionId: "agy-1", configId: "thought_level", value: "xhigh" },
     });
     h.feed({ jsonrpc: "2.0", id: 3, result: {} });
     await flush();
     expect(h.sent[3]).toMatchObject({
       method: "session/set_config_option",
-      params: { sessionId: "agy-1", configId: "thought_level", value: "xhigh" },
+      params: { sessionId: "agy-1", configId: "mode", value: "plan" },
     });
     h.feed({ jsonrpc: "2.0", id: 4, result: {} });
     await flush();
-    expect(h.sent[4]).toMatchObject({
-      method: "session/set_config_option",
-      params: { sessionId: "agy-1", configId: "mode", value: "plan" },
-    });
-    h.feed({ jsonrpc: "2.0", id: 5, result: {} });
-    await flush();
     expect(h.state().status).toBe("idle");
+    expect(h.state().model).toBe("gemini-4-neon");
+    expect(h.state().effort).toBe("xhigh");
     expect(h.state().accessMode).toBe("read-only");
 
     // In-session mode switch via configureAccess.
@@ -2157,7 +2154,7 @@ describe("acp adapter", () => {
       method: "session/set_config_option",
       params: { sessionId: "agy-1", configId: "mode", value: "accept-edits" },
     });
-    h.feed({ jsonrpc: "2.0", id: 6, result: {} });
+    h.feed({ jsonrpc: "2.0", id: 5, result: {} });
     expect(await switched).toBe(true);
     expect(h.state().accessMode).toBe("workspace");
 
@@ -2593,5 +2590,60 @@ describe("acp adapter", () => {
       tool: "task",
       status: "done",
     });
+  });
+
+  test("skips redundant launch-time configuration RPCs when the session already matches", async () => {
+    const h = harness({
+      agent: "antigravity",
+      program: "agy",
+      model: "gemini-4-neon",
+      effort: "xhigh",
+      accessMode: "full-access",
+    });
+    const flush = async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    };
+    h.adapter.start(h.ctx);
+    await flush();
+    h.feed({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+    await flush();
+    h.feed({
+      jsonrpc: "2.0",
+      id: 2,
+      result: {
+        sessionId: "agy-fast",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "gemini-4-neon",
+            options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            currentValue: "xhigh",
+            options: [{ value: "xhigh", name: "XHigh" }],
+          },
+          {
+            id: "mode",
+            category: "mode",
+            currentValue: "auto",
+            options: [
+              { value: "default", name: "Default" },
+              { value: "auto", name: "Auto" },
+            ],
+          },
+        ],
+      },
+    });
+    await flush();
+
+    // Only initialize and session/new were needed; no redundant set_config_option calls.
+    expect(h.sent.map((message) => message.method)).toEqual(["initialize", "session/new"]);
+    expect(h.state().status).toBe("idle");
+    expect(h.state().model).toBe("gemini-4-neon");
+    expect(h.state().effort).toBe("xhigh");
+    expect(h.state().accessMode).toBe("full-access");
   });
 });

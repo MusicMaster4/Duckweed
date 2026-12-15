@@ -70,6 +70,32 @@ pub struct PortSnapshot {
     pub scanned_at: u64,
 }
 
+/// One process a thread left running, below its shell or agent.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub parent: u32,
+    pub name: String,
+    pub command: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub started_at: Option<u64>,
+    pub owner_id: String,
+    pub owner_kind: String,
+    /// When the thread's own shell or agent started. A helper an agent brings
+    /// up with itself is told apart from later work by this.
+    pub owner_started_at: Option<u64>,
+    /// 0 for something the thread started itself, 1 for what that started.
+    pub depth: u32,
+}
+
+/// Everything running under Duckweed's threads, with the ports it listens on.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProcessSnapshot {
+    pub processes: Vec<ProcessEntry>,
+    pub ports: Vec<PortInfo>,
+    pub scanned_at: u64,
+}
+
 struct ForwardRecord {
     info: ForwardInfo,
     owner_id: String,
@@ -1296,6 +1322,11 @@ fn owner_map(
     terminals: &PtyManager,
     agents: &AgentProcManager,
 ) -> HashMap<u32, Owner> {
+    owner_map_from_roots(processes, managed_roots(terminals, agents))
+}
+
+/// The shell of every terminal and the launcher of every agent.
+fn managed_roots(terminals: &PtyManager, agents: &AgentProcManager) -> Vec<(u32, Owner)> {
     let mut roots = Vec::new();
     for (id, pid) in terminals.root_processes() {
         roots.push((
@@ -1309,7 +1340,130 @@ fn owner_map(
     for (id, pid) in agents.root_processes() {
         roots.push((pid, Owner { id, kind: "agent" }));
     }
-    owner_map_from_roots(processes, roots)
+    roots
+}
+
+/// Console hosts are plumbing for a child, never something the user started.
+fn is_console_host(process_name: &str) -> bool {
+    matches!(
+        executable_stem(process_name).as_str(),
+        "conhost" | "openconsole"
+    )
+}
+
+/// Batch shims (`claude.cmd`, `codex.cmd`) run the real agent as a child of
+/// `cmd`. That child is the agent itself, not work the agent started.
+fn is_batch_wrapper(process_name: &str) -> bool {
+    executable_stem(process_name) == "cmd"
+}
+
+fn executable_stem(process_name: &str) -> String {
+    let executable = Path::new(process_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(process_name)
+        .to_ascii_lowercase();
+    executable
+        .strip_suffix(".exe")
+        .unwrap_or(&executable)
+        .to_string()
+}
+
+struct OwnedProcess {
+    process: ProcessInfo,
+    owner: Owner,
+    /// The shell or agent process this one descends from.
+    anchor: u32,
+    depth: u32,
+}
+
+/// Descendants of the managed roots in tree order, without the roots.
+///
+/// A thread's shell or agent is the thread; what the Processes tool lists is
+/// the work underneath it. Each owner's processes stay together, parents ahead
+/// of their children, so the list reads as a tree without being one.
+fn owned_processes(
+    processes: &[ProcessInfo],
+    roots: Vec<(u32, Owner)>,
+) -> Vec<OwnedProcess> {
+    let by_pid: HashMap<u32, &ProcessInfo> = processes
+        .iter()
+        .map(|process| (process.pid, process))
+        .collect();
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for process in processes {
+        if process.pid != process.ppid {
+            children.entry(process.ppid).or_default().push(process.pid);
+        }
+    }
+    for pids in children.values_mut() {
+        pids.sort_unstable();
+    }
+
+    // The first owner to claim a root keeps it, matching `owner_map_from_roots`.
+    let mut anchors: Vec<(u32, Owner)> = Vec::new();
+    let mut anchored: HashSet<u32> = HashSet::new();
+    for (pid, owner) in roots {
+        if anchored.insert(pid) {
+            anchors.push((pid, owner));
+        }
+    }
+    let wrapped: Vec<(u32, Owner)> = anchors
+        .iter()
+        .filter(|(pid, owner)| {
+            owner.kind == "agent"
+                && by_pid
+                    .get(pid)
+                    .is_some_and(|process| is_batch_wrapper(&process.name))
+        })
+        .flat_map(|(pid, owner)| {
+            children
+                .get(pid)
+                .into_iter()
+                .flatten()
+                .map(|child| (*child, owner.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (pid, owner) in wrapped {
+        if anchored.insert(pid) {
+            anchors.push((pid, owner));
+        }
+    }
+    anchors.sort_by(|a, b| (a.1.id.as_str(), a.0).cmp(&(b.1.id.as_str(), b.0)));
+
+    let mut seen = anchored.clone();
+    let mut listed = Vec::new();
+    for (root, owner) in &anchors {
+        // Depth-first, lowest pid first: push children in reverse.
+        let mut pending: Vec<(u32, u32)> = Vec::new();
+        let push_children = |parent: u32, depth: u32, pending: &mut Vec<(u32, u32)>| {
+            for child in children.get(&parent).into_iter().flatten().rev() {
+                pending.push((*child, depth));
+            }
+        };
+        push_children(*root, 0, &mut pending);
+        while let Some((pid, depth)) = pending.pop() {
+            // `seen` also stops a recycled pid from closing a cycle.
+            if !seen.insert(pid) {
+                continue;
+            }
+            let Some(process) = by_pid.get(&pid) else {
+                continue;
+            };
+            if is_console_host(&process.name) {
+                continue;
+            }
+            listed.push(OwnedProcess {
+                process: (*process).clone(),
+                owner: owner.clone(),
+                anchor: *root,
+                depth,
+            });
+            push_children(pid, depth + 1, &mut pending);
+        }
+    }
+    listed
 }
 
 fn owner_map_from_roots(
@@ -1345,15 +1499,8 @@ fn owner_map_from_roots(
 /// sockets belong to the terminal process tree, but they are not local servers
 /// the user can open or share from the Ports tool.
 fn is_internal_cli_listener(process_name: &str) -> bool {
-    let executable = Path::new(process_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(process_name)
-        .to_ascii_lowercase();
-    let executable = executable.strip_suffix(".exe").unwrap_or(&executable);
-
     matches!(
-        executable,
+        executable_stem(process_name).as_str(),
         "agy" | "antigravity" | "antigravity-cli" | "cli-proxy-api"
     )
 }
@@ -1365,9 +1512,17 @@ pub fn snapshot(
 ) -> PortSnapshot {
     let processes = process_tree::process_snapshot();
     let owners = owner_map(&processes, terminals, agents);
-    let names: HashMap<u32, String> = processes
-        .into_iter()
-        .map(|process| (process.pid, process.name))
+    listening_ports(&processes, &owners, manager)
+}
+
+fn listening_ports(
+    processes: &[ProcessInfo],
+    owners: &HashMap<u32, Owner>,
+    manager: &PortManager,
+) -> PortSnapshot {
+    let names: HashMap<u32, &str> = processes
+        .iter()
+        .map(|process| (process.pid, process.name.as_str()))
         .collect();
     let mut listeners = platform_listeners();
     listeners.retain(|listener| {
@@ -1381,7 +1536,7 @@ pub fn snapshot(
     listeners.retain(|listener| seen.insert((listener.pid, listener.port)));
     listeners.sort_by_key(|listener| (listener.port, listener.pid));
 
-    manager.reconcile(&listeners, &owners);
+    manager.reconcile(&listeners, owners);
     let forwards = manager.forwards();
 
     let ports = listeners
@@ -1400,8 +1555,7 @@ pub fn snapshot(
                 address: listener.address,
                 process: names
                     .get(&listener.pid)
-                    .cloned()
-                    .unwrap_or_else(|| "process".to_string()),
+                    .map_or_else(|| "process".to_string(), |name| name.to_string()),
                 owner_id: owner.id.clone(),
                 owner_kind: owner.kind.to_string(),
                 forward,
@@ -1413,6 +1567,68 @@ pub fn snapshot(
         ports,
         scanned_at: now_ms(),
     }
+}
+
+/// What every thread still has running, and where it listens.
+pub fn processes(
+    terminals: &PtyManager,
+    agents: &AgentProcManager,
+    manager: &PortManager,
+) -> ProcessSnapshot {
+    let table = process_tree::process_snapshot();
+    let roots = managed_roots(terminals, agents);
+    let owners = owner_map_from_roots(&table, roots.clone());
+    let ports = listening_ports(&table, &owners, manager);
+    let listed = owned_processes(&table, roots);
+    let mut pids: HashSet<u32> = HashSet::new();
+    for entry in &listed {
+        pids.insert(entry.process.pid);
+        pids.insert(entry.anchor);
+    }
+    let pids: Vec<u32> = pids.into_iter().collect();
+    let details = process_tree::process_details(&pids);
+
+    ProcessSnapshot {
+        processes: listed
+            .into_iter()
+            .map(|entry| {
+                let detail = details.get(&entry.process.pid).cloned().unwrap_or_default();
+                ProcessEntry {
+                    pid: entry.process.pid,
+                    parent: entry.process.ppid,
+                    name: entry.process.name,
+                    command: detail.command,
+                    started_at: detail.started_at,
+                    owner_id: entry.owner.id,
+                    owner_kind: entry.owner.kind.to_string(),
+                    owner_started_at: details
+                        .get(&entry.anchor)
+                        .and_then(|anchor| anchor.started_at),
+                    depth: entry.depth,
+                }
+            })
+            .collect(),
+        ports: ports.ports,
+        scanned_at: ports.scanned_at,
+    }
+}
+
+/// Stop one listed process and everything it started, after rechecking that
+/// it still descends from a Duckweed thread. A pid can be recycled between the
+/// scan the user read and the click.
+pub fn stop_process(
+    pid: u32,
+    terminals: &PtyManager,
+    agents: &AgentProcManager,
+    manager: &PortManager,
+) -> Result<(), String> {
+    let table = process_tree::process_snapshot();
+    let listed = owned_processes(&table, managed_roots(terminals, agents));
+    if !listed.iter().any(|entry| entry.process.pid == pid) {
+        return Err("that process is no longer running under a Duckweed thread".to_string());
+    }
+    manager.stop_for_target(pid);
+    kill_process_tree(pid)
 }
 
 pub fn close(
@@ -2494,6 +2710,85 @@ mod tests {
             Some("term-1")
         );
         assert!(!owners.contains_key(&90));
+    }
+
+    #[test]
+    fn owned_processes_list_work_below_each_thread_in_tree_order() {
+        let process = |pid: u32, ppid: u32, name: &str| ProcessInfo {
+            pid,
+            ppid,
+            name: name.into(),
+        };
+        let processes = [
+            // A terminal running a dev server.
+            process(10, 1, "pwsh.exe"),
+            process(11, 10, "node.exe"),
+            process(13, 11, "esbuild.exe"),
+            process(12, 10, "conhost.exe"),
+            // An agent launched through a batch shim, with one tool running.
+            process(20, 1, "cmd.exe"),
+            process(21, 20, "node.exe"),
+            process(22, 21, "bash.exe"),
+            process(23, 22, "cargo.exe"),
+            process(90, 1, "unrelated.exe"),
+        ];
+        let owner = |id: &str, kind: &'static str| Owner {
+            id: id.into(),
+            kind,
+        };
+        let listed = owned_processes(
+            &processes,
+            vec![
+                (10, owner("term-1", "terminal")),
+                (20, owner("term-2", "agent")),
+            ],
+        );
+        let rows: Vec<(u32, &str, u32)> = listed
+            .iter()
+            .map(|entry| (entry.process.pid, entry.owner.id.as_str(), entry.depth))
+            .collect();
+        // Roots, the agent behind its shim, console hosts and strangers are
+        // all absent. What remains is the work, parents before children.
+        assert_eq!(
+            rows,
+            vec![
+                (11, "term-1", 0),
+                (13, "term-1", 1),
+                (22, "term-2", 0),
+                (23, "term-2", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn owned_processes_keep_nested_threads_apart_and_survive_cycles() {
+        let process = |pid: u32, ppid: u32| ProcessInfo {
+            pid,
+            ppid,
+            name: "worker".into(),
+        };
+        // 30 and 31 point at each other; 12 is a second thread started from
+        // inside the first.
+        let processes = [
+            process(11, 10),
+            process(12, 11),
+            process(13, 12),
+            process(30, 31),
+            process(31, 30),
+        ];
+        let owner = |id: &str| Owner {
+            id: id.into(),
+            kind: "terminal",
+        };
+        let listed = owned_processes(
+            &processes,
+            vec![(10, owner("outer")), (12, owner("inner")), (30, owner("loop"))],
+        );
+        let rows: Vec<(u32, &str)> = listed
+            .iter()
+            .map(|entry| (entry.process.pid, entry.owner.id.as_str()))
+            .collect();
+        assert_eq!(rows, vec![(13, "inner"), (31, "loop"), (11, "outer")]);
     }
 
     #[test]

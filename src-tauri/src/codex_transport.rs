@@ -4,11 +4,12 @@
 //! HTTP upgrade, masking, fragmentation and ping handling in tungstenite.
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tungstenite::protocol::{Role, WebSocketConfig};
@@ -524,6 +525,22 @@ fn command_output(
     output.map_err(|error| error.to_string())
 }
 
+fn daemon_support_cache() -> &'static Mutex<HashMap<PathBuf, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_daemon_support(resolved: &Path) -> Option<bool> {
+    daemon_support_cache().lock().unwrap().get(resolved).copied()
+}
+
+fn cache_daemon_support(resolved: &Path, supported: bool) {
+    daemon_support_cache()
+        .lock()
+        .unwrap()
+        .insert(resolved.to_path_buf(), supported);
+}
+
 /// Old Codex builds keep their stdio server. Supported builds use the same
 /// daemon as the native CLI, including its credential store and account events.
 pub fn connect(
@@ -534,11 +551,25 @@ pub fn connect(
     if !eligible(options) {
         return Ok(None);
     }
+    if cached_daemon_support(resolved) == Some(false) {
+        return Ok(None);
+    }
+    // Fast path: when the shared daemon is already running (the common case on
+    // switches and while the desktop app is open), connect directly without
+    // spawning `daemon --help` and `daemon start` on every launch.
+    if let Ok(connection) = proxy_connection(resolved, options, limit) {
+        cache_daemon_support(resolved, true);
+        return Ok(Some(connection));
+    }
     // `daemon version` fails when no service is running. Detect support with
     // help instead, then use the idempotent start command for both states.
-    let supported = daemon_command(resolved, options, "--help", Duration::from_secs(5))?;
-    if !supported.status.success() {
-        return Ok(None);
+    if cached_daemon_support(resolved).is_none() {
+        let supported = daemon_command(resolved, options, "--help", Duration::from_secs(5))?;
+        let ok = supported.status.success();
+        cache_daemon_support(resolved, ok);
+        if !ok {
+            return Ok(None);
+        }
     }
     let started = daemon_command(resolved, options, "start", Duration::from_secs(30))?;
     if !started.status.success() {

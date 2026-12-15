@@ -6,6 +6,7 @@ import * as terminals from "../lib/terminals";
 import { projectKey, threadTitle, type Thread } from "../lib/threads";
 import type { ScheduledSend, TimedSend } from "../lib/scheduledSend";
 import type { Tab } from "../lib/types";
+import { workspaceRecovery } from "../lib/workspaceRecovery";
 
 export interface ThreadSource {
   tabs: Tab[];
@@ -20,24 +21,29 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
   const occurrences = new Map<string, number>();
   return tabs.flatMap(tab => leaves(tab.root).map((node): Thread => {
     const term = node.term;
-    const session = agents.get(term);
+    const liveSession = agents.get(term);
+    const savedSession = liveSession ? null : agents.hibernatedState(term);
+    const session = liveSession ?? savedSession;
     const meta = terminals.getMeta(term);
+    const savedPane = !meta && !session ? workspaceRecovery.get(term) : undefined;
+    const shellLabel = meta?.shellLabel || savedPane?.shell || undefined;
     const first = session?.items.find(item => item.kind === "user");
-    const title = threadTitle(tab, first?.text, session?.label ?? meta?.agent, meta?.shellLabel);
+    const title = threadTitle(tab, first?.text, session?.label ?? meta?.agent, shellLabel);
     // Several fresh shells or agents often have identical automatic labels.
     // Keep their rows distinct until a prompt or a manual name takes over.
     const key = projectKey(tab.project?.path ?? "") + "\0" + title;
     const number = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, number);
-    const status = session?.status === "idle" && hasActiveSubagents(session.items) ? "working" :
-      session?.status ?? (meta?.exited ? "exited" : working.has(term) || (meta?.busy && !meta.agent) ? "working" : "idle");
+    const status = liveSession?.status === "idle" && hasActiveSubagents(liveSession.items) ? "working" :
+      liveSession?.status ?? (meta?.exited ? "exited" : working.has(term) || (meta?.busy && !meta.agent) ? "working" : "idle");
+    const sleeping = !liveSession && (Boolean(savedSession) || !meta);
     return {
       term, leaf: node.id, tab, title: number > 1 ? `${title} (${number})` : title, project: tab.project?.path ?? "",
       program: session?.program,
       agent: session?.agent ?? meta?.agentUi ?? null,
       rawAgent: meta?.agent,
-      label: session?.label ?? meta?.agent ?? meta?.shellLabel ?? "Terminal",
-      status: session?.authenticationRequired ? "waiting" : status,
+      label: session?.label ?? meta?.agent ?? shellLabel ?? "Terminal",
+      status: liveSession?.authenticationRequired ? "waiting" : status,
       unread: unread.has(term),
       reviewed: reviews?.has(term),
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
@@ -46,6 +52,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       after: scheduled.get(term) ?? null,
       pending: session?.pending.length ?? 0,
       hasContext: !!first,
+      sleeping,
     };
   }));
 }

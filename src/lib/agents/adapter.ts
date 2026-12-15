@@ -200,6 +200,8 @@ export interface AgentAdapter {
     ctx: AdapterContext,
     options?: { allowFork?: boolean },
   ) => Promise<boolean> | false;
+  /** Whether a new process for this adapter can natively restore the current conversation. */
+  canResume?: () => boolean;
   /** The user asked the current turn to stop. */
   interrupt: (ctx: AdapterContext) => void;
   /** The user answered a permission prompt. */

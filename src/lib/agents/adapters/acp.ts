@@ -1256,7 +1256,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       }
     }
 
-    if (requestedModel) {
+    if (requestedModel && requestedModel !== currentModelId) {
       const model = requestedModel;
       await setModel(model, ctx).catch((error: unknown) => {
         const record = asRecord(error);
@@ -1282,7 +1282,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           tone: "error",
           text: `Unknown effort "${effort}". Pick ${efforts.join(", ")}.`,
         });
-      } else {
+      } else if (effort !== currentEffort) {
         await setEffort(effort, ctx).catch((error: unknown) => {
           const record = asRecord(error);
           ctx.emit({
@@ -1299,15 +1299,20 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       ctx.launch.accessMode !== "default"
     ) {
       const mode = ctx.launch.accessMode;
-      await setAccessMode(mode, ctx).catch((error: unknown) => {
-        const record = asRecord(error);
-        ctx.emit({ type: "session", accessMode: fallbackAccessMode ?? "default" });
-        ctx.emit({
-          type: "notice",
-          tone: "error",
-          text: `Could not set mode "${mode}": ${asString(record?.message) ?? "rejected"}.`,
+      if (mode === "full-access" && fallbackAccessMode === "auto") {
+        fullAccessBypass = true;
+        ctx.emit({ type: "session", accessMode: "full-access" });
+      } else if (mode !== fallbackAccessMode) {
+        await setAccessMode(mode, ctx).catch((error: unknown) => {
+          const record = asRecord(error);
+          ctx.emit({ type: "session", accessMode: fallbackAccessMode ?? "default" });
+          ctx.emit({
+            type: "notice",
+            tone: "error",
+            text: `Could not set mode "${mode}": ${asString(record?.message) ?? "rejected"}.`,
+          });
         });
-      });
+      }
     }
   }
 
@@ -2590,6 +2595,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         antigravitySubagents.dispose(ctx);
       },
     } : {}),
+    canResume: () => canLoadSession,
     refreshExtensions: () => extensions.map((extension) => ({ ...extension })),
     refreshTasks: () => [...runtimeTasks.values()].map((task) => ({ ...task })),
   };

@@ -6,6 +6,7 @@ import {
   readThreadActivity, saveThreadActivity, trackThreads, unusedTabs, type ThreadActivity,
 } from "../lib/unusedThreads";
 import type { Tab } from "../lib/types";
+import { workspaceRecovery } from "../lib/workspaceRecovery";
 
 // Wait for restored agent sessions to load their transcripts before judging
 // whether a thread was ever used, then check again every few minutes.
@@ -24,7 +25,19 @@ function isUnused(term: string) {
       !agents.getDraft(term).trim() && agents.getDraftImages(term).length === 0;
   }
   const meta = terminals.getMeta(term);
-  return !!meta && !meta.ran && !meta.busy && !meta.agent && !meta.agentUi && !terminals.getDraft(term).trim();
+  if (meta) {
+    return !meta.ran && !meta.busy && !meta.agent && !meta.agentUi && !terminals.getDraft(term).trim();
+  }
+  // Suspended threads still keep their full recovery record on disk/memory.
+  const saved = workspaceRecovery.get(term);
+  if (!saved) return false;
+  if (saved.agent) {
+    return !saved.agent.continuation &&
+      saved.agent.queued.length === 0 &&
+      !saved.agent.items.some(item => item.kind === "user" || item.kind === "assistant") &&
+      !saved.agent.draft.trim() && saved.agent.images.length === 0;
+  }
+  return !saved.draft?.trim();
 }
 
 interface Options {

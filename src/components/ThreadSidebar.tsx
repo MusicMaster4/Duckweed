@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { inboxRows, reviewRemaining } from "../lib/inbox";
 import { useThreads, type ThreadSource } from "../hooks/useThreads";
 import * as bus from "../lib/bus";
-import { matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
+import { completionLabel, completionTooltip, matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
@@ -22,7 +22,8 @@ interface Props extends ThreadSource {
   active: string | null;
   highlighted: string | null;
   colors: ProjectColors;
-  onRename: (id: string, title: string) => void;
+  /** Mark a finished thread as read and take it out of the Inbox. */
+  onSettle: (term: string) => void;
   onPin: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onNew: () => void;
@@ -73,8 +74,16 @@ function InboxTimer({ until, span }: { until: number; span: number }) {
   const label = Number.isFinite(until)
     ? `Leaves the Inbox in ${minutesLeft(until - now)}`
     : `Leaves the Inbox ${minutesLeft(span)} after you close it`;
-  return <span className="thread-inbox-timer" role="img" aria-label={label} title={label}
-    style={{ "--remaining": remaining } as CSSProperties} />;
+  return (
+    <span className="thread-inbox-timer" role="img" aria-label={label} title={label}
+      style={{ "--remaining": `${remaining * 100}%` } as CSSProperties}>
+      <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true">
+        <circle className="thread-inbox-track" cx="6" cy="6" r="6" fill="currentColor" stroke="none" />
+        <circle cx="6" cy="6" r="3" strokeWidth="6" strokeLinecap="butt" transform="rotate(-90 6 6)"
+          pathLength="1" strokeDasharray={`${remaining} 1`} />
+      </svg>
+    </span>
+  );
 }
 
 function reveal(termId: string) {
@@ -125,7 +134,6 @@ function useInboxMotion(list: { current: HTMLDivElement | null }, terms: string[
 
 export function ThreadSidebar(props: Props) {
   const rows = useThreads(props);
-  const [editing, setEditing] = useState<string | null>(null);
   const appearance = props.projects.appearance;
   const [followUp, setFollowUp] = useState(false);
   const [query, setQuery] = useState("");
@@ -178,12 +186,12 @@ export function ThreadSidebar(props: Props) {
   const open = (mode: "new" | "history", folder = path) => bus.emit("thread:open", { mode, path: folder });
 
   return (
-    <aside className="thread-sidebar" aria-label="Threads">
+    <aside className="thread-sidebar" aria-label="Threads" data-tour="sidebar">
       <div className="thread-actions">
-        <button className="thread-new" onClick={props.onNew} title={props.active ? "Choose a project (Ctrl+Shift+N)" : "New thread in the last project (Ctrl+Shift+D)"}>
+        <button className="thread-new" data-tour="new-thread" onClick={props.onNew} title={props.active ? "Choose a project (Ctrl+Shift+N)" : "New thread in the last project (Ctrl+Shift+D)"}>
           <ThreadIcon name="new" />New thread
         </button>
-        {props.active !== null && <button className="thread-btn" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
+        {props.active !== null && <button className="thread-btn" data-tour="open-project" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
           <ThreadIcon name="addFolder" />
         </button>}
         <button className="thread-btn" aria-label="Quick terminal" title="Quick terminal" onClick={props.onQuickTerminal}>
@@ -203,10 +211,9 @@ export function ThreadSidebar(props: Props) {
           }} />
         {query && <button aria-label="Clear search" onClick={() => setQuery("")}><ThreadIcon name="close" /></button>}
       </div>
-      <div className="thread-filters">
+      <div className="thread-filters" data-tour="thread-filters">
         {filters.map(name => (
-          <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}
-            title={name === "Inbox" ? `Approvals, errors and completed threads. Read threads stay for ${minutesLeft(props.reviewMs)} after you leave.` : undefined}>
+          <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}>
             {name}{!!counts[name] && <i>{counts[name]}</i>}
           </button>
         ))}
@@ -258,27 +265,23 @@ export function ThreadSidebar(props: Props) {
                 const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
-                if (editing === row.term) return (
-                  <input key={row.term} className="thread-rename" autoFocus maxLength={110} aria-label="Rename thread"
-                    defaultValue={row.title} onFocus={e => e.target.select()}
-                    onBlur={e => {
-                      const title = e.target.value.trim();
-                      if (title && title !== row.title) props.onRename(row.tab.id, title);
-                      setEditing(null);
-                    }} onKeyDown={e => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                      if (e.key === "Escape") { e.currentTarget.value = ""; e.currentTarget.blur(); }
-                    }} />
-                );
+                // Waiting and failed threads stay in the Inbox until they are answered.
+                const settle = inFilter(row, "Inbox") && row.status !== "waiting" && row.status !== "error";
                 return (
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
-                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}>
+                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}
+                    data-sleeping={row.sleeping || undefined}
+                    data-settle={settle || undefined}>
                     <button className="thread-row" data-thread-term={row.term} ref={active ? selected : undefined}
                       aria-current={active ? "page" : undefined}
-                      aria-label={[pinned && row.project && appearance.name(row.project), row.title, description, scheduled && "Scheduled"].filter(Boolean).join(", ")}
-                      title={[row.title, row.label, row.project, description].filter(Boolean).join("\n")}
-                      onClick={() => reveal(row.term)} onDoubleClick={() => setEditing(row.term)}
-                      onKeyDown={e => { if (e.key === "F2") setEditing(row.term); }}>
+                      aria-label={[pinned && row.project && appearance.name(row.project), row.title, description, row.sleeping && "Suspended", scheduled && "Scheduled"].filter(Boolean).join(", ")}
+                      title={[row.title, row.label, row.project, description, row.sleeping && "Suspended to save memory (click to resume)"].filter(Boolean).join("\n")}
+                      onClick={() => reveal(row.term)}
+                      onKeyDown={e => {
+                        if (e.key !== "F2") return;
+                        reveal(row.term);
+                        bus.emit("thread:rename", { termId: row.term });
+                      }}>
                       {provider ? <AgentProviderIcon agent={provider} program={row.program} /> : <ThreadIcon name="terminal" />}
                       <span className="thread-row-title">
                         {pinned && row.tab.project && <small>{appearance.name(row.project)}</small>}
@@ -290,8 +293,8 @@ export function ThreadSidebar(props: Props) {
                       </span>
                     </button>
                     <div className="thread-row-actions">
-                      <button className="thread-btn" title="Rename thread (F2)" aria-label="Rename thread"
-                        onClick={() => setEditing(row.term)}><ThreadIcon name="new" /></button>
+                      {settle && <button className="thread-btn" title="Settle: mark as read and remove from the Inbox"
+                        aria-label={"Settle " + row.title} onClick={() => props.onSettle(row.term)}><ThreadIcon name="check" /></button>}
                       <button className="thread-btn" title={row.tab.pinned ? "Unpin thread" : "Pin thread"}
                         aria-label={row.tab.pinned ? "Unpin thread" : "Pin thread"} onClick={() => props.onPin(row.tab.id)}>
                         <ThreadIcon name="pin" />
@@ -301,8 +304,8 @@ export function ThreadSidebar(props: Props) {
                     </div>
                     {filter === "Scheduled" && <>
                       {row.after && <div className="thread-queue">
-                        <span title={row.after.targetLabel}>
-                          After {row.after.targetLabel}
+                        <span title={completionTooltip(row.after)}>
+                          After {completionLabel(row.after)}
                           {!matchesScheduleDestination(row.after, conversation, row.rawAgent)
                             ? <small>Paused until the original thread resumes</small>
                             : row.after.triggered && <small>Waiting to send</small>}
@@ -337,7 +340,7 @@ export function ThreadSidebar(props: Props) {
         <button aria-pressed={props.power} onClick={props.onPower}><ThreadIcon name="power" />{props.power ? "Power watch on" : "Power watch"}</button>
         {rows.some(canFollowUp) && <button className="thread-btn thread-multi" title="Schedule a follow-up for selected threads"
           onClick={() => setFollowUp(true)}><ThreadIcon name="send" />Follow up</button>}
-        <button className="thread-btn" title="Command palette (Ctrl+Shift+P)" aria-label="Command palette" onClick={props.onCommands}>
+        <button className="thread-btn" data-tour="command-palette" title="Command palette (Ctrl+Shift+P)" aria-label="Command palette" onClick={props.onCommands}>
           <ThreadIcon name="commands" />
         </button>
       </div>

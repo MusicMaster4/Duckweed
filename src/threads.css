@@ -74,7 +74,7 @@
   flex: 0 0 var(--sidebar-size);
   min-width: 0;
   min-height: 0;
-  background: var(--bg);
+  background: var(--side-panel-bg);
   border-right: 1px solid var(--border);
   color: var(--text-dim);
 }
@@ -213,7 +213,19 @@
 .thread-row-title small { font-size: 12px; }
 .thread-row-state { color: var(--text-faint); font-size: 11px; justify-self: end; gap: 4px; }
 .thread-row-state .thread-icon { width: 12px; height: 12px; }
-.thread-rename { width: 100%; padding: 8px; border-radius: 5px; background: var(--bg-elevated); color: var(--text); }
+.thread-rename {
+  flex: 0 1 420px;
+  min-width: 120px;
+  height: 25px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+.thread-rename:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
 .settings-back { margin-left: 6px; }
 .thread-heading [data-scheduled=true] { color: var(--amber); }
 .thread-entry:is([data-state="working"], [data-unread=true]) .thread-row-state { color: var(--accent); }
@@ -237,7 +249,8 @@
 .thread-row-actions .thread-icon { width: 13px; height: 13px; }
 .thread-entry:is(:hover,:focus-within) .thread-row-actions { visibility: visible; }
 .thread-entry:is(:hover,:focus-within) .thread-row-state { display: none; }
-.thread-entry:is(:hover,:focus-within) .thread-row { padding-right: 72px; }
+.thread-entry:is(:hover,:focus-within) .thread-row { padding-right: 50px; }
+.thread-entry[data-settle]:is(:hover,:focus-within) .thread-row { padding-right: 74px; }
 .thread-queue {
   display: flex;
   justify-content: space-between;
@@ -468,16 +481,6 @@
   .thread-view .thread-followups { display: none; }
   .thread-view .pane-welcome:not(.is-compact) { padding-bottom: 8px; }
 }
-
-.ports-project-scope {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  font-size: 12px;
-  cursor: pointer;
-  color: var(--text-dim);
-}
-.ports-project-scope input { accent-color: var(--accent); }
 
 .app.projects-view { grid-template-rows: var(--titlebar-h) minmax(0, 1fr); }
 .thread-open-error {

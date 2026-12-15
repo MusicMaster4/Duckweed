@@ -1,14 +1,13 @@
 import { useRef, useState } from "react";
 
-import { AGENTS, AGENT_IDS } from "../../lib/agents/catalog";
+import { AGENTS } from "../../lib/agents/catalog";
 import type { AgentId } from "../../lib/agents/types";
 import * as bus from "../../lib/bus";
 import { ThreadIcon } from "../ThreadIcon";
 import { AgentProviderIcon } from "./AgentProviderIcon";
 import "./ProviderPicker.css";
 
-const favorites: AgentId[] = ["claude", "codex", "antigravity"];
-const providers = [...favorites, ...AGENT_IDS.filter(id => !favorites.includes(id))];
+export const PICKER_PROVIDERS: readonly AgentId[] = ["claude", "codex", "antigravity", "grok"];
 
 interface ChoicesProps {
   termId: string;
@@ -33,7 +32,7 @@ export function ProviderChoices({ termId, current, onClose }: ChoicesProps) {
         const i = buttons.indexOf(event.target as HTMLButtonElement);
         buttons[(i + step + buttons.length) % buttons.length]?.focus();
       }}>
-      {providers.map((id, index) => (
+      {PICKER_PROVIDERS.map((id, index) => (
         <button key={id} type="button" autoFocus={!current && index === 0}
           aria-pressed={id === current}
           title={current && id !== current ? "Continue with " + AGENTS[id].label : AGENTS[id].label}

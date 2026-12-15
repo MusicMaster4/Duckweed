@@ -2488,6 +2488,7 @@ export function createClaudeAdapter(): AgentAdapter {
     checkpoint,
     restore,
     adoptTranscript,
+    canResume: () => true,
     endsOnStdinClose: true,
     // Background agents live inside the CLI. `--resume` does not revive them.
     backgroundWorkEndsWithProcess: true,

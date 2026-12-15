@@ -1,0 +1,203 @@
+/* Coach marks for the first-run tutorial.
+
+   The ring sits just above the app's resting chrome (z 28) but below its menus
+   (30 to 35), so a menu the user opens from the outlined control still shows
+   at full strength. The popover sits above those menus and below the modal
+   backdrops (50 and up); the tour hides itself while one of those is open. */
+
+.tour-ring {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 28;
+  border-radius: 9px;
+  pointer-events: none;
+  /* The first shadow is the outline, the second dims the rest of the window.
+     Neither is blurred, so there is no halo around the outline. */
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 72%, transparent),
+    0 0 0 200vmax rgba(8, 9, 12, 0.55);
+  transition:
+    transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    width 200ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    height 200ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  will-change: transform;
+}
+
+.tour-pop {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  box-sizing: border-box;
+  width: min(312px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 13px 15px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  user-select: text;
+  animation: tour-pop-in 140ms ease-out;
+}
+
+.tour-pop:focus {
+  outline: none;
+}
+
+.tour-pop:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+@keyframes tour-pop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A small notch on the edge that faces the target. Drawn as a rotated square
+   with the popover's own fill and border, two of its sides hidden. */
+.tour-arrow {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  pointer-events: none;
+}
+
+.tour-pop[data-placement="bottom"] .tour-arrow {
+  top: -6px;
+  margin-left: -5px;
+  border-right: 0;
+  border-bottom: 0;
+  transform: rotate(45deg);
+}
+
+.tour-pop[data-placement="top"] .tour-arrow {
+  bottom: -6px;
+  margin-left: -5px;
+  border-left: 0;
+  border-top: 0;
+  transform: rotate(45deg);
+}
+
+.tour-pop[data-placement="right"] .tour-arrow {
+  left: -6px;
+  margin-top: -5px;
+  border-right: 0;
+  border-top: 0;
+  transform: rotate(45deg);
+}
+
+.tour-pop[data-placement="left"] .tour-arrow {
+  right: -6px;
+  margin-top: -5px;
+  border-left: 0;
+  border-bottom: 0;
+  transform: rotate(45deg);
+}
+
+/* The arrow pokes outside the box; let it, without giving the box scrollbars. */
+.tour-pop[data-placement="top"],
+.tour-pop[data-placement="bottom"],
+.tour-pop[data-placement="left"],
+.tour-pop[data-placement="right"] {
+  overflow: visible;
+}
+
+.tour-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.tour-progress {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tour-skip {
+  margin-right: -5px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.tour-skip:hover {
+  background: var(--hover);
+  color: var(--text-dim);
+}
+
+.tour-title {
+  margin: 0 0 5px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+
+.tour-body {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 13px;
+}
+
+.tour-skip:focus-visible,
+.tour-actions .update-btn:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+/* A click the tour held back: one short sideways shake toward the popover. */
+.tour-pop.is-nudged {
+  animation: tour-nudge 300ms ease-in-out;
+}
+
+@keyframes tour-nudge {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  25% {
+    translate: -4px 0;
+  }
+  50% {
+    translate: 4px 0;
+  }
+  75% {
+    translate: -2px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-ring {
+    transition: none;
+  }
+
+  .tour-pop {
+    animation: none;
+  }
+
+  /* No movement; the border brightens for a moment instead. */
+  .tour-pop.is-nudged {
+    animation: none;
+    border-color: var(--accent-line);
+  }
+}

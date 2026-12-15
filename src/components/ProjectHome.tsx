@@ -134,7 +134,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
   }
 
   const browse = (
-    <button type="button" className="project-home-browse" disabled={busy} onClick={() => {
+    <button type="button" className="project-home-browse" data-tour="open-project" disabled={busy} onClick={() => {
       setDropError("");
       onBrowse();
     }}>

@@ -90,6 +90,8 @@ export interface Thread {
   after: ScheduledSend | null;
   pending: number;
   hasContext: boolean;
+  /** True when the thread's process is suspended to save memory and resumes on open. */
+  sleeping?: boolean;
 }
 
 export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";

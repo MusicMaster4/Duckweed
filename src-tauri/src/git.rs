@@ -191,6 +191,137 @@ pub fn create_worktree(path: &str, name: &str) -> Result<crate::project::Project
     crate::project::info(target)
 }
 
+/// One checkout of the repository, as the Worktrees tool lists it.
+#[derive(Serialize, Clone, Debug)]
+pub struct Worktree {
+    pub path: String,
+    /// Folder name, which is how people tell their worktrees apart.
+    pub name: String,
+    /// `None` when `HEAD` is detached.
+    pub branch: Option<String>,
+    pub head: String,
+    /// The checkout that owns the `.git` directory. It can never be removed.
+    pub main: bool,
+    pub locked: bool,
+    /// Git still lists the worktree, but its folder is gone.
+    pub missing: bool,
+    /// Uncommitted work, or `None` when it could not be read.
+    pub changes: Option<DiffStats>,
+}
+
+/// Git prints forward slashes everywhere. Paths that leave here are compared
+/// with the ones Duckweed opened, so they use the platform's separator.
+fn native_path(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    let clean = |value: &str| {
+        let value = native_path(value);
+        let value = value.trim_end_matches(['/', '\\']).to_string();
+        if cfg!(windows) {
+            value.to_lowercase()
+        } else {
+            value
+        }
+    };
+    clean(a) == clean(b)
+}
+
+/// Parse `git worktree list --porcelain`. The first record is the main checkout.
+fn parse_worktrees(listing: &str) -> Vec<Worktree> {
+    let mut trees: Vec<Worktree> = Vec::new();
+    for line in listing.lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            let path = native_path(value);
+            let name = Path::new(&path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&path)
+                .to_string();
+            trees.push(Worktree {
+                main: trees.is_empty(),
+                path,
+                name,
+                branch: None,
+                head: String::new(),
+                locked: false,
+                missing: false,
+                changes: None,
+            });
+            continue;
+        }
+        let Some(tree) = trees.last_mut() else { continue };
+        match key {
+            "HEAD" => tree.head = value.chars().take(8).collect(),
+            "branch" => {
+                tree.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())
+            }
+            "locked" => tree.locked = true,
+            "prunable" => tree.missing = true,
+            _ => {}
+        }
+    }
+    trees
+}
+
+/// Every checkout of the repository `path` belongs to, main checkout first.
+pub fn worktrees(path: &str) -> Result<Vec<Worktree>, String> {
+    let dir = Path::new(path);
+    if !dir.is_dir() {
+        return Err(format!("`{path}` is not a directory"));
+    }
+    let mut trees = parse_worktrees(&git_read(dir, &["worktree", "list", "--porcelain"])?);
+    for tree in &mut trees {
+        tree.missing = tree.missing || !Path::new(&tree.path).is_dir();
+    }
+    // Each checkout has its own index, so their diffs are independent walks.
+    let changes: Vec<Option<DiffStats>> = thread::scope(|scope| {
+        let workers: Vec<_> = trees
+            .iter()
+            .map(|tree| {
+                let missing = tree.missing;
+                let path = tree.path.as_str();
+                scope.spawn(move || if missing { None } else { diff_stats(path).ok() })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().ok().flatten())
+            .collect()
+    });
+    for (tree, changes) in trees.iter_mut().zip(changes) {
+        tree.changes = changes;
+    }
+    Ok(trees)
+}
+
+/// Delete a linked worktree's folder and its Git bookkeeping. The branch is
+/// kept, so committed work survives. Uncommitted work only goes with `force`.
+pub fn remove_worktree(path: &str, target: &str, force: bool) -> Result<(), String> {
+    let dir = Path::new(path);
+    let trees = parse_worktrees(&git_read(dir, &["worktree", "list", "--porcelain"])?);
+    let Some(tree) = trees.iter().find(|tree| same_path(&tree.path, target)) else {
+        return Err("That worktree no longer exists.".into());
+    };
+    if tree.main {
+        return Err("The main checkout cannot be removed.".into());
+    }
+    // Git refuses to remove the worktree it is running in.
+    let main = trees.first().map(|tree| tree.path.clone()).unwrap_or_default();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.extend(["--", tree.path.as_str()]);
+    git(Path::new(&main), &args).map(|_| ())
+}
+
 pub fn checkout(path: &str, branch: &str) -> Result<(), String> {
     let dir = Path::new(path);
     if !dir.is_dir() {
@@ -948,6 +1079,54 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.dir.join("test.txt")).unwrap(), "local");
         assert!(create_worktree(repo.path(), &name).is_err());
         repo.git(&["worktree", "remove", &tree.path]);
+    }
+
+    #[test]
+    fn lists_and_removes_linked_worktrees() {
+        let repo = TempRepo::new("worktree-list");
+        repo.write("test.txt", "committed");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "initial"]);
+        let name = uuid::Uuid::new_v4().to_string();
+        let tree = create_worktree(repo.path(), &name).unwrap();
+
+        let listed = worktrees(repo.path()).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed[0].main && !listed[1].main);
+        assert!(same_path(&listed[1].path, &tree.path));
+        assert_eq!(listed[1].branch.as_deref(), Some(format!("duckweed/{name}").as_str()));
+        assert_eq!(listed[1].changes.as_ref().map(|stats| stats.files), Some(0));
+
+        // The main checkout is never removable, from either side.
+        assert!(remove_worktree(&tree.path, repo.path(), true).is_err());
+        assert!(remove_worktree(repo.path(), "/nowhere/at/all", true).is_err());
+
+        // Uncommitted work blocks a plain removal and survives the attempt.
+        std::fs::write(Path::new(&tree.path).join("draft.txt"), "unsaved").unwrap();
+        let dirty = worktrees(repo.path()).unwrap();
+        assert_eq!(dirty[1].changes.as_ref().map(|stats| stats.files), Some(1));
+        assert!(remove_worktree(repo.path(), &tree.path, false).is_err());
+        assert!(Path::new(&tree.path).join("draft.txt").exists());
+
+        // Removing from inside the worktree itself still works with force.
+        remove_worktree(&tree.path, &tree.path, true).unwrap();
+        assert!(!Path::new(&tree.path).exists());
+        assert_eq!(worktrees(repo.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn worktree_listing_reads_detached_locked_and_missing_states() {
+        let listing = "worktree C:/work/app\nHEAD 0123456789abcdef\nbranch refs/heads/main\n\n\
+worktree C:/work/app-fix\nHEAD fedcba9876543210\ndetached\nlocked reason\n\n\
+worktree C:/work/app-gone\nHEAD 1111111122222222\nbranch refs/heads/duckweed/gone\nprunable gitdir file points to non-existent location\n";
+        let trees = parse_worktrees(listing);
+        assert_eq!(trees.len(), 3);
+        assert!(trees[0].main);
+        assert_eq!(trees[0].head, "01234567");
+        assert_eq!(trees[1].name, "app-fix");
+        assert!(trees[1].branch.is_none() && trees[1].locked);
+        assert_eq!(trees[2].branch.as_deref(), Some("duckweed/gone"));
+        assert!(trees[2].missing);
     }
 
     fn numbered(count: usize) -> String {

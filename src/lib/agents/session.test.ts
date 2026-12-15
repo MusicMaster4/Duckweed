@@ -869,6 +869,28 @@ describe("Custom agent UI sessions", () => {
     expect(workspaceRecovery.get(termId)?.timedMessages).toEqual(timedMessages);
   });
 
+  test("announces only the first submitted prompt, never restored history", async () => {
+    const termId = "first-prompt-announcement";
+    const seen: [string, string][] = [];
+    const off = session.subscribeFirstPrompt((term, text) => { if (term === termId) seen.push([term, text]); });
+    try {
+      await session.start(termId, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+      feed({ type: "system", subtype: "init", session_id: "first-prompt-session" });
+      expect(session.submit(termId, "/usage")).toBe(true);
+      expect(session.submit(termId, "  Name this thread  ")).toBe(true);
+      expect(session.submit(termId, "A follow-up")).toBe(true);
+      expect(seen).toEqual([[termId, "Name this thread"]]);
+      session.flushRecovery();
+      const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(termId)?.agent));
+      session.stop(termId);
+      await session.start(termId, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+      session.submit(termId, "After restart");
+      expect(seen).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+
   test("a failed recovery retains its draft and blocks scheduled delivery", async () => {
     const termId = "recover-failure";
     await session.start(termId, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
@@ -2438,6 +2460,173 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
       session.stop(termId);
+    }
+  });
+
+  test("registers a new session synchronously and reuses cached models while starting", async () => {
+    const firstTerm = "instant-start-first";
+    const secondTerm = "instant-start-second";
+    try {
+      const firstStart = session.start(firstTerm, grokLaunch, "H:/project");
+      // Available on the exact synchronous call before any await resolves.
+      expect(session.get(firstTerm)?.status).toBe("starting");
+      await firstStart;
+      await flush();
+      const init = sent.map(rpc).findLast((message) => message.method === "initialize");
+      feed({ jsonrpc: "2.0", id: init?.id, result: { protocolVersion: 1 } });
+      await flush();
+      const created = sent.map(rpc).findLast((message) => message.method === "session/new");
+      feed({
+        jsonrpc: "2.0",
+        id: created?.id,
+        result: {
+          sessionId: "s-cache",
+          models: {
+            currentModelId: "grok-4.6",
+            availableModels: [{ modelId: "grok-4.6", name: "Grok 4.6" }],
+          },
+        },
+      });
+      await flush();
+      expect(session.get(firstTerm)?.models).toEqual([
+        expect.objectContaining({ id: "grok-4.6", label: "Grok 4.6" }),
+      ]);
+
+      const secondStart = session.start(secondTerm, grokLaunch, "H:/project");
+      expect(session.get(secondTerm)?.status).toBe("starting");
+      expect(session.get(secondTerm)?.models).toEqual([
+        expect.objectContaining({ id: "grok-4.6", label: "Grok 4.6" }),
+      ]);
+      await secondStart;
+    } finally {
+      session.stop(firstTerm);
+      session.stop(secondTerm);
+    }
+  });
+
+  test("hibernates an idle Claude session without losing transcript, draft, or resume id, and wakes with --resume", async () => {
+    const termId = "hibernate-claude";
+    const claudeLaunch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    try {
+      await session.start(termId, claudeLaunch, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: "claude-sess-42", model: "claude-sonnet-4-6" });
+      session.submit(termId, "Fix the leak");
+      feed({
+        type: "assistant",
+        message: { id: "a1", content: [{ type: "text", text: "Done." }] },
+      });
+      feed({ type: "result", subtype: "success", session_id: "claude-sess-42" });
+      await flush();
+
+      session.setDraft(termId, "Follow-up draft");
+      session.setDraftImages(termId, [image]);
+      expect(session.canHibernate(termId)).toBe(true);
+
+      const stopsBefore = nativeStops;
+      expect(session.hibernate(termId)).toBe(true);
+      await flush();
+
+      expect(session.isActive(termId)).toBe(false);
+      expect(session.get(termId)).toBeNull();
+      expect(session.isHibernated(termId)).toBe(true);
+      expect(nativeStops).toBeGreaterThan(stopsBefore);
+      expect(session.getDraft(termId)).toBe("Follow-up draft");
+      expect(session.getDraftImages(termId)).toEqual([image]);
+
+      const saved = workspaceRecovery.get(termId)?.agent;
+      expect(saved?.runtime).toBeUndefined();
+      expect(saved?.sessionId).toBe("claude-sess-42");
+      expect(saved?.launch.resumeId).toBe("claude-sess-42");
+      expect(saved?.items.some((item) => item.kind === "user" && item.text === "Fix the leak")).toBe(true);
+      expect(session.hibernatedState(termId)?.sessionId).toBe("claude-sess-42");
+
+      // Reopening with the saved snapshot shows history immediately and spawns with --resume.
+      await session.start(
+        termId,
+        { ...saved!.launch, prompt: null, resume: false, resumeId: saved!.sessionId },
+        saved!.cwd,
+        saved!,
+      );
+      expect(session.isActive(termId)).toBe(true);
+      expect(session.isHibernated(termId)).toBe(false);
+      expect(spawn?.args).toContain("--resume");
+      expect(spawn?.args).toContain("claude-sess-42");
+      expect(session.get(termId)?.items.some((item) => item.kind === "user" && item.text === "Fix the leak")).toBe(true);
+      expect(session.getDraft(termId)).toBe("Follow-up draft");
+    } finally {
+      session.stop(termId);
+      workspaceRecovery.remove(termId);
+    }
+  });
+
+  test("hibernating a blank session drops provisional session ids so waking starts fresh", async () => {
+    const termId = "hibernate-blank-codex";
+    try {
+      await session.start(termId, codexLaunch, "H:/project");
+      await codexHandshake("provisional-empty-thread");
+      session.setDraft(termId, "Draft before first send");
+      expect(session.canHibernate(termId)).toBe(true);
+
+      expect(session.hibernate(termId)).toBe(true);
+      await flush();
+
+      const saved = workspaceRecovery.get(termId)?.agent;
+      expect(saved?.sessionId).toBeNull();
+      expect(saved?.launch.resumeId).toBeNull();
+      expect(saved?.draft).toBe("Draft before first send");
+      expect(nativeStopModes.at(-1)).toBe(false);
+    } finally {
+      session.stop(termId);
+      workspaceRecovery.remove(termId);
+    }
+  });
+
+  test("refuses to hibernate busy sessions or non-resumable ACP sessions with history", async () => {
+    const busyTerm = "hibernate-busy-claude";
+    const nonResumableAcp = "hibernate-nonresumable-acp";
+    const resumableAcp = "hibernate-resumable-acp";
+    try {
+      await session.start(busyTerm, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: "busy-1" });
+      session.submit(busyTerm, "Still running");
+      await flush();
+      expect(session.get(busyTerm)?.status).toBe("working");
+      expect(session.canHibernate(busyTerm)).toBe(false);
+      expect(session.hibernate(busyTerm)).toBe(false);
+
+      // ACP agent without loadSession: blank can hibernate, but once it has turns it stays awake.
+      await session.start(nonResumableAcp, cursorLaunch, "H:/project");
+      await handshake({ loadSession: false });
+      expect(session.canHibernate(nonResumableAcp)).toBe(true);
+      session.submit(nonResumableAcp, "Keep my unresumable context");
+      await flush();
+      const promptReq = sent.map(rpc).findLast((message) => message.method === "session/prompt");
+      feed({ jsonrpc: "2.0", id: promptReq?.id, result: { stopReason: "end_turn" } });
+      await flush();
+      expect(session.get(nonResumableAcp)?.status).toBe("idle");
+      expect(session.canHibernate(nonResumableAcp)).toBe(false);
+
+      // ACP agent with loadSession: idle with history CAN hibernate cleanly.
+      await session.start(resumableAcp, openCodeLaunch, "H:/project");
+      await handshake({ loadSession: true });
+      session.submit(resumableAcp, "Resumable turn");
+      await flush();
+      const resumableReq = sent.map(rpc).findLast((message) => message.method === "session/prompt");
+      feed({ jsonrpc: "2.0", id: resumableReq?.id, result: { stopReason: "end_turn" } });
+      await flush();
+      expect(session.get(resumableAcp)?.status).toBe("idle");
+      expect(session.canHibernate(resumableAcp)).toBe(true);
+      expect(session.hibernate(resumableAcp)).toBe(true);
+      expect(workspaceRecovery.get(resumableAcp)?.agent?.sessionId).toBe("s1");
+    } finally {
+      session.stop(busyTerm);
+      session.stop(nonResumableAcp);
+      session.stop(resumableAcp);
+      workspaceRecovery.remove(busyTerm);
+      workspaceRecovery.remove(nonResumableAcp);
+      workspaceRecovery.remove(resumableAcp);
     }
   });
 });

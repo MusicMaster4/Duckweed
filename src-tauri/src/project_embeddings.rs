@@ -1,12 +1,11 @@
 //! Optional multilingual search. The WebView supplies only a query or project
-//! descriptions. Credentials stay in the system keyring and never come back
-//! through IPC, including in provider error responses.
+//! descriptions. The OpenRouter key is owned by `crate::openrouter`; it stays
+//! in the system keyring and never comes back through IPC, including in
+//! provider error responses.
 
-use reqwest::blocking::Client;
+use crate::openrouter::{client, read_key};
 use serde::Deserialize;
 use std::io::Read;
-use std::sync::OnceLock;
-use std::time::Duration;
 
 const MODEL: &str = "qwen/qwen3-embedding-8b";
 const DIMENSIONS: usize = 1024;
@@ -14,62 +13,6 @@ const MAX_BATCH: usize = 8;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const INVALID_RESPONSE: &str = "OpenRouter returned invalid project embeddings.";
-
-fn credential() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("dev.slop.duckweed.projects", "openrouter")
-        .map_err(|_| "The system credential store is unavailable.".into())
-}
-
-fn read_key() -> Result<Option<String>, String> {
-    match credential()?.get_password() {
-        Ok(value) => Ok((!value.is_empty()).then_some(value)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => Err("Could not read the OpenRouter key from the system credential store.".into()),
-    }
-}
-
-#[tauri::command]
-pub async fn project_embedding_key_present() -> Result<bool, String> {
-    crate::blocking(|| Ok(read_key()?.is_some())).await
-}
-
-#[tauri::command]
-pub async fn project_embedding_key_set(key: String) -> Result<(), String> {
-    crate::blocking(move || {
-        let entry = credential()?;
-        if key.is_empty() {
-            return match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(_) => Err("Could not remove the OpenRouter key.".into()),
-            };
-        }
-        let key = key.trim();
-        if key.is_empty() || key.len() > 1024 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("Enter a valid OpenRouter API key.".into());
-        }
-        entry
-            .set_password(key)
-            .map_err(|_| "Could not save the OpenRouter key in the system credential store.".into())
-    })
-    .await
-}
-
-fn client() -> Result<&'static Client, String> {
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            Client::builder()
-                .user_agent(concat!("Duckweed/", env!("CARGO_PKG_VERSION")))
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(20))
-                .build()
-                .map_err(|_| "Could not initialize the search client.".into())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
 
 #[derive(Deserialize)]
 struct Embedding {

@@ -42,9 +42,11 @@ export function StatusBar({
 
   return (
     <footer className="statusbar">
-      <span className="status-item status-path" title={meta?.cwd || project?.path || ""}>
-        {meta?.cwd || project?.path || "no project"}
-      </span>
+      {(meta?.cwd || project?.path) && (
+        <span className="status-item status-path" title={meta?.cwd || project?.path}>
+          {meta?.cwd || project?.path}
+        </span>
+      )}
       {project?.is_git && (
         <div className="status-git">
           <BranchMenu project={project} onSwitched={onProjectRefresh} />

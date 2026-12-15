@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { triggerScheduledSends, type ScheduledSend } from "./scheduledSend";
 import {
   createRecoveryStore, parseRecovery, recoverySaveDelay,
   RECOVERY_SAVE_INTERVAL_MS, RECOVERY_SAVE_MAX_INTERVAL_MS,
@@ -34,7 +35,7 @@ describe("workspace crash recovery", () => {
     expect(restarted.get("claude-pane")).toMatchObject({
       cwd: "H:/project", draft: "Unsent\nwork", timed: { at: 1234 },
     });
-    expect(restarted.get("other-pane")?.scheduled?.targetTermId).toBe("claude-pane");
+    expect(restarted.get("other-pane")?.scheduled).toEqual({ targetTermId: "claude-pane", targetLabel: "Claude" });
   });
 
   test("closing one pane removes its recovery and dependent completion schedules", () => {
@@ -48,6 +49,35 @@ describe("workspace crash recovery", () => {
     store.flush();
     expect(parseRecovery(disk).panes.b).toBeUndefined();
     expect(parseRecovery(disk).panes.a).toMatchObject({ draft: "keep", timed: { at: 5000 }, scheduled: null });
+  });
+
+  test("restores group progress and cancels only when an unfinished target disappears", () => {
+    const { store, writes, tick } = recoveryHarness();
+    const targets = ["a", "b", "c"].map(id => ({ targetTermId: id, targetLabel: id }));
+    const waiting = triggerScheduledSends(new Map<string, ScheduledSend>([["source", { targets }]]), "b");
+    store.update("source", { scheduled: waiting.get("source") });
+    store.remove("b");
+    tick();
+    const restarted = createRecoveryStore(() => writes.at(-1)!, () => {});
+    const remaining = restarted.get("source")?.scheduled;
+    expect(remaining).toEqual({ targets: [targets[0], targets[2]] });
+    const resumed = triggerScheduledSends(new Map([["source", remaining!]]), "c");
+    expect(resumed.get("source")?.triggered).toBeFalsy();
+    expect(triggerScheduledSends(resumed, "a").get("source")?.triggered).toBeTrue();
+    restarted.remove("c");
+    expect(restarted.get("source")?.scheduled).toBeNull();
+    store.prune(["source", "a"]);
+    expect(store.get("source")?.scheduled).toBeNull();
+  });
+
+  test("rejects malformed groups instead of sending before every target finishes", () => {
+    const a = { targetTermId: "a", targetLabel: "A" };
+    const b = { targetTermId: "b", targetLabel: "B" };
+    for (const scheduled of [{ targets: [] }, { targets: [a, null] }, { targets: [a, a] },
+      { targets: [a, b], triggered: true }, { targets: [a, { targetTermId: "b" }] }]) {
+      const saved = JSON.stringify({ version: 1, panes: { source: { scheduled } } });
+      expect(parseRecovery(saved).panes.source.scheduled).toBeNull();
+    }
   });
 
   test("shutdown cleanup cannot erase the last live snapshot", () => {

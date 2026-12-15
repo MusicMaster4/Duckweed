@@ -20,6 +20,30 @@ export const homeDir = () => invoke<string>("home_dir");
 export const experimentsDir = () => invoke<string>("experiments_dir");
 export const createWorktree = (path: string, name: string) =>
   invoke<ProjectInfo>("git_create_worktree", { path, name });
+
+/** One checkout of a repository, as the Worktrees tool lists it. */
+export interface Worktree {
+  path: string;
+  /** Folder name. */
+  name: string;
+  /** Null when HEAD is detached. */
+  branch: string | null;
+  head: string;
+  /** The checkout that owns the repository. It cannot be removed. */
+  main: boolean;
+  locked: boolean;
+  /** Git still lists it, but the folder is gone. */
+  missing: boolean;
+  /** Uncommitted work, or null when it could not be read. */
+  changes: DiffStats | null;
+}
+
+/** Every checkout of the repository `path` belongs to, main checkout first. */
+export const gitWorktrees = (path: string) => invoke<Worktree[]>("git_worktrees", { path });
+
+/** Delete a linked worktree. Its branch is kept; `force` drops uncommitted work. */
+export const gitRemoveWorktree = (path: string, target: string, force: boolean) =>
+  invoke<void>("git_remove_worktree", { path, target, force });
 export const projectInfo = (path: string) => invoke<ProjectInfo>("project_info", { path });
 export const watchProject = (path: string | null) => invoke<void>("watch_project", { path });
 export const frontendReady = () => invoke<void>("frontend_ready");
@@ -421,6 +445,34 @@ export const portForward = (pid: number, port: number, ownerIds: string[] = []) 
 export const portForwardStop = (id: string) =>
   invoke<void>("port_forward_stop", { id });
 
+/** One process a thread left running below its shell or agent. */
+export interface AppProcess {
+  pid: number;
+  parent: number;
+  name: string;
+  command: string | null;
+  /** Milliseconds since the Unix epoch. */
+  started_at: number | null;
+  owner_id: string;
+  owner_kind: "terminal" | "agent";
+  /** When the thread's own shell or agent started. */
+  owner_started_at: number | null;
+  /** 0 for something the thread started itself, 1 for what that started. */
+  depth: number;
+}
+
+export interface ProcessSnapshot {
+  processes: AppProcess[];
+  ports: AppPort[];
+  scanned_at: number;
+}
+
+/** Everything still running under Duckweed's threads, with its listeners. */
+export const processesList = () => invoke<ProcessSnapshot>("processes_list");
+
+/** Stop one listed process and everything it started. */
+export const processStop = (pid: number) => invoke<void>("process_stop", { pid });
+
 /** Folder request from Explorer / the CLI, if the app was cold-started with one. */
 export type LaunchAction = "new_tab" | "new_window";
 
@@ -630,6 +682,10 @@ export interface AgentHealth {
 /** Whether the agent process behind a pane still runs. Null when none is registered. */
 export const agentProcHealth = (id: string) =>
   invoke<AgentHealth | null>("agent_proc_health", { id });
+
+/** Terminal ids with a currently running native agent process. */
+export const agentProcLiveIds = () =>
+  invoke<string[]>("agent_proc_live_ids");
 
 /** Global native policy also applies to agents launched after this call. */
 export const agentAutomaticApproval = (setting: number | "until-disabled" | null) =>

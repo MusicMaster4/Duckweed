@@ -163,11 +163,21 @@ unattached, every prompt and checklist item is fictional, and the port IDs and
 addresses are synthetic. No account, local path, repository content, credential,
 or real public tunnel appears in these images.
 
-### Start several threads together
+### Give every agent its own checkout
 
-**Presets** opens up to 16 new threads in the current project. Each entry is a
-shell command or an empty terminal. Existing threads keep running. Saved
-layouts open as presets, in the same order as their original commands.
+**Worktrees** lists every checkout of the project's repository with its branch,
+its uncommitted changes, and the threads working in it. Start a thread in any
+of them, create a new one, or remove a finished worktree. Removing deletes the
+folder and keeps the branch, and Duckweed asks again before discarding
+uncommitted files.
+
+### See what your agents are told
+
+**Context** gathers what each provider reads before it answers: instruction
+files such as `AGENTS.md` and `CLAUDE.md`, local skills, and configured MCP
+servers, for the project and for your user account. Click any entry to open its
+file in the built-in editor. Server arguments, URL paths and environment
+values are never shown.
 
 ### Keep the instructions and the finish line close
 
@@ -202,15 +212,15 @@ they clear themselves, and every list survives restarts and updates.
 
 ### Turn a local server into a shareable preview
 
-Ports shows servers in the current thread. Select **Include other threads in
-this project** when your frontend and backend run in separate threads. Open or
-copy a local address, stop the owning process, or create a
-temporary public HTTPS link without leaving Duckweed. Shared servers remain
+Processes shows what the project's threads left running: servers, watchers,
+builds and tests, grouped by thread, each with its command line, age and the
+ports it listens on. Open or copy a local address, stop a process tree, or
+create a temporary public HTTPS link without leaving Duckweed. Shared servers remain
 clearly marked, and their tunnels stop when you stop sharing, close the process,
 or exit the app.
 
 <a href="docs/images/duckweed-tools-ports.png">
-  <img src="docs/images/duckweed-tools-ports.png" alt="Duckweed Ports tool showing a local development server and a second server with a synthetic public preview link" width="100%" />
+  <img src="docs/images/duckweed-tools-ports.png" alt="Duckweed port sharing showing a local development server and a second server with a synthetic public preview link" width="100%" />
 </a>
 
 <sub><strong>Local and public addresses.</strong> See which thread owns a server, copy its URL, and control sharing from the same workspace.</sub>
@@ -238,11 +248,11 @@ action runs. Restarting Duckweed always leaves the machine alone.
 | Tool | What it keeps within reach |
 | --- | --- |
 | **Files** | Browse the current project, search across open projects, open files in the built-in editor, and insert paths into a terminal or agent. |
-| **Presets** | Launch a set of terminal or agent threads with saved startup commands. |
+| **Worktrees** | List the repository's checkouts, see their changes and threads, start a thread in one, and remove finished worktrees. |
 | **Checklist** | Maintain a persistent task list for each thread, including progress and recently finished items. |
 | **Prompts** | Search, edit, copy, and drag reusable instructions into any shell or agent composer. |
-| **Statistics** | Follow session uptime, estimated agent cost, tokens, request counts, workspace size, listening ports, and saved commands. |
-| **Ports** | Inspect local servers, copy or open addresses, share a temporary public preview, and stop sharing or close the process. |
+| **Context** | Read the instruction files, local skills, and MCP servers each agent is configured with, and open any of them. |
+| **Processes** | See what each thread left running, open or copy server addresses, share a temporary public preview, and stop a process tree. |
 | **Power** | Sleep or shut down the computer after every thread has stayed idle for the selected cooldown. |
 
 ## Why Duckweed exists
@@ -252,7 +262,7 @@ tests in a shell. Each thread keeps its own draft and scrollback. **Running**
 and **Inbox** help you find work that needs attention across projects.
 
 Duckweed does not host your repository or wrap your coding tools in another
-service. It runs the shells and CLIs already installed on your computer. Presets
+service. It runs the shells and CLIs already installed on your computer. Prompts
 and settings are saved locally, and agent usage is calculated from the local
 session files those tools already keep.
 
@@ -531,12 +541,12 @@ syncs encrypted workspace metadata and conversation history through the relay.
 Provider CLIs can contact their own services, and Claude quota cards can
 query Claude's official usage endpoint with the local Claude Code session.
 
-The Ports tool's **Share publicly** action creates a temporary HTTPS address
+The Processes tool's **Share publicly** action creates a temporary HTTPS address
 through an outbound SSH tunnel when OpenSSH is installed. Duckweed falls back
 to Cloudflare Quick Tunnels or ngrok when needed. Anyone with that address can reach
-the selected local HTTP server and its backend ports. Sharing starts with
-the current thread. Enable **Include other threads in this project** before
-sharing to include backend ports in other open threads for that project.
+the selected local HTTP server and the other ports of the thread it was shared
+from. Enable **Public links also reach the other threads' ports** before
+sharing when your frontend and backend run in separate threads of the project.
 Public links are intended for
 development and testing, not production. Duckweed shows the link only after an
 browser-style HTTPS check reaches its local proxy using normal DNS, without
@@ -549,7 +559,7 @@ keep the existing link. Ownership is checked again for incoming requests.
 
 Keep Duckweed and the servers running, and the computer awake and online. Stop
 sharing revokes access and closes existing connections. Closing the process from
-the Ports tool or exiting Duckweed also stops its tunnel. Links are temporary and
+the Processes tool or exiting Duckweed also stops its tunnel. Links are temporary and
 depend on the tunnel provider and the visitor's network. Cloudflare Quick Tunnels
 [do not support SSE](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/);
 Duckweed displays a notice when using that fallback. No tunnel can make every

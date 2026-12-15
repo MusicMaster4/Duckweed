@@ -22,6 +22,8 @@ const paths = {
   branch: "M7 3v13 M17 8q0 5-5 5t-5 4 M20 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M10 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   commands: "M4 7l5 5-5 5 M12 17h8",
   send: "M12 20V4 M5 11l7-7 7 7",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  pencil: "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
 };
 
 export function ThreadIcon({ name }: { name: keyof typeof paths }) {

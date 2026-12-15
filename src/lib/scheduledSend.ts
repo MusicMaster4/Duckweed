@@ -19,15 +19,31 @@ export interface AgentTarget {
   detail: string;
 }
 
-/** One pending message waiting for another terminal to finish its turn. */
-export interface ScheduledSend {
+interface CompletionTarget {
   targetTermId: string;
   targetLabel: string;
+}
+
+/** Keep the original single-agent format. For groups, only unfinished targets remain. */
+export type ScheduledSend = (CompletionTarget | { targets: CompletionTarget[] }) & {
   destination?: ScheduleDestination;
   /** Remote schedules own their content. Desktop triggers still use the live draft. */
   payload?: { text: string; images: AgentImageAttachment[] };
-  /** The target finished; delivery may still be waiting for the source to restore. */
+  /** All targets finished; delivery may still be waiting for the source to restore. */
   triggered?: boolean;
+};
+
+export function completionTargets(send: ScheduledSend): CompletionTarget[] {
+  return "targets" in send ? send.targets : [send];
+}
+
+export function completionLabel(send: ScheduledSend): string {
+  const targets = completionTargets(send);
+  return targets.length === 1 ? targets[0].targetLabel : `${targets.length} agents`;
+}
+
+export function completionTooltip(send: ScheduledSend): string {
+  return completionTargets(send).map(target => target.targetLabel).join("\n");
 }
 
 export const REPEAT_MINUTES = [5, 15, 30, 60, 120, 240, 1440] as const;
@@ -85,9 +101,12 @@ export function matchesScheduleDestination(
 export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetTermId: string) {
   let next = sends;
   for (const [term, send] of sends) {
-    if (send.targetTermId !== targetTermId || send.triggered) continue;
+    if (send.triggered) continue;
+    const targets = completionTargets(send);
+    const remaining = targets.filter(target => target.targetTermId !== targetTermId);
+    if (remaining.length === targets.length) continue;
     if (next === sends) next = new Map(sends);
-    next.set(term, { ...send, triggered: true });
+    next.set(term, remaining.length ? { ...send, targets: remaining } : { ...send, triggered: true });
   }
   return next;
 }

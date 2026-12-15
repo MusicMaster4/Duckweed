@@ -9,6 +9,8 @@ type Events = {
   "thread:provider": { termId: string; agent: import("./agents/types").AgentId };
   "thread:sent": { termId: string };
   "thread:search": undefined;
+  /** Start editing the title of the thread shown in the header. */
+  "thread:rename": { termId: string };
   "pane:search": { leafId: string };
   /** Switch to the tab that owns this terminal and select its pane. */
   "term:reveal": { termId: string };

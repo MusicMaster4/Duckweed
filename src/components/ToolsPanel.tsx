@@ -1,15 +1,14 @@
 import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 
 import { ChecklistTool } from "./ChecklistTool";
-import { LayoutsTool } from "./LayoutsTool";
-import { PortsTool } from "./PortsTool";
+import { ContextTool } from "./ContextTool";
 import { PowerWatchTool } from "./PowerWatchTool";
+import { ProcessesTool } from "./ProcessesTool";
 import { PromptsTool } from "./PromptsTool";
 import { ProjectExplorer } from "./ProjectExplorer";
-import { StatisticsTool } from "./StatisticsTool";
 import { Tooltip } from "./Tooltip";
+import { WorktreesTool, type WorktreeThread } from "./WorktreesTool";
 import * as checklist from "../lib/checklist";
-import type { LayoutDraft, LayoutTemplate } from "../lib/layouts";
 import * as powerWatch from "../lib/powerWatch";
 import type { AppPort } from "../lib/ipc";
 import type { EditorReveal, ProjectInfo, ProjectSearchTarget } from "../lib/types";
@@ -29,16 +28,17 @@ interface Props {
   onOpenFile: (path: string) => void;
   searchProjects: ProjectSearchTarget[];
   onOpenSearchResult: (projectPath: string, path: string, reveal: EditorReveal) => void;
-  getCurrentLayoutDraft: () => LayoutDraft | null;
-  onOpenLayout: (layout: LayoutTemplate) => void;
-  stats: {
-    threads: number;
-    projects: number;
-  };
-  /** Port-process owners belonging to the visible tab only. */
+  /** Every open thread, so a worktree can name who is working in it. */
+  threads: readonly WorktreeThread[];
+  onShowThread: (id: string) => void;
+  /** Start a new thread in a checkout that already exists. */
+  onOpenThread: (path: string) => void;
+  onNewWorktree: () => void;
+  /** Process owners belonging to the visible thread. */
   ownerNames: ReadonlyMap<string, string>;
+  /** Process owners in the project's other threads. */
   otherOwners: ReadonlyMap<string, string>;
-  /** Keep app-wide activity chrome current when the Ports tool scans or acts. */
+  /** Keep app-wide activity chrome current when the Processes tool scans or acts. */
   onPortsSnapshot: (ports: readonly AppPort[]) => void;
   /** Owned by App: the dock unmounts while Settings is up, and the tool the
       user was reading has to still be there when they come back. */
@@ -51,11 +51,11 @@ export const TOOLS_MAX_WIDTH = 560;
 
 export type SectionId =
   | "files"
-  | "layouts"
+  | "worktrees"
   | "prompts"
   | "checklist"
-  | "statistics"
-  | "ports"
+  | "context"
+  | "processes"
   | "power";
 
 /**
@@ -75,13 +75,14 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     ),
   },
   {
-    id: "layouts",
-    label: "Presets",
+    id: "worktrees",
+    label: "Worktrees",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="2.5" width="5" height="4.5" rx=".8" />
-        <rect x="9" y="2.5" width="5" height="4.5" rx=".8" />
-        <rect x="2" y="9" width="12" height="4.5" rx=".8" />
+        <circle cx="4.5" cy="3.5" r="1.5" />
+        <circle cx="4.5" cy="12.5" r="1.5" />
+        <circle cx="11.5" cy="5.5" r="1.5" />
+        <path d="M4.5 5v6M11.5 7c0 2.6-7 1.4-7 4" />
       </svg>
     ),
   },
@@ -107,23 +108,22 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     ),
   },
   {
-    id: "statistics",
-    label: "Statistics",
+    id: "context",
+    label: "Context",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M2.5 13.5h11" />
-        <rect x="3" y="8" width="2.5" height="4" rx=".5" />
-        <rect x="6.75" y="5.5" width="2.5" height="6.5" rx=".5" />
-        <rect x="10.5" y="2.5" width="2.5" height="9.5" rx=".5" />
+        <path d="M8 2.5l5.5 2.7L8 7.9 2.5 5.2z" />
+        <path d="M2.5 8L8 10.7 13.5 8" />
+        <path d="M2.5 10.8L8 13.5l5.5-2.7" />
       </svg>
     ),
   },
   {
-    id: "ports",
-    label: "Ports",
+    id: "processes",
+    label: "Processes",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M5 3v3M11 3v3M3.5 6h9v2.5a4.5 4.5 0 0 1-9 0zM8 13v1.5" />
+        <path d="M1.5 8.5h3L6 4l3 8.5 1.5-4h4" />
       </svg>
     ),
   },
@@ -157,9 +157,10 @@ export function ToolsPanel({
   onOpenFile,
   searchProjects,
   onOpenSearchResult,
-  getCurrentLayoutDraft,
-  onOpenLayout,
-  stats,
+  threads,
+  onShowThread,
+  onOpenThread,
+  onNewWorktree,
   ownerNames,
   otherOwners,
   onPortsSnapshot,
@@ -233,7 +234,7 @@ export function ToolsPanel({
     // Width comes from `--tools-width` on the motion wrapper, clamped there so
     // the dock cannot take over a small window. Resizing starts from this
     // rendered width so the handle responds immediately when the clamp applies.
-    <aside className="tools">
+    <aside className="tools" data-tour="tools-panel">
       <header className="tools-rail">
         <div className="tools-picker" role="tablist" aria-label="Tools">
           {SECTIONS.map((entry) => (
@@ -279,16 +280,18 @@ export function ToolsPanel({
         )}
         {section === "checklist" && <ChecklistTool scope={tabId} scopeLabel={tabTitle} />}
         {section === "prompts" && <PromptsTool />}
-        {section === "statistics" && <StatisticsTool {...stats} />}
-        {section === "ports" && (
-          <PortsTool key={tabId} ownerNames={ownerNames} otherOwners={otherOwners} onSnapshot={onPortsSnapshot} />
+        {section === "context" && <ContextTool project={project} onOpenFile={onOpenFile} />}
+        {section === "processes" && (
+          <ProcessesTool ownerNames={ownerNames} otherOwners={otherOwners} onSnapshot={onPortsSnapshot} />
         )}
         {section === "power" && <PowerWatchTool />}
-        {section === "layouts" && (
-          <LayoutsTool
-            projectName={project?.name ?? null}
-            getCurrentDraft={getCurrentLayoutDraft}
-            onOpen={onOpenLayout}
+        {section === "worktrees" && (
+          <WorktreesTool
+            project={project}
+            threads={threads}
+            onShowThread={onShowThread}
+            onOpenThread={onOpenThread}
+            onNewWorktree={onNewWorktree}
           />
         )}
       </div>

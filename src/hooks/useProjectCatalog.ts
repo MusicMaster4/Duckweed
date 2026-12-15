@@ -5,6 +5,7 @@ import { readStoredValue, saveDurably } from "../lib/durableStorage";
 import {
   loadEntries, needsProjectDescription, ProjectIndexer, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
 } from "../lib/projectCatalog";
+import { openRouterKeyPresent, subscribeOpenRouterKey } from "../lib/openrouter";
 import { subscribeProjectProviders } from "../lib/projectProviders";
 import { prepareProjectSearch, rankProjects } from "../lib/projectSearch";
 import { blendProjectMatches } from "../lib/projectSemantic";
@@ -35,13 +36,26 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
   const pathsRef = useRef(paths);
   pathsRef.current = paths;
 
-  function update(patch: Partial<typeof defaults>) {
-    const value = { ...preferences, ...patch };
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const update = useCallback((patch: Partial<typeof defaults>) => {
+    const value = { ...preferencesRef.current, ...patch };
+    preferencesRef.current = value;
     setPreferences(value);
     const raw = JSON.stringify(value);
     try { localStorage.setItem(key, raw); } catch { /* Use the native mirror. */ }
     saveDurably(key, raw);
-  }
+  }, []);
+
+  // The key is shared by every OpenRouter feature and may change anywhere.
+  // Search retries with a new key, and turns off once no key is left.
+  useEffect(() => subscribeOpenRouterKey(() => {
+    setKeyVersion(v => v + 1);
+    void openRouterKeyPresent().then(
+      saved => { if (!saved && preferencesRef.current.semantic) update({ semantic: false }); },
+      () => {},
+    );
+  }), [update]);
 
   useEffect(() => {
     let stale = false;
@@ -190,7 +204,6 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     enabled, semantic, remaining: remaining.length,
     onEnabled: value => update({ enabled: value }),
     onSemantic: value => update({ semantic: value }),
-    onKeyChange: () => setKeyVersion(v => v + 1),
     onBackfill: () => { for (const path of remaining) queue.current?.enqueue(path, true); },
   };
   return { catalog, settings, check };

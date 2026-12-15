@@ -2211,6 +2211,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       notify(ctx, "initialized", {});
       initialized = true;
 
+      // Probe the desktop browser bridge concurrently with account/read so
+      // Win32 process inspection overlaps the auth roundtrip instead of adding to it.
+      const bridgeTask = options.desktopBridge && !ctx.launch.resumeId
+        ? currentDesktopBridge()
+        : null;
+
       // thread/start succeeds without credentials. The first turn then
       // retries a 401 several times, which used to leave the UI working
       // forever. account/read detects that state before opening the thread.
@@ -2239,19 +2245,25 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         ctx.emit({ type: "status", status: "idle" });
         return;
       }
-      await ensureThread(ctx);
+      await ensureThread(ctx, bridgeTask);
     } catch (error) {
       if (!disposed) ctx.emit({ type: "status", status: "error", error: asString(asRecord(error)?.message) ?? "Codex refused to initialize." });
     }
   }
 
-  function ensureThread(ctx: AdapterContext): Promise<void> {
+  function ensureThread(
+    ctx: AdapterContext,
+    bridgeTask: Promise<CodexDesktopBridge | null> | null = null,
+  ): Promise<void> {
     if (disposed || authenticationRequired || threadId) return Promise.resolve();
-    if (!openingThread) openingThread = openThread(ctx).finally(() => { openingThread = null; });
+    if (!openingThread) openingThread = openThread(ctx, bridgeTask).finally(() => { openingThread = null; });
     return openingThread;
   }
 
-  async function openThread(ctx: AdapterContext) {
+  async function openThread(
+    ctx: AdapterContext,
+    bridgeTask: Promise<CodexDesktopBridge | null> | null = null,
+  ) {
     try {
       currentModel = ctx.launch.model;
       currentEffort = ctx.launch.effort;
@@ -2263,7 +2275,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         ...threadAccessParams(currentAccess),
         ...(currentModel ? { model: currentModel } : {}),
       };
-      let bridge = options.desktopBridge ? await currentDesktopBridge() : null;
+      let bridge = bridgeTask
+        ? await bridgeTask
+        : options.desktopBridge
+          ? await currentDesktopBridge()
+          : null;
       if (disposed) return;
       let thread: Record<string, unknown>;
       if (ctx.launch.resumeId) {
@@ -5257,6 +5273,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     },
 
     desktopThreadId: () => threadId,
+    canResume: () => true,
     refreshModels,
     refreshExtensions: async (ctx) => {
       // The shared service outlives the desktop app. Re-read updated plugin
