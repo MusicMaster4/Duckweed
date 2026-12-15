@@ -14,6 +14,46 @@ import {
 import type { MobileWorkspaceSnapshot } from "./ipc";
 
 describe("mobile command catalog", () => {
+  test("recognizes resolved aliases and exposes new effort tokens on the staged model", () => {
+    const commands = mobileSlashCommands({
+      commands: [{ name: "/model", description: "Choose model" }],
+      models: [
+        { id: "old", label: "Old", efforts: ["low"] },
+        { id: "next", label: "Next", resolvedModel: "provider-next-v3", efforts: ["turboSpeed", "Deep+"] },
+      ],
+      model: "old", effort: "low", nextModel: "provider-next-v3", nextEffort: "Deep+",
+    });
+    expect(commands[0].options?.filter(row => row.current)).toEqual([
+      { value: "next", label: "Next", description: "provider-next-v3", current: true },
+    ]);
+    expect(commands[1].name).toBe("/effort");
+    expect(commands[1].options?.map(item => [item.value, item.current])).toEqual([
+      ["turboSpeed", false], ["Deep+", true],
+    ]);
+  });
+
+  test("allows large provider catalogs and protects the chosen model if the relay budget shrinks", () => {
+    const commands = mobileSlashCommands({
+      commands: [{ name: "/model", description: "Choose model" }],
+      models: Array.from({ length: 150 }, (_, i) => ({ id: "model-" + i, label: "Model " + i, efforts: [] })),
+      model: "model-149", effort: null,
+    });
+    expect(commands[0].options).toHaveLength(150);
+    const snapshot: MobileWorkspaceSnapshot = {
+      projects: [{
+        id: "project", name: "Project", path: "C:/project", branch: null,
+        terminals: [{
+          id: "terminal", title: "Terminal", shell: "PowerShell", agent: "Codex",
+          model: "model-149", status: "idle", mode: "conversation", unreadOnDesktop: false,
+          completionSeq: 0, commands, activity: [], conversation: [], permission: null,
+        }],
+      }],
+    };
+    const bounded = fitMobileWorkspaceSnapshot(snapshot, 2500);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(2500);
+    expect(bounded.projects[0].terminals[0].commands[0].options?.find(row => row.current)?.value).toBe("model-149");
+  });
+
   test("shares provider model and effort choices with the current selection", () => {
     const commands = mobileSlashCommands({
       commands: [
@@ -194,6 +234,94 @@ describe("mobile workspace payload bounds", () => {
       ).toBe(true);
       expect(terminal.permission?.questions[0].options[0].label).toBe("Option 1");
     }
+  });
+
+  test("trims unfocused activity and commands before dropping focused conversation history", () => {
+    const snapshot: MobileWorkspaceSnapshot = {
+      projects: [{
+        id: "project",
+        name: "Project",
+        path: "C:/project",
+        branch: null,
+        terminals: [
+          {
+            id: "bg",
+            title: "Background",
+            shell: "PowerShell",
+            agent: "Codex",
+            model: "gpt",
+            status: "idle",
+            mode: "conversation",
+            unreadOnDesktop: false,
+            completionSeq: 0,
+            commands: Array.from({ length: 40 }, (_, i) => ({
+              name: `/cmd-${i}`,
+              description: "Long command description ".repeat(20),
+            })),
+            activity: Array.from({ length: 40 }, (_, i) => ({
+              id: `act-${i}`,
+              at: i,
+              kind: "tool" as const,
+              title: "Verbose background tool",
+              detail: "x".repeat(5_500),
+              command: null,
+              changes: [],
+              status: "done" as const,
+            })),
+            conversation: [],
+            permission: null,
+          },
+          {
+            id: "focused",
+            title: "Focused",
+            shell: "PowerShell",
+            agent: "Codex",
+            model: "gpt",
+            status: "idle",
+            mode: "conversation",
+            unreadOnDesktop: false,
+            completionSeq: 0,
+            commands: [],
+            activity: [],
+            conversation: [],
+            permission: null,
+            experience: {
+              termId: "focused",
+              agent: "codex",
+              program: "codex",
+              label: "Codex",
+              mark: "CX",
+              accent: "#10a37f",
+              status: "idle",
+              workStartedAt: null,
+              lastWorkedForMs: null,
+              cwd: "C:/project",
+              model: "gpt",
+              effort: null,
+              sessionId: "s1",
+              goal: null,
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextUsed: 0, contextWindow: 0 },
+              started: true,
+              error: null,
+              focused: true,
+              conversationEpoch: "f0",
+              items: Array.from({ length: 10 }, (_, i) => ({
+                kind: "assistant" as const,
+                id: `f${i}`,
+                at: i,
+                text: "Focused turn ".repeat(120),
+                streaming: false,
+              })),
+            },
+          },
+        ],
+      }],
+    };
+
+    const bounded = fitMobileWorkspaceSnapshot(snapshot);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES);
+    expect(bounded.projects[0].terminals[0].activity).toHaveLength(0);
+    expect(bounded.projects[0].terminals[1].experience?.items).toHaveLength(10);
   });
 });
 

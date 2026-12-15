@@ -56,13 +56,13 @@ const ACTIONS: {
 
 /** Why one pane still counts, in words, for the activity list. */
 const BUSY_REASON_HINTS: Record<PowerWatchBusyReason, string> = {
-  process: "A command is still running in this pane.",
+  process: "A command is still running in this thread.",
   "agent-starting": "The agent is still coming up.",
   "agent-working": "The agent is working on a turn you asked for.",
-  "agent-subagents": "Subagents are still working in this pane.",
+  "agent-subagents": "Subagents are still working in this thread.",
   "agent-waiting":
     "The agent is blocked on you, most likely a permission prompt. It will not clear on its own.",
-  "scheduled-message": "This pane has a message waiting to send.",
+  "scheduled-message": "This thread has a message waiting to send.",
 };
 
 /**
@@ -123,7 +123,7 @@ export function PowerWatchTool() {
             />
             <strong className="power-clock">{formatCountdown(left)}</strong>
             <p className="power-card-note">
-              Every pane is idle. Anything that wakes up stops the clock.
+              Every thread is idle. Anything that wakes up stops the clock.
             </p>
             <div className="power-track" aria-hidden="true">
               <div className="power-track-fill" style={{ width: `${remaining * 100}%` }} />
@@ -135,7 +135,7 @@ export function PowerWatchTool() {
           <article className="power-card is-armed-watch">
             <header>
               <span className="power-card-title">
-                {state.busy.length === 0 ? "Checking the panes" : "Still running"}
+                {state.busy.length === 0 ? "Checking threads" : "Still running"}
               </span>
               {state.busy.length > 0 && <em className="power-count">{state.busy.length}</em>}
               <button type="button" className="power-stop" onClick={disarm}>
@@ -158,7 +158,7 @@ export function PowerWatchTool() {
                     <li key={entry.termId}>
                       <Tooltip
                         title={entry.label}
-                        detail={`${BUSY_REASON_HINTS[entry.reason]} Click to show this pane.`}
+                        detail={`${BUSY_REASON_HINTS[entry.reason]} Click to show this thread.`}
                       >
                         <button
                           type="button"
@@ -176,7 +176,7 @@ export function PowerWatchTool() {
                   ))}
                 </ul>
                 <p className="power-card-note">
-                  The clock starts when they all go quiet. Click a row to jump to that pane.
+                  The clock starts when they all go quiet. Click a row to jump to that thread.
                 </p>
               </>
             )}
@@ -215,7 +215,7 @@ export function PowerWatchTool() {
           <span className="power-card-sub">Once everything is quiet for</span>
           <Tooltip
             title="Quiet period"
-            detail="How long every pane has to stay idle before the countdown starts. Two minutes rides out the pause between two agent turns."
+            detail="How long every thread has to stay idle before the countdown starts. Two minutes rides out the pause between two agent turns."
           >
             <div className="power-segment" role="group" aria-label="Quiet period">
               {GRACE_CHOICES.map((choice) => (
@@ -255,7 +255,7 @@ export function PowerWatchTool() {
               Arm {chosen.label.toLowerCase()}
             </button>
             <p className="power-note">
-              Watches every pane in every tab. Arming lasts for this session only, so restarting
+              Watches all threads. Arming lasts for this session only, so restarting
               Duckweed always leaves the machine alone.
             </p>
           </>

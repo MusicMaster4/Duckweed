@@ -1,3 +1,4 @@
+import { scheduleDestination, validRepeat } from "./scheduledSend";
 import { readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
@@ -19,10 +20,12 @@ export interface AgentRecovery {
   cwd: string;
   sessionId: string | null;
   draft: string;
+  continuation?: AgentSessionState["continuation"];
   images: AgentImageAttachment[];
   history: string[];
   queued: Array<{ id: string; prompt: AgentPrompt; echoed: boolean }>;
   queuePaused?: boolean;
+  configurationBlocked?: boolean;
   items: AgentItem[];
   usage: AgentSessionState["usage"];
   goal?: AgentSessionState["goal"];
@@ -60,6 +63,17 @@ function validAgent(agent: AgentRecovery | null | undefined): agent is AgentReco
     Array.isArray(agent.images) && typeof agent.draft === "string" && !!agent.usage;
 }
 
+function validImages(images: AgentImageAttachment[]) {
+  return Array.isArray(images) && images.every(image => image && typeof image.id === "string" &&
+    typeof image.name === "string" && typeof image.dataUrl === "string" &&
+    ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType));
+}
+
+function validTimed(send: TimedSend) {
+  return send && Number.isFinite(send.at) && (send.text === undefined || typeof send.text === "string") &&
+    validRepeat(send) && (send.images === undefined || validImages(send.images));
+}
+
 export function parseRecovery(raw: string | null): RecoveryState {
   const empty: RecoveryState = { version: 1, savedAt: 0, panes: {} };
   try {
@@ -69,22 +83,31 @@ export function parseRecovery(raw: string | null): RecoveryState {
     for (const [id, candidate] of Object.entries(value.panes)) {
       if (!candidate || typeof candidate !== "object") continue;
       const pane = candidate as PaneRecovery;
+      const agent = validAgent(pane.agent) ? pane.agent : null;
+      // Older schedules predate destination tracking. Recover their recipient
+      // before restoring the agent, so a failed launch never redirects a prompt.
+      function bind<T extends TimedSend | ScheduledSend>(send: T): T {
+        if (send.destination !== undefined || !agent) return send;
+        return { ...send, destination: scheduleDestination({
+          agent: agent.launch.agent, sessionId: agent.sessionId ?? null,
+        }) };
+      }
+      const scheduled = pane.scheduled;
+      const payload = scheduled?.payload;
       panes[id] = {
         cwd: typeof pane.cwd === "string" ? pane.cwd : undefined,
         shell: typeof pane.shell === "string" ? pane.shell : null,
         title: typeof pane.title === "string" ? pane.title : undefined,
         draft: typeof pane.draft === "string" ? pane.draft : "",
         history: Array.isArray(pane.history) ? pane.history.filter((entry) => typeof entry === "string") : [],
-        timedMessages: Array.isArray(pane.timedMessages) ? pane.timedMessages.filter(send =>
-          send && Number.isFinite(send.at) && typeof send.id === "string" &&
-          (send.text === undefined || typeof send.text === "string") && (!send.images || (Array.isArray(send.images) &&
-            send.images.every(image => image && typeof image.id === "string" &&
-              typeof image.name === "string" && typeof image.dataUrl === "string" &&
-              ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.mimeType))))) : [],
-        timed: pane.timed && Number.isFinite(pane.timed.at) ? pane.timed : null,
-        scheduled: typeof pane.scheduled?.targetTermId === "string" &&
-          typeof pane.scheduled.targetLabel === "string" ? pane.scheduled : null,
-        agent: validAgent(pane.agent) ? pane.agent : null,
+        timedMessages: Array.isArray(pane.timedMessages) ? pane.timedMessages
+          .filter(send => validTimed(send) && typeof send.id === "string").map(bind) : [],
+        timed: pane.timed && validTimed(pane.timed) ? bind(pane.timed) : null,
+        scheduled: typeof scheduled?.targetTermId === "string" && typeof scheduled.targetLabel === "string" &&
+          (scheduled.triggered === undefined || typeof scheduled.triggered === "boolean") &&
+          (payload === undefined || (payload && typeof payload.text === "string" && validImages(payload.images)))
+          ? bind(scheduled) : null,
+        agent,
       };
     }
     return { version: 1, savedAt: Number.isFinite(value.savedAt) ? value.savedAt : 0, panes };
@@ -160,6 +183,7 @@ export function createRecoveryStore(
   };
   return {
     get(id: string): PaneRecovery | undefined { return load().panes[id]; },
+    entries(): Array<[string, PaneRecovery]> { return Object.entries(load().panes); },
     update(id: string, patch: Partial<PaneRecovery>) {
       if (frozen) return;
       const previous = load().panes[id];

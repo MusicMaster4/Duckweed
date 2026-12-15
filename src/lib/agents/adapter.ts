@@ -8,6 +8,7 @@ import type {
   AgentQuestionAnswer,
   AgentExtension,
   AgentRuntimeTask,
+  AgentSessionState,
 } from "./types";
 
 /** How a provider adapter handled text beginning with `/`. */
@@ -50,6 +51,8 @@ export interface AdapterContext {
   cwd: string;
   /** What the user typed, already parsed. */
   launch: AgentLaunch;
+  /** Current selection, including settings loaded before the first turn. */
+  modelSelection?: () => Pick<AgentSessionState, "model" | "effort">;
   /** Write one protocol message to the agent's stdin. */
   send: (message: unknown) => void | Promise<void>;
   /** Remove an RPC that has not reached the native transport yet. */

@@ -7,8 +7,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messages.db", null, 7) {
+    override fun onConfigure(database: SQLiteDatabase) {
+        super.onConfigure(database)
+        database.enableWriteAheadLogging()
+        runCatching { database.rawQuery("PRAGMA synchronous = NORMAL", null).use { } }
+    }
     override fun onCreate(database: SQLiteDatabase) {
         database.execSQL(
             """
@@ -68,6 +74,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         try {
             if (!previewOnly || !recordExists(database, message.id)) putLocked(message)
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -126,7 +133,9 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             .put("durationMs", message.durationMs)
             .put("soundCue", message.soundCue)
             .put("deliveryState", message.deliveryState)
+            .put("expectedMode", message.expectedMode)
             .put("deliveryError", message.deliveryError)
+            .put("rejectedByDesktop", message.rejectedByDesktop)
             .put("unreadOnDesktop", message.unreadOnDesktop)
             .put("completionSeq", message.completionSeq)
             .put(
@@ -175,6 +184,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             "id = ?",
             arrayOf(messageId),
         )
+        GENERATION.incrementAndGet()
     }
 
     fun markConversationRead(
@@ -193,18 +203,27 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             // The local row may already be read when a full payload or workspace
             // update races the notification action, but the desktop can still
             // have the unread outline that this receipt is meant to clear.
+            // A late tap on an old notification cannot downgrade an offline
+            // receipt for a newer completion on this same thread.
+            val pendingSeq = database.query(
+                "pending_read_syncs", arrayOf("completion_seq"),
+                "pair_id = ? AND terminal_id = ?", arrayOf(pairId, terminalId),
+                null, null, null, "1",
+            ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+            val through = listOfNotNull(completionSeq, pendingSeq).maxOrNull()
             database.insertWithOnConflict(
                 "pending_read_syncs",
                 null,
                 ContentValues().apply {
                     put("pair_id", pairId)
                     put("terminal_id", terminalId)
-                    if (completionSeq != null) put("completion_seq", completionSeq) else putNull("completion_seq")
+                    if (through != null) put("completion_seq", through) else putNull("completion_seq")
                     put("command_id", UUID.randomUUID().toString())
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -246,7 +265,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         writableDatabase.delete("pending_read_syncs", "pair_id = ?", arrayOf(pairId))
     }
 
-    fun unreadConversationKeys(): Set<Pair<String, String>> {
+    fun unreadConversationKeys(snapshots: List<WorkspaceSnapshot> = emptyList()): Set<Pair<String, String>> {
         val keys = mutableSetOf<Pair<String, String>>()
         readableDatabase.query(
             true,
@@ -260,6 +279,20 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) keys += Pair(cursor.getString(0), cursor.getString(1))
+        }
+        // Terminal-only turns and tool-only completions may have no assistant
+        // row. Include their desktop unread marker without reviving an item
+        // the user already read while a receipt was queued offline.
+        for (snapshot in snapshots) {
+            for (project in snapshot.projects) {
+                for (terminal in project.terminals) {
+                    if (terminal.unreadOnDesktop != true || terminal.completionSeq <= 0L) continue
+                    val key = snapshot.pairId to terminal.id
+                    if (key in keys) continue
+                    val seen = conversationReadSeq(readableDatabase, snapshot.pairId, terminal.id)
+                    if (seen == null || terminal.completionSeq > seen) keys += key
+                }
+            }
         }
         return keys
     }
@@ -311,20 +344,69 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         openTerminals: Set<Pair<String, String>>,
         limit: Int = 50,
     ): List<CompletionRecord> {
-        val responses = latest()
-        val visible = if (openTerminals.isEmpty()) {
-            responses
-        } else {
-            responses.filter { message ->
-                val pairId = message.pairId
-                val terminalId = message.terminalId
-                pairId != null && terminalId != null && Pair(pairId, terminalId) in openTerminals
+        val boundedLimit = limit.coerceIn(1, 50)
+        // Resolve the newest matching message ID per open agent from unencrypted
+        // routing columns first so we only decrypt the <=50 visible cards instead
+        // of decrypting all 500 stored messages on every refresh.
+        val candidateIds = mutableListOf<String>()
+        val seenKeys = mutableSetOf<String>()
+        var hasLegacyNullRouting = false
+        readableDatabase.query(
+            "messages",
+            arrayOf("id", "pair_id", "terminal_id", "kind"),
+            "kind IN (?, ?) OR kind IS NULL",
+            arrayOf("completed", "attention"),
+            null,
+            null,
+            "sent_at DESC",
+            "500",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val pairId = if (cursor.isNull(1)) null else cursor.getString(1)
+                val terminalId = if (cursor.isNull(2)) null else cursor.getString(2)
+                val kind = if (cursor.isNull(3)) null else cursor.getString(3)
+                if (kind == null || (openTerminals.isEmpty() && terminalId == null)) {
+                    hasLegacyNullRouting = true
+                    break
+                }
+                if (openTerminals.isNotEmpty()) {
+                    if (pairId == null || terminalId == null || Pair(pairId, terminalId) !in openTerminals) {
+                        continue
+                    }
+                }
+                val dedupeKey = "${pairId.orEmpty()}:${terminalId ?: id}"
+                if (seenKeys.add(dedupeKey)) {
+                    candidateIds += id
+                    if (candidateIds.size >= boundedLimit) break
+                }
             }
         }
-        return visible.distinctBy { message ->
-            message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
-                ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
-        }.take(limit.coerceIn(1, 50))
+        if (hasLegacyNullRouting) {
+            val responses = latest()
+            val visible = if (openTerminals.isEmpty()) {
+                responses
+            } else {
+                responses.filter { message ->
+                    val pairId = message.pairId
+                    val terminalId = message.terminalId
+                    pairId != null && terminalId != null && Pair(pairId, terminalId) in openTerminals
+                }
+            }
+            return visible.distinctBy { message ->
+                message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
+                    ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
+            }.take(limit.coerceIn(1, 50))
+        }
+        if (candidateIds.isEmpty()) return emptyList()
+        return read(
+            "id IN (${candidateIds.joinToString(",") { "?" }})",
+            candidateIds.toTypedArray(),
+        ).filter { it.kind == "completed" || it.kind == "attention" }
+            .distinctBy { message ->
+                message.terminalId?.let { "${message.pairId.orEmpty()}:$it" }
+                    ?: "${message.pairId.orEmpty()}:${message.projectId ?: message.project}:${message.agent.lowercase()}"
+            }.take(limit.coerceIn(1, 50))
     }
 
     fun response(messageId: String): CompletionRecord? =
@@ -333,13 +415,19 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
     fun message(messageId: String): CompletionRecord? =
         read("id = ?", arrayOf(messageId)).firstOrNull()
 
-    fun conversation(pairId: String, terminalId: String): List<CompletionRecord> =
-        read(
-            "(pair_id = ? AND terminal_id = ?) OR pair_id IS NULL",
-            arrayOf(pairId, terminalId),
-        )
+    fun conversation(pairId: String, terminalId: String): List<CompletionRecord> {
+        val hasNullPair = readableDatabase.query(
+            "messages", arrayOf("1"), "pair_id IS NULL", null, null, null, null, "1",
+        ).use { it.moveToFirst() }
+        val selection = if (hasNullPair) {
+            "(pair_id = ? AND terminal_id = ?) OR pair_id IS NULL"
+        } else {
+            "pair_id = ? AND terminal_id = ?"
+        }
+        return read(selection, arrayOf(pairId, terminalId))
             .filter { it.pairId == pairId && it.terminalId == terminalId }
             .sortedBy { it.sentAt }
+    }
 
     fun putOutgoing(
         target: ConversationTarget,
@@ -367,6 +455,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                 workspace = null,
                 attachments = attachments,
                 deliveryState = deliveryState,
+                expectedMode = target.terminal.mode,
                 deliveryError = deliveryError,
             ),
         )
@@ -385,8 +474,10 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
 
     private fun updateOutgoingStateLocked(messageId: String, state: String, error: String?) {
         val current = message(messageId) ?: return
-        if (MobileSyncPolicy.nextDeliveryState(current.deliveryState, state) != state) return
-        val attachments = if (state == "sent" || state == "delivered") {
+        if (current.rejectedByDesktop || MobileSyncPolicy.nextDeliveryState(current.deliveryState, state) != state) return
+        // Relay acceptance cannot confirm that the agent accepted the prompt.
+        // Keep encrypted image data available for a rejected message's retry.
+        val attachments = if (state == "delivered") {
             current.attachments.map { it.copy(dataUrl = null) }
         } else {
             current.attachments
@@ -400,17 +491,33 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         )
     }
 
+    // A desktop rejection is final for this specific command id. Reusing it
+    // would be ignored by the desktop's idempotency check. Swap the encrypted
+    // record atomically so repeated taps cannot create duplicate sends.
+    fun replaceRejectedOutgoing(previousId: String, retry: CompletionRecord): Boolean {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            val current = message(previousId) ?: return false
+            if (!current.rejectedByDesktop || current.kind != "user" || retry.kind != "user" ||
+                current.pairId != retry.pairId || current.terminalId != retry.terminalId ||
+                (current.expectedMode != null && current.expectedMode != retry.expectedMode) ||
+                retry.id.isBlank() ||
+                recordExists(database, retry.id)) return false
+            database.delete("messages", "id = ?", arrayOf(previousId))
+            putLocked(retry.copy(deliveryState = "sending", deliveryError = null, rejectedByDesktop = false))
+            database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
+            return true
+        } finally {
+            database.endTransaction()
+        }
+    }
+
     fun recoverInterruptedSends() {
-        read(null)
+        read("kind = ? OR kind IS NULL", arrayOf("user"))
             .filter { it.kind == "user" && it.deliveryState == "sending" }
-            .forEach {
-                put(
-                    it.copy(
-                        deliveryState = "failed",
-                        deliveryError = "Sending was interrupted. Tap to retry.",
-                    ),
-                )
-            }
+            .forEach { updateOutgoingState(it.id, "failed", "Sending was interrupted. Tap to retry.") }
     }
 
     fun putSyncedConversation(snapshot: WorkspaceSnapshot): List<String> {
@@ -421,6 +528,17 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             // Snapshot tails repeat on every update. Read their small routing
             // metadata once so unchanged history requires no writes or encryption.
             val storedRoutes = syncedMessageRouting(database)
+            // A relay acknowledgement means only that the command was read.
+            // Rejections from the paired desktop take precedence, even when
+            // this worker runs in the background or the thread has closed.
+            for (rejection in snapshot.rejectedCommands) {
+                if (rejection.deviceId != snapshot.pairId) continue
+                val outgoing = message(rejection.commandId) ?: continue
+                if (outgoing.kind != "user" || outgoing.pairId != snapshot.pairId || outgoing.rejectedByDesktop) continue
+                putLocked(outgoing.copy(
+                    deliveryState = "failed", deliveryError = rejection.reason, rejectedByDesktop = true,
+                ))
+            }
             snapshot.projects.forEach { project ->
                 project.terminals.forEach { terminal ->
                     val mobileReadAt = conversationReadAt(database, snapshot.pairId, terminal.id)
@@ -482,27 +600,31 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                             storedRoutes[id] = StoredMessageRouting(snapshot.pairId, terminal.id, kind)
                         }
                     }
-                    if (terminal.unreadOnDesktop == false || terminal.readCompletionSeq != null) {
+                    // After a desktop restart the first snapshot has no receipt
+                    // sequence. It cannot establish a read boundary for an
+                    // earlier completion, even if the terminal id survived.
+                    MobileSyncPolicy.readBoundary(terminal)?.let { readSeq ->
                         val through = if (terminal.unreadOnDesktop == false) snapshot.updatedAt else 0L
                         clearedNotificationIds += unreadMessageIds(
                             database,
                             snapshot.pairId,
                             terminal.id,
                             through,
-                            terminal.readCompletionSeq,
+                            readSeq,
                         )
                         markConversationReadThrough(
                             database,
                             snapshot.pairId,
                             terminal.id,
                             through,
-                            terminal.readCompletionSeq,
+                            readSeq,
                         )
                     }
                 }
             }
             prune(database)
             database.setTransactionSuccessful()
+            GENERATION.incrementAndGet()
         } finally {
             database.endTransaction()
         }
@@ -575,7 +697,9 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                             )
                         },
                         deliveryState = if (json.isNull("deliveryState")) null else json.optString("deliveryState"),
+                        expectedMode = json.optString("expectedMode").takeIf { it == "conversation" || it == "terminal" },
                         deliveryError = if (json.isNull("deliveryError")) null else json.optString("deliveryError"),
+                        rejectedByDesktop = json.optBoolean("rejectedByDesktop"),
                         unreadOnDesktop = if (json.has("unreadOnDesktop") && !json.isNull("unreadOnDesktop")) {
                             json.optBoolean("unreadOnDesktop")
                         } else {
@@ -757,5 +881,9 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                 )
             }
         }
+    }
+
+    companion object {
+        val GENERATION = AtomicLong(0L)
     }
 }

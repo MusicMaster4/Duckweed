@@ -222,6 +222,10 @@ pub fn build(
         })
         .collect();
 
+    // The signed-in CLI may have no transcripts in the selected usage range.
+    if let Some(agy) = antigravity_quota(&proxy_home(home), now) {
+        quotas.push(agy);
+    }
     for quota in &mut quotas {
         if quota.source == "reported" && !quota.limits.is_empty() {
             let active = duty.get(quota.agent.as_str()).copied();
@@ -902,6 +906,60 @@ fn claude_cached_read(
     result
 }
 
+fn proxy_home(home: &Path) -> PathBuf {
+    std::env::var_os("CLIPROXY_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cli-proxy-api"))
+}
+
+/// Only the monitor's sanitized "agy usage --json" result can supply these
+/// limits. A proxy OAuth file may belong to a different or signed-out account.
+fn antigravity_quota(root: &Path, now: i64) -> Option<Quota> {
+    let data = claude_json(&root.join("antigravity-usage.json"))?;
+    let observed = parse_rfc3339_ms(data.get("checkedAt")?.as_str()?)?;
+    if data["id"] != "agy-cli"
+        || data["provider"] != "antigravity"
+        || !(0..600_000).contains(&now.saturating_sub(observed))
+    {
+        return None;
+    }
+    let mut limits = Vec::new();
+    for window in data.get("windows")?.as_array()? {
+        let remaining = window.get("remainingPercent")?.as_f64()?;
+        let hours = window.get("periodHours")?.as_i64()?;
+        let resets_at = match window.get("resetAt") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(parse_rfc3339_ms(value.as_str()?)?),
+        };
+        if !(0.0..=100.0).contains(&remaining)
+            || !matches!(hours, 5 | 168)
+            || resets_at.is_some_and(|at| at <= now)
+        {
+            continue;
+        }
+        limits.push(QuotaLimit {
+            id: window.get("id")?.as_str()?.to_string(),
+            label: window.get("label")?.as_str()?.to_string(),
+            used: 100.0 - remaining,
+            limit: Some(100.0),
+            percent: 100.0 - remaining,
+            unit: "percent".into(),
+            resets_at,
+            window_ms: Some(hours * 3_600_000),
+            forecast: None,
+        });
+    }
+    (!limits.is_empty()).then(|| Quota {
+        agent: "antigravity".into(),
+        label: "Antigravity CLI".into(),
+        observed_at: Some(observed),
+        source: "reported".into(),
+        plan: None,
+        message: None,
+        limits,
+    })
+}
+
 /// Read the same snapshots that the local CLIProxy monitor serves. The monitor
 /// alone owns upstream polling, including Retry-After and exponential backoff.
 /// A proxy account is not necessarily Claude Code's own local OAuth account.
@@ -935,9 +993,7 @@ fn claude_proxy_quotas_at(home: &Path, base: &str, now: i64) -> Option<Vec<Quota
     if !local {
         return Some(vec![claude_unavailable("Claude uses a custom API endpoint. This endpoint does not expose a local account quota cache.")]);
     }
-    let root = std::env::var_os("CLIPROXY_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cli-proxy-api"));
+    let root = proxy_home(home);
     let state = claude_json(&root.join("priority-status.json"));
     let accounts = state
         .as_ref()
@@ -947,6 +1003,8 @@ fn claude_proxy_quotas_at(home: &Path, base: &str, now: i64) -> Option<Vec<Quota
     for account in accounts.into_iter().flatten().filter(|a| {
         a.get("provider").and_then(Value::as_str) == Some("claude")
             && a.get("disabled").and_then(Value::as_bool) != Some(true)
+            && a.get("reauthRequired").and_then(Value::as_bool) != Some(true)
+            && a.get("available").is_none_or(|value| value == true)
     }) {
         let Some(name) = account.get("name").and_then(Value::as_str) else {
             continue;
@@ -1032,9 +1090,15 @@ fn claude_proxy_quotas_at(home: &Path, base: &str, now: i64) -> Option<Vec<Quota
                 .unwrap()
                 .push_str(" A reported window has reset; its current balance is awaiting refresh.");
         }
-        quotas.push(quota);
+        if quota
+            .limits
+            .iter()
+            .any(|limit| limit.percent < 100.0 && limit.resets_at.is_none_or(|at| at > now))
+        {
+            quotas.push(quota);
+        }
     }
-    if quotas.is_empty() {
+    if quotas.is_empty() && accounts.is_none() {
         quotas.push(claude_unavailable("Claude uses CLIProxy, but no enabled Claude account quota is cached. Run cliproxy start and sign in to Claude in the proxy manager."));
     }
     Some(quotas)
@@ -2080,7 +2144,7 @@ mod tests {
             std::process::id()
         ));
         let quotas = build(&used, &empty, &history, None, &HashMap::new());
-        // OpenCode / Claudex / Antigravity have no account limit to read.
+        // No official Antigravity reading exists in this home.
         assert_eq!(quotas.len(), 2);
         assert!(quotas.iter().all(|quota| quota.source == "unavailable"));
         assert!(quotas.iter().any(|quota| quota.agent == "claude"));
@@ -2964,11 +3028,42 @@ mod tests {
     }
 
     #[test]
+    fn official_antigravity_snapshot_is_independent_of_activity_and_expires() {
+        let root = claude_fixture_root();
+        let proxy = root.join(".cli-proxy-api");
+        std::fs::create_dir_all(&proxy).unwrap();
+        let file = proxy.join("antigravity-usage.json");
+        let now = Utc::now();
+        let data = json!({"id":"agy-cli", "provider":"antigravity","checkedAt":now.to_rfc3339(),
+        "windows":[
+            {"id":"gemini-5h","label":"Gemini 5h","periodHours":5,"remainingPercent":52.0},
+            {"id":"3p-weekly","label":"Claude / GPT Weekly","periodHours":168,"remainingPercent":100.0},
+            {"id":"old","label":"Old","periodHours":5,"remainingPercent":80.0,"resetAt":"2020-01-01T00:00:00Z"}
+        ]});
+        std::fs::write(&file, data.to_string()).unwrap();
+        let quotas = build(
+            &HashSet::new(),
+            &root,
+            &root.join("history"),
+            None,
+            &HashMap::new(),
+        );
+        assert_eq!(quotas.len(), 1);
+        assert_eq!(quotas[0].limits.len(), 2);
+        assert_eq!(quotas[0].limits[0].percent, 48.0);
+        assert_eq!(quotas[0].limits[1].window_ms, Some(168 * 3_600_000));
+        assert!(antigravity_quota(&proxy, now.timestamp_millis() + 600_000).is_none());
+        std::fs::write(&file, "null").unwrap();
+        assert!(antigravity_quota(&proxy, now.timestamp_millis()).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn claude_proxy_reads_each_enabled_account_without_a_local_oauth_session() {
         let root = claude_fixture_root();
         let proxy = root.join(".cli-proxy-api");
         std::fs::create_dir_all(proxy.join("auth")).unwrap();
-        for name in ["a.json", "b.json"] {
+        for name in ["a.json", "b.json", "spent.json", "expired.json"] {
             std::fs::write(
                 proxy.join("auth").join(name),
                 r#"{"type":"claude","disabled":false}"#,
@@ -2981,6 +3076,10 @@ mod tests {
              "usage":{"five_hour":{"utilization":39.0,"resets_at":"2026-10-02T15:00:00Z"}}},
             {"id":"b", "name":"b.json", "label":"Account B", "provider":"claude", "checkedAt":"2026-10-02T10:05:00Z",
              "windows":[{"id":"seven_day_oauth_apps","remainingPercent":80.0,"resetAt":"2026-10-09T10:00:00Z"}]},
+            {"id":"spent", "name":"spent.json", "provider":"claude", "available":false,
+             "checkedAt":"2026-10-02T10:05:00Z", "usage":{"seven_day":{"utilization":10.0}}},
+            {"id":"expired", "name":"expired.json", "provider":"claude", "reauthRequired":true,
+             "checkedAt":"2026-10-02T10:05:00Z", "usage":{"seven_day":{"utilization":10.0}}},
             {"id":"removed", "name":"removed.json", "provider":"claude"}
         ]}).to_string()).unwrap();
         let now = parse_rfc3339_ms("2026-10-02T10:10:00Z").unwrap();
@@ -3000,13 +3099,30 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         std::fs::remove_file(proxy.join("auth/b.json")).unwrap();
         let empty = claude_proxy_quotas_at(&root, "http://127.0.0.1:8317", now).unwrap();
-        assert_eq!(empty[0].source, "unavailable");
+        assert!(empty.is_empty());
         assert!(claude_proxy_quotas_at(&root, "https://api.anthropic.com", now).is_none());
         assert_eq!(
             claude_proxy_quotas_at(&root, "https://proxy.example.test", now).unwrap()[0].source,
             "unavailable"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in official Antigravity CLI and a running local monitor"]
+    fn antigravity_live_monitor_snapshot_is_readable() {
+        let home = PathBuf::from(
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .unwrap(),
+        );
+        let quota = antigravity_quota(&proxy_home(&home), Utc::now().timestamp_millis()).unwrap();
+        assert_eq!(quota.source, "reported");
+        assert!(quota
+            .limits
+            .iter()
+            .all(|l| (0.0..=100.0).contains(&l.percent)));
+        println!("Read {} official Antigravity limits.", quota.limits.len());
     }
 
     #[test]

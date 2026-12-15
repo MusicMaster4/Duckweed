@@ -19,6 +19,7 @@ import type {
   AgentSideQuestion,
   AgentStatus,
   AgentUsage,
+  SubagentMessage,
   SubagentMeta,
   ToolKind,
   ToolStatus,
@@ -98,6 +99,7 @@ export type AgentEvent =
       changes?: AgentFileChange[];
       /** Optional structured identity and live context for delegated work. */
       subagent?: SubagentMeta;
+      subagentMessage?: SubagentMessage;
       /** One nested child item to append or update by id. */
       subagentItem?: AgentItem;
     }
@@ -173,6 +175,8 @@ function itemTextSize(item: AgentItem): number {
   }
   return (
     item.output.length +
+    (item.subagentMessage?.text.length ?? 0) +
+    (item.subagent?.result?.length ?? 0) +
     (item.command?.length ?? 0) +
     item.changes.reduce(
       (total, change) =>
@@ -387,7 +391,18 @@ function mergeSubagentMeta(
   if (index < 0) {
     items.push(nestedItem);
   } else {
-    items[index] = { ...items[index], ...nestedItem } as AgentItem;
+    const previous = items[index];
+    if (previous.kind === "tool" && nestedItem.kind === "tool") {
+      items[index] = {
+        ...previous,
+        ...nestedItem,
+        at: previous.at,
+        ...(nestedItem.tool === "task" && nestedItem.status === "done" && previous.status !== "done"
+          ? { completedAt: nestedItem.at } : {}),
+      };
+    } else {
+      items[index] = { ...previous, ...nestedItem } as AgentItem;
+    }
   }
   return { ...current, ...patch, items: boundChildItems(items) };
 }
@@ -595,6 +610,8 @@ function reduceEvent(state: AgentSessionState, event: AgentEvent): AgentSessionS
             output: clampEnd(event.output ?? event.outputDelta ?? "", MAX_TOOL_OUTPUT),
             changes: event.changes ? boundChanges(event.changes) : [],
             ...(subagent ? { subagent } : {}),
+            ...(event.subagentMessage ? { subagentMessage: event.subagentMessage } : {}),
+            ...(event.tool === "task" && event.status === "done" ? { completedAt: Date.now() } : {}),
           },
         ];
       } else {
@@ -616,6 +633,14 @@ function reduceEvent(state: AgentSessionState, event: AgentEvent): AgentSessionS
           command: event.command === undefined ? current.command : event.command,
           output: clampEnd(output, MAX_TOOL_OUTPUT),
           changes: event.changes ? boundChanges(event.changes) : current.changes,
+          // Completion frames can acknowledge delivery without repeating the prompt.
+          ...(event.subagentMessage ? { subagentMessage: {
+            ...current.subagentMessage,
+            ...event.subagentMessage,
+            text: event.subagentMessage.text || current.subagentMessage?.text || "",
+          } } : {}),
+          ...((event.tool ?? current.tool) === "task" && event.status === "done" && current.status !== "done"
+            ? { completedAt: Date.now() } : {}),
           subagent: mergeSubagentMeta(
             current.subagent,
             event.subagent,

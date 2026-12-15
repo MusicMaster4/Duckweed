@@ -5,11 +5,11 @@ import org.junit.Test
 
 class MobileTabColorStyleTest {
     @Test
-    fun coloredCardsMatchTheDesktopRestingTabFill() {
+    fun projectTintKeepsTheDarkSurfaceLegible() {
         val surface = 0xff161b17.toInt()
         val moss = 0xff7be05a.toInt()
 
-        assertEquals(0xff2e4a27.toInt(), MobileTabColorStyle.fillColor(surface, moss))
+        assertEquals(0xff21301e.toInt(), MobileTabColorStyle.fillColor(surface, moss))
     }
 
     @Test

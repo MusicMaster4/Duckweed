@@ -39,6 +39,7 @@ export interface AgentLaunch {
    * unset; the durable preference layer fills it before the adapter starts.
    */
   accessMode?: AgentAccessMode;
+  serviceTier?: string | null;
   /** `-c` / `--continue`, or `--resume` with no id: pick up where they left off. */
   resume: boolean;
   /**
@@ -479,6 +480,24 @@ export function parseAgentLaunch(command: string): AgentLaunch | null {
     ...(accessMode !== undefined ? { accessMode } : {}),
     resume,
     resumeId,
+  };
+}
+
+// The parser separates the prompt from provider flags. Never replay raw
+// argv, resume an existing conversation or ask a provider to reuse an id.
+export function freshAgentLaunch(source: AgentLaunch): AgentLaunch {
+  const forwardArgs: string[] = [];
+  for (let i = 0; i < source.forwardArgs.length; i++) {
+    const arg = source.forwardArgs[i];
+    if (/^--(?:session-id|resume|session|resume-session-at|conversation|prompt|file)(=|$)/i.test(arg)) {
+      if (!arg.includes("=")) i++;
+    } else if (!/^--(?:continue|fork-session|resume-last)$/i.test(arg)) {
+      forwardArgs.push(arg);
+    }
+  }
+  return {
+    ...source, env: { ...source.env }, wrapperArgs: [...source.wrapperArgs],
+    forwardArgs, args: [], prompt: null, resume: false, resumeId: null,
   };
 }
 

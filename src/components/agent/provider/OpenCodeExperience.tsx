@@ -14,6 +14,7 @@ import {
   activityGroups,
   AssistantMarkdown,
   continuedAssistantIds,
+  InterimDivider,
   ProviderEmpty,
 } from "../official/OfficialShared";
 import { ChangeSet, Disclosure, ScreenReaderText, useTicker } from "./ProviderExperienceParts";
@@ -386,6 +387,7 @@ const OpenCodeItem = memo(function OpenCodeItem({
           data-message-enter
         >
           <AssistantMarkdown text={item.text} />
+          {continued && <InterimDivider at={item.at} />}
         </div>
       );
     case "thinking":

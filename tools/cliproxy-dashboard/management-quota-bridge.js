@@ -71,6 +71,19 @@
       globalThis.duckweedLedger?.setNames(result.names || {});
       return result.names || {};
     };
+    globalThis.duckweedReadAgy = async () => {
+      const session = authStore.getState();
+      if (session.connectionStatus !== 'connected') return null;
+      const api = new URL(session.apiBase);
+      if (!['http://127.0.0.1:8317', 'http://localhost:8317'].includes(api.origin)) return null;
+      const response = await fetch('http://' + api.hostname + ':8318/local/antigravity-usage', {
+        headers: { Authorization: 'Bearer ' + session.managementKey }, signal: AbortSignal.timeout(5000), cache: 'no-store'
+      });
+      const data = response.ok ? await response.json() : null;
+      const active = authStore.getState();
+      return active.connectionStatus === 'connected' && active.apiBase === session.apiBase &&
+        active.managementKey === session.managementKey ? data : null;
+    };
     globalThis.duckweedLoadQuotaHistory = async () => {
       const session = authStore.getState();
       const api = new URL(session.apiBase);

@@ -2,18 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   accessChoicesFor,
-  effortsFor,
-  findModelChoice,
   shortModelLabel,
   type AgentModelChoice,
   type AgentSessionState,
 } from "../../lib/agents/types";
+import { agentModelMenu } from "../../lib/agentModelMenu";
+import { AgentProviderIcon } from "./AgentProviderIcon";
+import { ProviderChoices } from "./ProviderPicker";
 
 interface Props {
   session: AgentSessionState;
   /** Apply a picker choice without exposing its internal slash syntax as chat. */
   onSelect: (kind: "model" | "effort" | "access", value: string) => void;
   onRefreshModels?: () => void;
+  allowProviderChange?: boolean;
   /**
    * Where the menus open relative to the triggers.
    * Composer footer (T3-style) opens upward; header opens downward.
@@ -34,38 +36,46 @@ type MenuItem = {
 const SEARCH_THRESHOLD = 8;
 
 /**
- * Model + effort pickers, shaped after T3 Code's composer footer:
- * ghost triggers with the current value + chevron, popover menus with a
- * section label and a radio-style list. Choices still go through `/model`
- * and `/effort` through the adapter while keeping that implementation syntax
- * out of the conversation.
+ * Provider changes continue the conversation via the owning thread.
+ * Model, effort and access changes stay on the current adapter.
  */
-export function AgentControls({ session, onSelect, onRefreshModels, placement = "composer" }: Props) {
+export function AgentControls({
+  session,
+  onSelect,
+  onRefreshModels,
+  allowProviderChange = false,
+  placement = "composer",
+}: Props) {
   const [menu, setMenu] = useState<MenuKind>(null);
-  const [highlighted, setHighlighted] = useState(0);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const models = session.models;
-  const selectedModel = session.nextModel ?? session.model;
-  const selectedEffort = session.nextEffort ?? session.effort;
-  const efforts = effortsFor({ model: selectedModel, models });
+  const { model: selectedModel, effort: selectedEffort, efforts, choice } = agentModelMenu(session);
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
   const canPickEffort = efforts.length > 0;
   const canPickAccess = accessChoices.length > 0;
   const ended = session.status === "exited" || session.status === "error";
-  const showSearch = menu === "model" && models.length > SEARCH_THRESHOLD;
+  const showSearch = menu === "model" && (models.length > SEARCH_THRESHOLD || !!query);
+  const withProviders = menu === "model" && allowProviderChange;
+  const optionsRef = useRef<HTMLDivElement>(null);
 
   const allItems: MenuItem[] = useMemo(() => {
     if (menu === "model") {
-      return models.map((model) => ({
-        id: model.id,
-        label: model.label || shortModelLabel(model.id),
-        detail: model.resolvedModel ?? (model.id !== model.label ? model.id : null),
-        current: findModelChoice(selectedModel, models)?.id === model.id,
-      }));
+      const currentId = choice?.id;
+      return models.map((model) => {
+        const label = model.label || shortModelLabel(model.id);
+        const detail = model.resolvedModel ?? model.id;
+        return {
+          id: model.id,
+          label,
+          detail: detail.toLowerCase() === label.toLowerCase() ? null : detail,
+          current: currentId === model.id,
+        };
+      });
     }
     if (menu === "effort") {
       return efforts.map((effort) => ({
@@ -90,7 +100,7 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
     models,
     efforts,
     accessChoices,
-    selectedModel,
+    choice,
     selectedEffort,
     session.accessMode,
   ]);
@@ -106,22 +116,28 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
     );
   }, [allItems, query, menu]);
 
-  useEffect(() => {
-    if (!menu) {
-      setQuery("");
-      return;
-    }
-    const currentIndex = items.findIndex((item) => item.current);
-    setHighlighted(currentIndex >= 0 ? currentIndex : 0);
-    if (showSearch) {
-      // Next frame so the input is mounted.
-      requestAnimationFrame(() => searchRef.current?.focus());
-    }
-  }, [menu, showSearch]);
+  // A background refresh may reorder choices while the user navigates.
+  // A removed highlight must never select a different model on Enter.
+  const highlighted = highlightedId !== null
+    ? items.findIndex(item => item.id === highlightedId)
+    : query ? 0 : Math.max(0, items.findIndex(item => item.current));
 
   useEffect(() => {
-    setHighlighted(0);
-  }, [query]);
+    setQuery("");
+    setHighlightedId(null);
+    if (menu !== "model" || !searchRef.current) return;
+    const frame = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [menu]);
+
+  useEffect(() => {
+    if (menu === "effort" && !canPickEffort) setMenu(null);
+  }, [menu, canPickEffort]);
+
+  useEffect(() => {
+    if (!menu || highlighted < 0) return;
+    optionsRef.current?.children[highlighted]?.scrollIntoView({ block: "nearest" });
+  }, [highlighted, menu, query]);
 
   useEffect(() => {
     if (!menu) return;
@@ -131,6 +147,7 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        rootRef.current?.querySelector<HTMLButtonElement>(".agent-control-chip.is-open")?.focus();
         setMenu(null);
       }
     };
@@ -143,6 +160,7 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
   }, [menu]);
 
   if (
+    !allowProviderChange &&
     !canPickModel &&
     !canPickEffort &&
     !canPickAccess &&
@@ -160,10 +178,13 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
 
   const onMenuKeyDown = (event: React.KeyboardEvent) => {
     if (!menu || items.length === 0) return;
+    if ((event.target as Element).closest(".agent-control-chip:not(.is-open)")) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlighted((current) => (current + step + items.length) % items.length);
+      const index = highlighted < 0 ? (step > 0 ? 0 : items.length - 1)
+        : (highlighted + step + items.length) % items.length;
+      setHighlightedId(items[index].id);
       return;
     }
     if (event.key === "Enter") {
@@ -173,12 +194,15 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
     }
   };
 
-  const modelLabel = selectedModel
-    ? displayModelLabel(selectedModel, models)
-    : canPickModel
-      ? "Model"
-      : null;
-  const modelWithoutEffort = findModelChoice(selectedModel, models)?.efforts.length === 0;
+  const retired = session.nextModel && models.length && !models.some(model => model.id === session.nextModel);
+  const modelLabel = retired ? "Choose model" : selectedModel
+    ? displayModelLabel(selectedModel, choice)
+    : allowProviderChange
+      ? session.label
+      : canPickModel
+        ? "Model"
+        : null;
+  const modelWithoutEffort = choice?.efforts.length === 0;
   const effortLabel = modelWithoutEffort ? null : selectedEffort
     ? formatEffortLabel(selectedEffort)
     : canPickEffort
@@ -202,20 +226,24 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
       className={`agent-controls is-${placement}`}
       ref={rootRef}
       onKeyDown={onMenuKeyDown}
+      onBlur={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+      }}
     >
       {modelLabel && (
         <ControlTrigger
           kind="model"
           label={modelLabel}
           title={
-            session.nextModel
+            retired ? "The selected model is no longer available. Choose a replacement." : session.nextModel
               ? `Model for next message: ${session.nextModel}`
               : session.model
                 ? `Model: ${session.model}`
                 : "Choose a model"
           }
           open={menu === "model"}
-          interactive={canPickModel && !ended}
+          provider={allowProviderChange ? session : undefined}
+          interactive={(allowProviderChange || canPickModel) && !ended}
           pending={Boolean(session.nextModel)}
           onToggle={() => {
             if (menu !== "model") onRefreshModels?.();
@@ -230,14 +258,17 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
           title={
             session.nextEffort
               ? `Reasoning for next message: ${session.nextEffort}`
-              : session.effort
-                ? `Effort: ${session.effort}`
+              : selectedEffort
+                ? `Effort: ${selectedEffort}`
                 : "Choose reasoning effort"
           }
           open={menu === "effort"}
           interactive={canPickEffort && !ended}
           pending={Boolean(session.nextEffort)}
-          onToggle={() => setMenu((current) => (current === "effort" ? null : "effort"))}
+          onToggle={() => {
+            if (menu !== "effort") onRefreshModels?.();
+            setMenu(current => current === "effort" ? null : "effort");
+          }}
         />
       )}
       {canPickAccess && (
@@ -256,8 +287,12 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
         />
       )}
       {menu && (
-        <div className="agent-control-menu" role="listbox" aria-label={menuTitle}>
-          <div className="agent-control-menu-title">{menuTitle}</div>
+        <div className={"agent-control-menu" + (withProviders ? " provider-menu" : "")}
+          role={withProviders ? "dialog" : undefined}
+          aria-label={withProviders ? "Agent and model" : undefined}>
+          {withProviders && (
+            <ProviderChoices termId={session.termId} current={session.agent} onClose={() => setMenu(null)} />
+          )}
           {showSearch && (
             <div className="agent-control-search">
               <input
@@ -267,54 +302,50 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
                 spellCheck={false}
                 placeholder="Search models…"
                 aria-label="Search models"
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  // Keep ↑↓/Enter on the list; don't let them leave the input.
-                  if (
-                    event.key === "ArrowDown" ||
-                    event.key === "ArrowUp" ||
-                    event.key === "Enter"
-                  ) {
-                    onMenuKeyDown(event);
-                  }
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setHighlightedId(null);
                 }}
               />
             </div>
           )}
-          {items.length === 0 ? (
-            <div className="agent-control-empty">No matches</div>
-          ) : (
-            items.map((item, index) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={index === highlighted}
-                className={[
-                  index === highlighted ? "is-active" : "",
-                  item.current ? "is-current" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                onMouseEnter={() => setHighlighted(index)}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  pick(menu, item.id);
-                }}
-              >
-                <span className="agent-control-option-main">
-                  <span className="agent-control-option-label">{item.label}</span>
-                  {item.detail && (
-                    <span className="agent-control-option-detail">{item.detail}</span>
-                  )}
-                </span>
-                {item.current && (
-                  <span className="agent-control-option-check" aria-hidden="true">
-                    ✓
-                  </span>
-                )}
-              </button>
-            ))
+          {(!withProviders || canPickModel) && (
+            <div className="agent-control-options" ref={optionsRef} role="listbox" aria-label={menuTitle}>
+              {items.length === 0 ? (
+                <div className="agent-control-empty">No matches</div>
+              ) : (
+                items.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={item.current}
+                    tabIndex={-1}
+                    className={[
+                      index === highlighted ? "is-active" : "",
+                      item.current ? "is-current" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onMouseEnter={() => setHighlightedId(item.id)}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => pick(menu, item.id)}
+                  >
+                    <span className="agent-control-option-main">
+                      <span className="agent-control-option-label">{item.label}</span>
+                      {item.detail && (
+                        <span className="agent-control-option-detail">{item.detail}</span>
+                      )}
+                    </span>
+                    {item.current && (
+                      <span className="agent-control-option-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
           )}
         </div>
       )}
@@ -324,6 +355,7 @@ export function AgentControls({ session, onSelect, onRefreshModels, placement = 
 
 function ControlTrigger({
   kind,
+  provider,
   label,
   title,
   open,
@@ -332,6 +364,7 @@ function ControlTrigger({
   onToggle,
 }: {
   kind: "model" | "effort" | "access";
+  provider?: AgentSessionState;
   label: string;
   title: string;
   open: boolean;
@@ -350,11 +383,15 @@ function ControlTrigger({
     <button
       type="button"
       className={`agent-control-chip is-${kind}${open ? " is-open" : ""}`}
-      title={title}
-      aria-haspopup="listbox"
+      title={open ? undefined : provider ? provider.label + " · " + title : title}
+      aria-label={provider
+        ? (provider.label === label ? label : provider.label + ", " + label) + ", choose an agent or model"
+        : undefined}
+      aria-haspopup={provider ? "dialog" : "listbox"}
       aria-expanded={open}
       onClick={onToggle}
     >
+      {provider && <AgentProviderIcon agent={provider.agent} program={provider.program} />}
       <span className="agent-control-chip-label">{label}</span>
       {pending && <span className="agent-control-next">Next</span>}
       <svg className="agent-control-chevron" viewBox="0 0 10 6" aria-hidden="true">
@@ -371,11 +408,10 @@ function ControlTrigger({
   );
 }
 
-function displayModelLabel(current: string, models: AgentModelChoice[]): string {
-  const match = findModelChoice(current, models);
+function displayModelLabel(current: string, match: AgentModelChoice | undefined): string {
   // A fallback alias has no authoritative version. Preserve the explicit
   // model reported by the process until discovery resolves that alias.
-  if (match?.label && (match.resolvedModel || !/^claude-.*-\d/i.test(current))) return match.label;
+  if (match?.label && (match.id === current || match.resolvedModel || !/^claude-.*-\d/i.test(current))) return match.label;
   return shortModelLabel(current);
 }
 

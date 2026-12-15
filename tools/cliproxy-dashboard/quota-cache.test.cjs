@@ -148,7 +148,7 @@ test('both panels share one quota cache and cannot override its cooldown', async
   const port = portProbe.address().port;
   await new Promise(resolve => portProbe.close(resolve));
   const child = spawn(process.execPath, [path.join(__dirname, 'server.cjs')], { env: { ...process.env,
-    CLIPROXY_HOME: root, CLIPROXY_API_URL: `http://127.0.0.1:${upstream.address().port}`, CLIPROXY_DASHBOARD_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+    CLIPROXY_HOME: root, CLIPROXY_AGY: 'off', CLIPROXY_API_URL: `http://127.0.0.1:${upstream.address().port}`, CLIPROXY_DASHBOARD_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
   const endpoint = `http://127.0.0.1:${port}/local/claude-quota`;
@@ -280,11 +280,12 @@ test('Claude plan cache updates legacy Free badges, follows plan changes and ret
   const { createPlanReader } = require('./claude-plan.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-plan-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let now = Date.now();
+  const clock = () => now;
   const filename = path.join(root, 'claude-plan-cache.json');
   fs.writeFileSync(filename, JSON.stringify({
-    active: { profile: { account: { has_claude_max: false, has_claude_pro: false } }, nextRead: Date.now() + 86400000 },
-    limited: { profile: null, nextRead: Date.now() + 7200000 },
+    active: { profile: { account: { has_claude_max: false, has_claude_pro: false } }, nextRead: now + 86400000 },
+    limited: { profile: null, nextRead: now + 7200000 },
   }));
   let calls = 0;
   let rateLimited = false;
@@ -298,7 +299,7 @@ test('Claude plan cache updates legacy Free badges, follows plan changes and ret
     return { status_code: 200, body: { account: { has_claude_max: true, has_claude_pro: false, email: 'private@example.test' },
       organization: { organization_type: 'claude_max', subscription_status: 'active', rate_limit_tier: tier } } };
   };
-  const read = createPlanReader(root, request, retryAfterMs);
+  const read = createPlanReader(root, request, retryAfterMs, clock);
   const [one, two] = await Promise.all([read('active'), read('active')]);
   assert.equal(one.account.has_claude_max, true);
   assert.deepEqual(one, two);
@@ -307,23 +308,23 @@ test('Claude plan cache updates legacy Free badges, follows plan changes and ret
   assert.equal(calls, 1);
   assert.ok(!fs.readFileSync(filename, 'utf8').includes('private@example.test'));
 
-  const restarted = createPlanReader(root, request, retryAfterMs);
+  const restarted = createPlanReader(root, request, retryAfterMs, clock);
   tier = 'default_claude_max_20x';
-  t.mock.timers.tick(299999);
+  now += 299999;
   assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_5x');
-  t.mock.timers.tick(1);
+  now += 1;
   assert.equal((await restarted('active')).organization.rate_limit_tier, 'default_claude_max_20x');
   assert.equal(calls, 2);
 
   rateLimited = true;
-  t.mock.timers.tick(300000);
+  now += 300000;
   const lastPlan = await restarted('active');
   assert.equal(lastPlan.organization.rate_limit_tier, 'default_claude_max_20x');
-  const afterError = createPlanReader(root, request, retryAfterMs);
-  t.mock.timers.tick(7199999);
+  const afterError = createPlanReader(root, request, retryAfterMs, clock);
+  now += 7199999;
   assert.deepEqual(await afterError('active'), lastPlan);
   assert.equal(calls, 3);
-  t.mock.timers.tick(1);
+  now += 1;
   rateLimited = false;
   tier = 'default_claude_max_5x';
   assert.equal((await afterError('active')).organization.rate_limit_tier, tier);

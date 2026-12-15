@@ -9,7 +9,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { agentHasUnfinishedWork } from "./agents/activity";
 import { AGENT_IDS } from "./agents/catalog";
-import { parseAgentLaunch } from "./agents/launch";
+import { parseAgentLaunch, type AgentLaunch } from "./agents/launch";
 import * as agentSessions from "./agents/session";
 import type { AgentId } from "./agents/types";
 import { agentUiPreferences, type AgentUiPreferences } from "./agents/uiPreferences";
@@ -726,6 +726,25 @@ function startAgentUi(
     sendToShell(session, command);
   });
   return true;
+}
+
+/** The thread launcher passes structured data. A prompt or history id must
+ * never reach the PTY, including when the provider cannot start. */
+export function openThread(
+  id: string, opts: TerminalStartOptions, launch: AgentLaunch, draft: string,
+  options: agentSessions.ThreadLaunchOptions = {},
+): void {
+  if (!TAURI_RUNTIME || !opts.cwd) throw new Error("Open a project in the desktop app first.");
+  const session = sessions.get(id) ?? create(id, opts);
+  if (session.agentUi || session.exited || session.busy || session.ran) {
+    throw new Error("This terminal is in use. Open another thread.");
+  }
+  session.agentUiRestore = { ran: false, processStartedAt: null, rawLaunchText: null };
+  session.agentUi = launch.agent;
+  session.processStartedAt = Date.now();
+  hideVisualCursor(session);
+  void agentSessions.start(id, launch, opts.cwd, undefined, { initialDraft: draft, keepOnError: true, ...options });
+  notifySession(id);
 }
 
 /** End an agent session and give the pane back to its shell. */
@@ -1572,9 +1591,14 @@ async function start(session: Session, opts: TerminalStartOptions) {
   session.unlisten.push(offExit);
 
   try {
-    await spawnShell(session, opts, dataChannel);
     const startupCommand = opts.command?.trim();
-    if (startupCommand) submitCommand(id, startupCommand);
+    // Start custom agent UIs immediately in parallel with shell startup when the
+    // working directory is already known, avoiding ConPTY/PowerShell boot lag.
+    const startedAgent = Boolean(
+      startupCommand && session.cwd && startAgentUi(session, startupCommand, session.ran),
+    );
+    await spawnShell(session, opts, dataChannel);
+    if (startupCommand && !startedAgent) submitCommand(id, startupCommand);
   } catch (error) {
     session.exited = true;
     session.term.write(`\r\n\x1b[31mfailed to start shell: ${String(error)}\x1b[0m\r\n`);

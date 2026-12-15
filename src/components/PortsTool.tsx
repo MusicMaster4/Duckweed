@@ -13,6 +13,7 @@ import { AsciiAmbient } from "./AsciiAmbient";
 interface Props {
   /** Process owners belonging to the visible tab, keyed by terminal id. */
   ownerNames: ReadonlyMap<string, string>;
+  otherOwners?: ReadonlyMap<string, string>;
   /** Reports every scan so activity outside the mounted tool stays visible. */
   onSnapshot?: (ports: readonly AppPort[]) => void;
 }
@@ -94,7 +95,12 @@ function AddressRow({
   );
 }
 
-export function PortsTool({ ownerNames, onSnapshot }: Props) {
+export function PortsTool({ ownerNames: current, otherOwners, onSnapshot }: Props) {
+  const [includeProject, setIncludeProject] = useState(false);
+  const expanded = includeProject && !!otherOwners?.size;
+  const ownerNames = useMemo(() => expanded && otherOwners
+    ? new Map([...current, ...otherOwners])
+    : current, [current, expanded, otherOwners]);
   const [ports, setPorts] = useState<AppPort[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -173,7 +179,7 @@ export function PortsTool({ ownerNames, onSnapshot }: Props) {
             {scopedPorts.length > 0 && <em className="ports-count">{scopedPorts.length}</em>}
           </span>
           <span className="tools-section-note">
-            {shared > 0 ? `${shared} shared publicly` : "This tab's servers"}
+            {shared > 0 ? `${shared} shared publicly` : expanded ? "Project servers" : "This thread's servers"}
           </span>
         </div>
         <button
@@ -192,6 +198,12 @@ export function PortsTool({ ownerNames, onSnapshot }: Props) {
       </div>
 
       <div className="ports-scroll">
+        {!!otherOwners?.size && (
+          <label className="ports-project-scope">
+            <input type="checkbox" checked={expanded} onChange={e => setIncludeProject(e.target.checked)} />
+            Include other threads in this project
+          </label>
+        )}
         {error && (
           <div className="ports-error" role="alert">
             <strong>Port action failed</strong>
@@ -202,8 +214,8 @@ export function PortsTool({ ownerNames, onSnapshot }: Props) {
         {!loading && scopedPorts.length === 0 && (
           <div className="tools-empty ports-empty">
             <AsciiAmbient surfaceId="ports-empty" scene="sonar" />
-            <strong>Nothing is listening in this tab</strong>
-            <p>Start a server in one of this tab's panes and it appears here.</p>
+            <strong>Nothing is listening in this {expanded ? "project" : "thread"}</strong>
+            <p>Start a server to see its address here.</p>
           </div>
         )}
 
@@ -269,7 +281,7 @@ export function PortsTool({ ownerNames, onSnapshot }: Props) {
                     <button
                       type="button"
                       className="port-primary"
-                      title="Share this app and its backend ports in this tab through one public link"
+                      title={expanded ? "Share this app and backend ports across these project threads" : "Share this app and its backend ports in this thread"}
                       disabled={busy !== null}
                       onClick={() =>
                         void run(key, () => portForward(port.pid, port.port, [...ownerNames.keys()]))
@@ -310,7 +322,7 @@ export function PortsTool({ ownerNames, onSnapshot }: Props) {
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M8 2.5v3M3.5 13.5h9M4 9h8v4.5H4zM8 5.5L4 9M8 5.5L12 9" />
           </svg>
-          Anyone with a public link can access this app and its backend ports in this tab over the internet.
+          Anyone with a public link can access this app and its backend ports in {expanded ? "all included project threads" : "this thread"} over the internet.
           Keep Duckweed and the servers running, with this computer awake and online.
         </p>
       </div>

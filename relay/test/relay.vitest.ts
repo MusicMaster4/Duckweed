@@ -39,6 +39,11 @@ describe("encrypted notification relay", () => {
     expect(androidPushConfig(data, "prompt-templates:desktop-1:199")).toEqual({
       priority: "normal", ttl: "604800s", collapse_key: "prompt-templates:desktop-1",
     });
+    expect(androidPushConfig(data, "experience-history:desktop-1:0")).toEqual({
+      priority: "normal", ttl: "604800s", collapse_key: "experience-history:desktop-1",
+    });
+    expect(androidPushConfig(data, "experience-history:other-desktop:0").priority).toBe("high");
+    expect(androidPushConfig(data, "experience-history:desktop-1:200").priority).toBe("high");
     expect(androidPushConfig(data, "prompt-templates:other-desktop:0").priority).toBe("high");
     expect(androidPushConfig(data, "prompt-templates:desktop-1:200").priority).toBe("high");
     expect(androidPushConfig(data, "completion-1").priority).toBe("high");

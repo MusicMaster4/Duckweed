@@ -14,6 +14,21 @@ class MobileSyncPolicyTest {
         assertEquals(emptySet<String>(), MobileSyncPolicy.refreshedPairIds(baselines, listOf(WorkspaceSnapshot("unknown", 99999L, emptyList()))))
     }
     @Test
+    fun restartWithoutAReceiptDoesNotClearEarlierUnreadTurns() {
+        val reset = RemoteTerminal(
+            id = "term", title = "Task", shell = "sh", agent = null, model = null,
+            status = "idle", completionSeq = 0, unreadOnDesktop = false,
+        )
+        assertEquals(null, MobileSyncPolicy.readBoundary(reset))
+        assertEquals(6L, MobileSyncPolicy.readBoundary(reset.copy(readCompletionSeq = 6L)))
+        assertEquals(8L, MobileSyncPolicy.readBoundary(reset.copy(completionSeq = 8L)))
+        assertEquals(null, MobileSyncPolicy.readBoundary(reset.copy(completionSeq = 8L, unreadOnDesktop = true)))
+        assertEquals(7L, MobileSyncPolicy.readBoundary(reset.copy(
+            completionSeq = 8L, readCompletionSeq = 7L, unreadOnDesktop = true,
+        )))
+    }
+
+    @Test
     fun delayedPreviewForReadCompletionDoesNotAlertEvenWithALaterSendTime() {
         assertTrue(MobileSyncPolicy.isCompletionAlreadyRead(7, 7, 90_000, 50_000))
         assertTrue(MobileSyncPolicy.isCompletionAlreadyRead(6, 7, 90_000, 50_000))

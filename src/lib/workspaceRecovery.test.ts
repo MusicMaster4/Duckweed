@@ -198,3 +198,40 @@ test("keeps a legacy live draft when persisted alongside new messages", () => {
     { id: "legacy", at: 1000 }, { id: "new", at: 2000, text: "Independent" },
   ]);
 });
+
+test("legacy agent timers and completion triggers keep their recipient even if it fails to restore", () => {
+  const pane = parseRecovery(JSON.stringify({ version: 1, panes: {
+    saved: {
+      agent: {
+        launch: { agent: "codex", program: "codex", args: [], wrapperArgs: [], forwardArgs: [], env: {} },
+        cwd: "/project", sessionId: "original", history: [], items: [], images: [], queued: [], draft: "", usage: {},
+      },
+      timedMessages: [{ id: "one", at: 42, text: "Continue" }],
+      timed: { at: 21 },
+      scheduled: { targetTermId: "target", targetLabel: "Claude", triggered: true },
+    },
+  } })).panes.saved;
+  const destination = { kind: "agent", agent: "codex", sessionId: "original" };
+  expect(pane.timedMessages?.[0].destination).toEqual(destination);
+  expect(pane.timed?.destination).toEqual(destination);
+  expect(pane.scheduled?.destination).toEqual(destination);
+});
+
+test("restored remote triggers own their payload independently of any local draft", () => {
+  const scheduled = {
+    targetTermId: "remote", targetLabel: "Claude", triggered: true,
+    destination: { kind: "agent", agent: "codex", sessionId: "old" },
+    payload: { text: "From mobile", images: [] },
+  };
+  const panes = parseRecovery(JSON.stringify({ version: 1, panes: {
+    saved: { scheduled, draft: "Local" },
+    invalid: { scheduled: { ...scheduled, payload: { text: 12, images: [] } } },
+    invalidImage: { scheduled: { ...scheduled, payload: { text: "", images: [{}] } } },
+    invalidTrigger: { scheduled: { ...scheduled, triggered: "false" } },
+  } })).panes;
+  expect(panes.saved.scheduled).toEqual(scheduled);
+  expect(panes.saved.draft).toBe("Local");
+  expect(panes.invalid.scheduled).toBeNull();
+  expect(panes.invalidImage.scheduled).toBeNull();
+  expect(panes.invalidTrigger.scheduled).toBeNull();
+});

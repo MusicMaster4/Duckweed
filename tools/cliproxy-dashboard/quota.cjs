@@ -99,7 +99,7 @@ function codexWindows(usage) {
       const seconds = item.limit_window_seconds ?? (item.window_minutes == null ? null : item.window_minutes * 60);
       const duration = seconds >= 600000 ? 'Weekly' : seconds === 18000 ? '5 hours' : seconds ? `${Math.round(seconds / 3600)} hours` : id === 'secondary' ? 'Weekly' : 'Session';
       const reset = item.reset_at ?? (typeof item.reset_after_seconds === 'number' ? Date.now() / 1000 + item.reset_after_seconds : null);
-      windows.push(window(`${prefix}-${id}`, label ? `${label} Â· ${duration}` : duration, item.used_percent, reset));
+      windows.push(window(`${prefix}-${id}`, label ? `${label} · ${duration}` : duration, item.used_percent, reset));
     }
   };
   append(main, 'main', '');
@@ -122,10 +122,13 @@ function claudeWindows(usage) {
 function normalizedWindows(usage) {
   const windows = (usage.groups || []).flatMap((group, i) => (group.buckets || []).map((bucket, j) => {
     const remaining = bucket.remainingFraction ?? bucket.remaining_fraction;
-    return window(`${i}-${j}`, [group.displayName || group.display_name, bucket.window || bucket.description].filter(Boolean).join(' Â· ') || 'Quota',
+    const id = bucket.bucketId || bucket.bucket_id || `${i}-${j}`;
+    return window(id, [group.displayName || group.display_name, bucket.window || bucket.description].filter(Boolean).join(' · ') || 'Quota',
       typeof remaining === 'number' ? 100 - remaining * 100 : null, bucket.resetTime || bucket.reset_time);
   }));
-  return { windows, available: null, weeklyResetAt: null, plan: usage.subscription?.plan || usage.subscription?.tierName || null, quotaSupported: true };
+  const weekly = windows.find(w => /gemini/i.test(w.id + ' ' + w.label) && /weekly/i.test(w.id + ' ' + w.label))
+    || windows.find(w => /weekly/i.test(w.id + ' ' + w.label));
+  return { windows, available: null, weeklyResetAt: weekly?.resetAt || null, plan: usage.subscription?.plan || usage.subscription?.tierName || null, quotaSupported: true };
 }
 function xaiWindows(payloads) {
   const windows = [];
@@ -332,7 +335,11 @@ async function update(authIndex) {
       }
     }
     const state = { checkedAt: new Date().toISOString(), accounts: observations };
-    try { require('./quota-history.cjs').recordHistory(root, state); }
+    // Keep the official CLI observation out of the credential list and routing.
+    let agy;
+    try { agy = JSON.parse(fs.readFileSync(path.join(root, 'antigravity-usage.json'), 'utf8')); } catch {}
+    const include = agy?.id === 'agy-cli' && Date.now() - Date.parse(agy.checkedAt) < 600000;
+    try { require('./quota-history.cjs').recordHistory(root, include ? { accounts: [...observations, agy] } : state); }
     catch (error) { console.error('Quota history: ' + error.message); }
     const temporary = `${statePath}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(state, null, 2)); fs.renameSync(temporary, statePath);

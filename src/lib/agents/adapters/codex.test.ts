@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
 import type { AdapterContext } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
-import { subagentForCallId, subagentRosters } from "../subagents";
+import { subagentInteractions } from "../subagentInteractions";
+import { subagentForCallId, subagentRosters, subagentsForTurn } from "../subagents";
 import type { AgentLaunch } from "../launch";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createCodexAdapter } from "./codex";
@@ -427,6 +428,117 @@ describe("codex adapter", () => {
     expect(models[0].label).toBe("GPT-5.6-Sol");
   });
 
+  test("refreshes Codex choices without prompting and uses a new effort token verbatim", async () => {
+    const h = harness();
+    await h.handshake();
+    await h.loadModels();
+    h.adapter.refreshModels?.(h.ctx);
+    h.adapter.refreshModels?.(h.ctx);
+    const requests = h.sent.filter(message => message.method === "model/list");
+    expect(requests).toHaveLength(2);
+    h.feed({ id: requests.at(-1)?.id, result: { data: [
+      { id: "gpt-5.6-sol", supportedReasoningEfforts: ["low", "high"] },
+      { model: "novel-id", displayName: "Novel", supportedReasoningEfforts: [
+        "high", " high ", { reasoningEffort: "Deep-2" }, { reasoningEffort: "hidden", hidden: true },
+      ] },
+      { id: "novel-id", displayName: "Duplicate" },
+      { id: "retired", disabled: true },
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models).toEqual([
+      { id: "gpt-5.6-sol", label: "gpt-5.6-sol", efforts: ["low", "high"] },
+      { id: "novel-id", label: "Novel", efforts: ["high", "Deep-2"] },
+    ]);
+    expect(h.state().items).toEqual([]);
+    expect(h.sent.some(message => message.method === "turn/start")).toBe(false);
+    h.adapter.command?.("/model novel-id", h.ctx);
+    expect(h.state().effort).toBe("high");
+    h.adapter.command?.("/effort deep-2", h.ctx);
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { model: "novel-id", effort: "Deep-2" } });
+  });
+
+  test("coalesces invalidations during a Codex catalog read and favors an exact model ID", async () => {
+    const h = harness();
+    await h.handshake();
+    const requests = () => h.sent.filter(m => m.method === "model/list");
+    h.notify("model/list/updated", {});
+    h.notify("model/list/updated", {});
+    expect(requests()).toHaveLength(1);
+    h.feed({ id: requests()[0].id, result: { data: [{ id: "old" }] } });
+    await Promise.resolve();
+    expect(requests()).toHaveLength(2);
+    h.feed({ id: requests()[1].id, result: { data: [
+      { id: "old", displayName: "NEW" }, { id: "NEW", displayName: "New version" },
+    ] } });
+    await Promise.resolve();
+    expect(requests()).toHaveLength(2);
+    h.adapter.command?.("/model NEW", h.ctx);
+    expect(h.state().model).toBe("NEW");
+  });
+
+  test("retains the last successful Codex catalog on empty, incomplete and failed reads", async () => {
+    const h = harness();
+    await h.handshake();
+    await h.loadModels();
+    const previous = h.state().models;
+    for (const reply of [{ result: { data: [] } }, { result: { data: [{ id: " " }] } },
+      { error: { code: -32601, message: "Unavailable" } }]) {
+      h.adapter.refreshModels?.(h.ctx);
+      h.feed({ id: h.sent.at(-1)?.id, ...reply });
+      await Promise.resolve();
+      expect(h.state().models).toEqual(previous);
+    }
+    h.notify("model/list/updated", {});
+    for (let index = 0; index < 2; index++) {
+      h.feed({ id: h.sent.at(-1)?.id, result: { data: [{ id: "partial" }], nextCursor: "loop" } });
+      await Promise.resolve();
+    }
+    expect(h.state().models).toEqual(previous);
+    expect(h.sent.filter(message => message.method === "model/list")).toHaveLength(6);
+  });
+
+  test("fills the CLIProxy Persistent gap only for Astra 6.3 and sends the selected effort", async () => {
+    const h = harness();
+    await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
+    const request = h.sent.find(message => message.method === "model/list")!;
+    const row = (id: string, levels = ["medium", "ultra"]) => ({
+      id, defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: levels.map(reasoningEffort => ({ reasoningEffort })),
+    });
+    h.feed({ id: request.id, result: { data: [
+      row("gpt-6.3-astra"), row("gpt-6.2-astra"),
+      row("openai/gpt-6.3-astra", ["ultra", "persistent"]),
+      row("gpt-future", ["persistent"]),
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models.map(model => model.efforts)).toEqual([
+      ["medium", "ultra", "persistent"], ["medium", "ultra"],
+      ["ultra", "persistent"], ["persistent"],
+    ]);
+    h.adapter.command?.("/effort persistent", h.ctx);
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "turn/start", params: { model: "gpt-6.3-astra", effort: "persistent" },
+    });
+    h.adapter.command?.("/model gpt-6.2-astra", h.ctx);
+    expect(h.state().effort).toBe("medium");
+    h.adapter.command?.("/effort persistent", h.ctx);
+    expect(h.state().effort).toBe("medium");
+  });
+
+  test("respects other providers and clears an unsupported saved Persistent choice", async () => {
+    const h = harness({ effort: "persistent" });
+    await h.handshake({ modelProvider: "custom-server", model: "gpt-6.3-astra" });
+    const request = h.sent.find(message => message.method === "model/list")!;
+    h.feed({ id: request.id, result: { data: [
+      { id: "gpt-6.3-astra", supportedReasoningEfforts: [{ reasoningEffort: "ultra" }] },
+    ] } });
+    await Promise.resolve();
+    expect(h.state().models[0].efforts).toEqual(["ultra"]);
+    expect(h.state().effort).toBeNull();
+  });
+
   test("scopes the mixed CLIProxy catalog to Codex models without changing other providers", async () => {
     for (const modelProvider of ["cliproxy", "custom-server"]) {
       const h = harness();
@@ -696,7 +808,7 @@ describe("codex adapter", () => {
     });
   });
 
-  test("switches model with /model and carries it on later turns", async () => {
+  test("switches model with /model and replaces the old unsupported effort with its default", async () => {
     const h = harness();
     await h.handshake();
     await h.loadModels();
@@ -707,7 +819,7 @@ describe("codex adapter", () => {
     h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
     expect(h.sent.at(-1)).toMatchObject({
       method: "turn/start",
-      params: { model: "gpt-5.5", effort: "high" },
+      params: { model: "gpt-5.5", effort: "medium" },
     });
   });
 
@@ -804,6 +916,19 @@ describe("codex adapter", () => {
     expect(h.sent.at(-1)).toMatchObject({
       method: "turn/start",
       params: { serviceTier: "priority" },
+    });
+  });
+
+  test("a fresh thread inherits Fast Mode and the selected effort without resuming", async () => {
+    const h = harness({ serviceTier: "priority", model: "gpt-5.6-sol", effort: "medium" });
+    await h.handshake();
+    expect(h.sent.find(frame => frame.method === "thread/start")).toMatchObject({
+      params: { serviceTier: "priority", model: "gpt-5.6-sol", cwd: "H:/project" },
+    });
+    expect(h.sent.some(frame => frame.method === "thread/resume")).toBeFalse();
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "turn/start", params: { effort: "medium", serviceTier: "priority" },
     });
   });
 
@@ -1686,8 +1811,36 @@ describe("codex adapter", () => {
       output: expect.stringContaining("thread_child · completed · Found the failing case"),
       subagent: expect.objectContaining({
         activity: "Found the failing case",
+        result: "Found the failing case",
       }),
     });
+    const { items } = h.state();
+    expect(subagentInteractions(items, subagentsForTurn(items))).toMatchObject([
+      { from: "root", to: "sub1", kind: "assignment", text: "Inspect the parser tests" },
+      { from: "sub1", to: "root", kind: "result", text: "Found the failing case" },
+    ]);
+  });
+
+  test("keeps the body of a Codex send when the final frame supplies only routing", async () => {
+    const h = harness({}, { completionQuietMs: 0, childPollIntervalMs: 0 });
+    await h.handshake();
+    h.notify("item/completed", { threadId: "thread_1", item: {
+      id: "spawn", type: "subAgentActivity", kind: "started", agentPath: "/root/a",
+      agentThreadId: "child", cwd: "H:/worktree",
+    } });
+    const send = {
+      id: "send", type: "collabAgentToolCall", tool: "sendInput",
+      senderThreadId: "thread_1", receiverThreadIds: ["child"],
+    };
+    h.notify("item/started", { item: { ...send, status: "inProgress", prompt: "Add details" } });
+    h.notify("item/completed", { item: { ...send, status: "completed" } });
+    const { items } = h.state();
+    const fleet = subagentsForTurn(items);
+    expect(fleet[0].item.subagent).toMatchObject({ cwd: "H:/worktree", agentPath: "/root/a" });
+    expect(subagentInteractions(items, fleet)).toMatchObject([
+      { from: "root", to: "spawn", kind: "message", text: "Add details" },
+    ]);
+    await h.adapter.dispose?.(h.ctx);
   });
 
   test("routes child thread progress into the subagent without polluting the root", async () => {
@@ -5171,8 +5324,8 @@ describe("codex adapter", () => {
         }
       };
       const run = async (ms: number) => {
-        const deadline = Date.now() + ms;
-        while (Date.now() < deadline) {
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
           pump();
           await wait(1);
         }
@@ -5258,6 +5411,15 @@ describe("codex adapter", () => {
       expect(nested).toMatchObject([
         { kind: "tool", tool: "other", title: "Messaged /root/b", status: "done" },
       ]);
+      h.notify("item/completed", {
+        threadId: "agent_a",
+        item: activity("a-to-root", "interacted", "thread_1", "/root"),
+      });
+      const { items } = h.state();
+      expect(subagentInteractions(items, subagentsForTurn(items))).toMatchObject([
+        { from: "call_a", to: "call_b", kind: "message", text: "" },
+        { from: "call_a", to: "root", kind: "message", text: "" },
+      ]);
       // The sibling keeps exactly one row, in the root transcript.
       expect(h.state().items.filter((item) => item.kind === "tool" && item.tool === "task"))
         .toHaveLength(2);
@@ -5334,15 +5496,24 @@ describe("codex adapter", () => {
       // thread still reads idle for a moment.
       const threads: Record<string, FakeThread> = { fresh: { status: "idle" } };
       const server = serveThreads(h, threads);
-      rootActivity(h, "call_fresh", "started", "fresh", "/root/fresh");
-      await server.run(25);
-      expect(server.reads.length).toBeGreaterThan(0);
-      expect(row(h, "call_fresh")).toMatchObject({ status: "running" });
+      // A busy test runner can delay a 25 ms timer beyond the 60 ms
+      // grace period. Keep the clock that gates settlement independent.
+      const start = Date.now();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+      try {
+        rootActivity(h, "call_fresh", "started", "fresh", "/root/fresh");
+        clock.mockReturnValue(start + 25);
+        await server.run(25);
+        expect(server.reads.length).toBeGreaterThan(0);
+        expect(row(h, "call_fresh")).toMatchObject({ status: "running" });
 
-      // A child that really is idle past the grace period does settle.
-      await server.run(80);
-      expect(row(h, "call_fresh")).toMatchObject({ status: "done" });
-      await h.adapter.dispose?.(h.ctx);
+        clock.mockReturnValue(start + 105);
+        await server.run(80);
+        expect(row(h, "call_fresh")).toMatchObject({ status: "done" });
+      } finally {
+        clock.mockRestore();
+        await h.adapter.dispose?.(h.ctx);
+      }
     });
 
     test("does not read a newly created thread as finished work", async () => {

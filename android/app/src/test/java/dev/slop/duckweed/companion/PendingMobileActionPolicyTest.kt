@@ -32,22 +32,23 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
-    fun newTerminalStaysPendingLongEnoughToShowItsTransition() {
+    fun newTerminalConfirmsImmediatelyOnceDesktopReportsIt() {
         val action = action(
             id = "create-1",
             kind = PendingMobileAction.CREATE_TERMINAL,
             projectId = "project-1",
+            terminalId = "m_requested1",
             baselineTerminalIds = setOf("terminal-1"),
         )
 
         val result = PendingMobileActionPolicy.reconcile(
             listOf(action),
-            listOf(snapshot("terminal-1", "terminal-2")),
-            now = action.createdAt + PendingMobileActionPolicy.MIN_CREATE_PENDING_MS - 1,
+            listOf(snapshot("terminal-1", "m_requested1")),
+            now = action.createdAt,
         )
 
-        assertEquals(listOf(action), result.pending)
-        assertTrue(result.completedIds.isEmpty())
+        assertTrue(result.pending.isEmpty())
+        assertEquals(setOf("create-1"), result.completedIds)
     }
 
     @Test
@@ -81,6 +82,28 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
+    fun unrelatedDesktopThreadCannotConfirmAConcurrentMobileRequest() {
+        val request = action(
+            id = "create-1",
+            kind = PendingMobileAction.CREATE_TERMINAL,
+            projectId = "project:stable",
+            terminalId = "m_requested1",
+        )
+        fun workspace(id: String): WorkspaceSnapshot {
+            val state = snapshot(id)
+            return state.copy(projects = state.projects.map { it.copy(id = "project:stable") })
+        }
+        val unrelated = PendingMobileActionPolicy.reconcile(
+            listOf(request), listOf(workspace("desktop")), now = 3_000L,
+        )
+        assertEquals(listOf(request), unrelated.pending)
+        val confirmed = PendingMobileActionPolicy.reconcile(
+            unrelated.pending, listOf(workspace("m_requested1")), now = 4_000L,
+        )
+        assertEquals(setOf(request.id), confirmed.completedIds)
+    }
+
+    @Test
     fun closeAndDecisionWaitForTheirVisibleDesktopState() {
         val close = action(
             id = "close-1",
@@ -109,6 +132,20 @@ class PendingMobileActionPolicyTest {
             setOf("close-1", "decision-1"),
             PendingMobileActionPolicy.reconcile(listOf(close, decision), listOf(confirmed), 2_000L).completedIds,
         )
+    }
+
+    @Test
+    fun desktopRejectionRemovesOnlyTheMatchingPendingCreate() {
+        val request = action("create", PendingMobileAction.CREATE_TERMINAL, projectId = "project-1")
+        val other = request.copy(id = "other")
+        val state = snapshot().copy(rejectedCommands = listOf(
+            RejectedCommand(request.pairId, request.id, "The folder is unavailable."),
+            RejectedCommand("different-pair", other.id, "Unrelated command."),
+        ))
+        val result = PendingMobileActionPolicy.reconcile(listOf(request, other), listOf(state), 2_000L)
+        assertEquals(listOf(other), result.pending)
+        assertTrue(result.completedIds.isEmpty())
+        assertEquals(setOf(request.id), result.expiredIds)
     }
 
     @Test

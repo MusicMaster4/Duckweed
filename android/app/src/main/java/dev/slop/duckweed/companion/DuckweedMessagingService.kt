@@ -41,7 +41,11 @@ class DuckweedMessagingService : FirebaseMessagingService() {
         // reachable. Use the phone's clock so clock skew cannot turn a message
         // that just arrived into an "offline" state.
         WorkspaceStore(this).markPresence(pairId, System.currentTimeMillis())
-        if (preview.kind != "workspace" && preview.kind != "presence" && preview.kind != "prompt_templates") {
+        val isSilentSync = preview.kind == "workspace" ||
+            preview.kind == "presence" ||
+            preview.kind == "prompt_templates" ||
+            preview.kind == "experience_history"
+        if (!isSilentSync) {
             NotificationHealth.recordDelivery(this, remoteMessage)
             MessageStore(this).use { store ->
                 // A delayed preview must not replace an already downloaded answer.
@@ -51,10 +55,20 @@ class DuckweedMessagingService : FirebaseMessagingService() {
         }
         NotificationTools.announceChanged(this)
 
-        MessageFetchScheduler.enqueue(
-            this, pairId, messageId,
-            expedited = remoteMessage.priority == RemoteMessage.PRIORITY_HIGH,
-        )
+        // Fetch immediately from this background FCM callback instead of waiting
+        // for WorkManager's queue/scheduler delay; only fall back to WorkManager
+        // if the immediate network attempt fails.
+        val appContext = applicationContext
+        val expedited = remoteMessage.priority == RemoteMessage.PRIORITY_HIGH
+        executor.execute {
+            runCatching {
+                MessageFetchWorker.fetchAndStore(appContext, credentials, messageId, sentAt = preview.sentAt, asyncAck = true)
+            }.onFailure { error ->
+                if (error !is RelayHttpException || error.status != 404) {
+                    MessageFetchScheduler.enqueue(appContext, pairId, messageId, expedited = expedited)
+                }
+            }
+        }
     }
 
     override fun onDestroy() {

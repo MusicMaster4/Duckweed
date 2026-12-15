@@ -1,3 +1,17 @@
+import type { AgentImageAttachment } from "./agents/types";
+
+type Conversation = { agent: string; sessionId: string | null };
+
+export type ScheduleDestination =
+  | ({ kind: "agent" } & Conversation)
+  | { kind: "cli"; agent: string }
+  | { kind: "shell" };
+
+export function scheduleDestination(session: Conversation | null, rawAgent?: string | null): ScheduleDestination {
+  if (session) return { kind: "agent", agent: session.agent, sessionId: session.sessionId };
+  return rawAgent ? { kind: "cli", agent: rawAgent } : { kind: "shell" };
+}
+
 /** A working agent that can be selected as a completion trigger. */
 export interface AgentTarget {
   termId: string;
@@ -9,17 +23,91 @@ export interface AgentTarget {
 export interface ScheduledSend {
   targetTermId: string;
   targetLabel: string;
+  destination?: ScheduleDestination;
+  /** Remote schedules own their content. Desktop triggers still use the live draft. */
+  payload?: { text: string; images: AgentImageAttachment[] };
   /** The target finished; delivery may still be waiting for the source to restore. */
   triggered?: boolean;
 }
+
+export const REPEAT_MINUTES = [5, 15, 30, 60, 120, 240, 1440] as const;
 
 /** One independent message, or a legacy live draft, to submit at a local time. */
 export interface TimedSend {
   at: number;
   id?: string;
   text?: string;
-  images?: import("./agents/types").AgentImageAttachment[];
+  images?: AgentImageAttachment[];
+  destination?: ScheduleDestination;
   source?: "terminal" | "custom";
+  /** A finite series belongs to a provider conversation, never its underlying shell. */
+  repeat?: { minutes: number; remaining: number; agent: string; sessionId: string };
+}
+
+export function validRepeat(send: TimedSend): boolean {
+  const repeat = send.repeat;
+  return repeat === undefined || Boolean(repeat && typeof send.text === "string" && send.text.trim() &&
+    typeof repeat.agent === "string" && repeat.agent && typeof repeat.sessionId === "string" && repeat.sessionId &&
+    Number.isInteger(repeat.minutes) && repeat.minutes >= 5 && repeat.minutes <= 1440 &&
+    Number.isInteger(repeat.remaining) && repeat.remaining >= 1 && repeat.remaining <= 24);
+}
+
+export function matchesRepeatDestination(
+  send: TimedSend,
+  session: Conversation | null,
+) {
+  return !send.repeat || (validRepeat(send) && session?.agent === send.repeat.agent &&
+    session.sessionId === send.repeat.sessionId);
+}
+
+/** An agent prompt must never fall through to the terminal underneath it. */
+export function matchesScheduleDestination(
+  send: ScheduledSend | TimedSend,
+  session: Conversation | null,
+  rawAgent?: string | null,
+): boolean {
+  if ("repeat" in send && send.repeat) return matchesRepeatDestination(send, session);
+  const target = send.destination;
+  if (target === undefined) {
+    // A legacy terminal draft can still be sent to its shell. Standalone
+    // messages with no surviving recipient cannot safely become shell commands.
+    return !session && !rawAgent && ("at" in send
+      ? send.text === undefined && !send.images?.length
+      : !send.payload);
+  }
+  if (target?.kind === "shell") return !session && !rawAgent;
+  if (target?.kind === "cli") return !session && !!rawAgent && rawAgent === target.agent;
+  return target?.kind === "agent" && !!session && session.agent === target.agent &&
+    (target.sessionId === null || session.sessionId === target.sessionId);
+}
+
+/** Only a real completion can arm new messages, even when another draft retries. */
+export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetTermId: string) {
+  let next = sends;
+  for (const [term, send] of sends) {
+    if (send.targetTermId !== targetTermId || send.triggered) continue;
+    if (next === sends) next = new Map(sends);
+    next.set(term, { ...send, triggered: true });
+  }
+  return next;
+}
+
+export function deliverTriggeredSends(
+  sends: ReadonlyMap<string, ScheduledSend>,
+  locked: boolean,
+  deliver: (termId: string, send: ScheduledSend) => boolean | "paused",
+  delivered: (termId: string) => void,
+): boolean {
+  if (locked) return false;
+  let retry = false;
+  for (const [termId, send] of sends) {
+    if (!send.triggered) continue;
+    const result = deliver(termId, send);
+    if (result === true) delivered(termId);
+    // A different conversation can only become eligible on a session change.
+    else if (result !== "paused") retry = true;
+  }
+  return retry;
 }
 
 export type SubmitDelivery = "default" | "alternate";
@@ -41,18 +129,34 @@ export function deliverDueSends(
 export function deliverDueMessageQueues(
   queues: ReadonlyMap<string, TimedSend[]>,
   now: number,
-  deliver: (termId: string, send: TimedSend) => boolean,
+  deliver: (termId: string, send: TimedSend) => boolean | "paused",
 ): Map<string, TimedSend[]> {
   const remaining = new Map(queues);
   for (const [termId, messages] of queues) {
     const ordered = [...messages].sort((a, b) => a.at - b.at);
-    let delivered = 0;
+    const pending: TimedSend[] = [];
+    let changed = false;
+    let blocked = false;
     for (const send of ordered) {
-      if (send.at > now || !deliver(termId, send)) break;
-      delivered++;
+      const result = !blocked && send.at <= now ? deliver(termId, send) : false;
+      if (result !== true) {
+        // A repeat tied to another conversation cannot block the current one.
+        if (result !== "paused") blocked = true;
+        pending.push(send);
+        continue;
+      }
+      changed = true;
+      if (send.repeat && validRepeat(send) && send.repeat.remaining > 1) {
+        // Skip missed intervals after sleep. Never send a burst to catch up.
+        pending.push({
+          ...send,
+          at: now + send.repeat.minutes * 60_000,
+          repeat: { ...send.repeat, remaining: send.repeat.remaining - 1 },
+        });
+      }
     }
-    if (!delivered) continue;
-    const pending = ordered.slice(delivered);
+    if (!changed) continue;
+    pending.sort((a, b) => a.at - b.at);
     if (pending.length) remaining.set(termId, pending);
     else remaining.delete(termId);
   }

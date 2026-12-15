@@ -651,9 +651,8 @@
 }
 
 .cx-prose.is-interim-update {
-  margin-bottom: 2px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  margin-bottom: 0;
+  padding-bottom: 0;
 }
 
 .cx-prose.is-streaming::after {
@@ -1588,9 +1587,8 @@ button.cx-sub-head:hover {
 }
 
 .oc-prose.is-interim-update {
-  margin-bottom: 2px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  margin-bottom: 0;
+  padding-bottom: 0;
 }
 
 .oc-prose .official-markdown,

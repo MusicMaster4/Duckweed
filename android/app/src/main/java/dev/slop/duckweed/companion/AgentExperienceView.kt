@@ -1,7 +1,9 @@
 package dev.slop.duckweed.companion
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.AttributeSet
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -10,11 +12,24 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 
 /** Local, bundled desktop renderer. It receives data, never credentials or network access. */
+@SuppressLint("SetJavaScriptEnabled")
 class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : WebView(context, attrs) {
-    private var ready = false
-    private var lastUpdate: String? = null
-    private var renderedUpdate: String? = null
+    private var pageLoaded = false
+    private var jsReady = false
+    private var lastPayload: String? = null
+    private var renderedPayload: String? = null
+    private var lastOnline: Boolean = true
     var onUnavailable: (() -> Unit)? = null
+
+    private inner class ReadyBridge {
+        @JavascriptInterface
+        fun onReady() {
+            post {
+                jsReady = true
+                flush()
+            }
+        }
+    }
 
     init {
         setBackgroundColor(context.getColor(R.color.duckweed_background))
@@ -23,6 +38,7 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.blockNetworkLoads = true
+        addJavascriptInterface(ReadyBridge(), "duckweedBridge")
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
             .build()
@@ -30,16 +46,21 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
                 loader.shouldInterceptRequest(request.url)
                     ?: WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(ByteArray(0)))
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
             override fun onPageFinished(view: WebView, url: String) {
-                ready = true
+                pageLoaded = true
                 flush()
             }
+
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                 if (request.isForMainFrame) onUnavailable?.invoke()
             }
+
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
-                ready = false
+                pageLoaded = false
+                jsReady = false
                 onUnavailable?.invoke()
                 (parent as? android.view.ViewGroup)?.removeView(this@AgentExperienceView)
                 destroy()
@@ -49,33 +70,73 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
         loadUrl("https://appassets.androidplatform.net/assets/mobile.html")
     }
 
-    fun render(key: String, experience: String, online: Boolean, outgoing: org.json.JSONArray = org.json.JSONArray()) {
-        lastUpdate = JSONObject().put("key", key).put("experience", JSONObject(experience)).put("online", online).put("outgoing", outgoing).toString()
+    /**
+     * Build the update JSON string without re-parsing the large experience or
+     * history arrays into Kotlin JSONObjects on the UI thread.
+     */
+    fun render(
+        key: String,
+        terminalKey: String,
+        experienceJson: String,
+        online: Boolean,
+        outgoingJson: String = "[]",
+        historyItemsJson: String? = null,
+    ) {
+        lastOnline = online
+        val builder = StringBuilder(experienceJson.length + outgoingJson.length + (historyItemsJson?.length ?: 0) + 128)
+        builder.append("{\"key\":").append(JSONObject.quote(key))
+        builder.append(",\"terminalKey\":").append(JSONObject.quote(terminalKey))
+        builder.append(",\"experience\":").append(experienceJson)
+        builder.append(",\"online\":").append(online)
+        builder.append(",\"outgoing\":").append(outgoingJson)
+        if (!historyItemsJson.isNullOrEmpty()) {
+            builder.append(",\"historyItems\":").append(historyItemsJson)
+        }
+        builder.append('}')
+        val payload = builder.toString()
+        lastPayload = payload
         flush()
     }
 
     fun setOnline(online: Boolean) {
-        val update = lastUpdate?.let { JSONObject(it) } ?: return
-        if (update.optBoolean("online") == online) return
-        lastUpdate = update.put("online", online).toString()
-        flush()
+        if (lastOnline == online) return
+        lastOnline = online
+        if (jsReady) {
+            evaluateJavascript("window.duckweedSetOnline?.($online)", null)
+        }
+    }
+
+    fun mergeHistory(terminalKey: String, epoch: String, itemsJson: String) {
+        if (!jsReady || itemsJson.isEmpty()) return
+        evaluateJavascript(
+            "window.duckweedMergeHistory?.(${JSONObject.quote(terminalKey)},${JSONObject.quote(epoch)},JSON.parse(${JSONObject.quote(itemsJson)}))",
+            null,
+        )
     }
 
     private fun flush() {
-        val value = lastUpdate ?: return
-        if (!ready || value == renderedUpdate) return
-        // Encode as a JSON string, never interpolate transcript text as executable code.
-        evaluateJavascript("typeof window.duckweedUpdate === 'function'", { available ->
+        val value = lastPayload ?: return
+        if (value == renderedPayload) return
+        if (jsReady) {
+            renderedPayload = value
+            // Encode as a JSON string, never interpolate transcript text as executable code.
+            evaluateJavascript("window.duckweedUpdate(JSON.parse(${JSONObject.quote(value)}))", null)
+            return
+        }
+        if (!pageLoaded) return
+        evaluateJavascript("typeof window.duckweedUpdate === 'function'") { available ->
             if (available == "true") {
-                renderedUpdate = value
-                evaluateJavascript("window.duckweedUpdate(JSON.parse(${JSONObject.quote(value)}))", null)
-            } else postDelayed({ flush() }, 50)
-        })
+                jsReady = true
+                flush()
+            } else {
+                postDelayed({ flush() }, 25)
+            }
+        }
     }
 
     fun pauseConversation() {
-        if (ready) evaluateJavascript("window.duckweedPause?.()", null)
-        renderedUpdate = null
+        if (jsReady) evaluateJavascript("window.duckweedPause?.()", null)
+        renderedPayload = null
         onPause()
     }
 }

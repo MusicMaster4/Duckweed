@@ -4,7 +4,7 @@ const PLAN_REFRESH_MS = 5 * 60 * 1000;
 const PLAN_RETRY_MS = 10 * 60 * 1000;
 
 // Cache only the fields used by the plan badge. Reset confirmations fetch a live profile.
-function createPlanReader(root, management, retryAfterMs) {
+function createPlanReader(root, management, retryAfterMs, clock = Date.now) {
   const filename = path.join(root, 'claude-plan-cache.json');
   const pending = new Map();
   let records;
@@ -12,7 +12,7 @@ function createPlanReader(root, management, retryAfterMs) {
   catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; records = {}; }
 
   async function update(id) {
-    const now = Date.now();
+    const now = clock();
     const old = records[id];
     let profile = old?.profile || null;
     let checkedAt = old?.checkedAt || 0;
@@ -33,11 +33,11 @@ function createPlanReader(root, management, retryAfterMs) {
         profile = { account: { has_claude_max: account?.has_claude_max, has_claude_pro: account?.has_claude_pro },
           organization: { organization_type: organization?.organization_type, subscription_status: organization?.subscription_status,
             rate_limit_tier: organization?.rate_limit_tier } };
-        checkedAt = Date.now();
+        checkedAt = clock();
         delay = 0;
       } else delay = Math.max(delay, retryAfterMs(result.header));
     } catch (error) { delay = Math.max(delay, error.retryAfterMs || 0); }
-    records[id] = { profile, checkedAt, retryAt: delay ? Date.now() + delay : 0 };
+    records[id] = { profile, checkedAt, retryAt: delay ? clock() + delay : 0 };
     const temp = filename + '.' + process.pid + '.tmp';
     fs.writeFileSync(temp, JSON.stringify(records), { flush: true });
     fs.renameSync(temp, filename);

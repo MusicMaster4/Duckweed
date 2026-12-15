@@ -21,15 +21,20 @@ account is required.
 - The phone fetches the encrypted full response, decrypts it locally, saves it
   in the companion history, and removes it from the relay after acknowledgement.
   Unclaimed messages expire after seven days.
-- Open project and terminal metadata is delivered as a separate encrypted
-  workspace snapshot. It includes a compact history of user messages and
-  settled final responses, but never live agent output, tool output, or exposed
-  reasoning. A pending approval includes only its title, detail, command, and
-  available decision labels. The phone also shows the terminal state, such as
-  `Thinking`, `Needs attention`, or `Ready`.
+- Encrypted workspace snapshots group open threads by folder. They include the
+  folder path, display name, icon, color, pins, branch, thread titles, Inbox
+  membership, schedules and current agent state. Recent folders without open
+  threads use up to 24 KB of space left after fitting the live workspace.
+  Index descriptions, search vectors and other indexing metadata stay off the
+  mobile relay.
+- The paired phone can display recent messages, live assistant and tool
+  activity, approvals, terminal output and usage limits. Opening a thread
+  requests its detailed conversation and available agent controls.
 - Replies and terminal commands are encrypted on the phone with the same paired
   secret. The relay stores only their opaque ciphertext until the desktop polls,
-  decrypts, applies, and acknowledges them.
+  decrypts, applies, and acknowledges them. Updated phones include the intended
+  mode with each message, including retries. A prompt intended for an agent is
+  discarded if the same terminal has since switched to a shell.
 - Approval decisions use that same encrypted queue. The desktop applies a
   decision only when its permission and option identifiers still match the
   currently pending approval.
@@ -56,7 +61,7 @@ alerts without disabling the encrypted response history. Responses received
 while alerts are off are still saved, but they are never replayed as alerts
 when notifications are enabled again. **Activity** shows the newest response
 from each currently open agent, up to 50 agents. A new response uses the same
-red outline as an unread desktop terminal and loses it when its conversation is
+red title as an unread desktop thread and loses it when its conversation is
 opened. Completion and attention notifications also include **Mark as read**.
 Using it clears the conversation on the phone immediately and sends an
 encrypted read receipt through the relay, which removes the red unread marker
@@ -69,17 +74,19 @@ push cannot revive a response that was already read or clear a newer response
 when the desktop and phone clocks differ. A delayed preview cannot overwrite
 the full response already downloaded on the phone.
 For a completion outside the visible desktop pane, Duckweed waits 30 seconds
-before sending the phone notification. If the red unread outline is cleared
+before sending the phone notification. If the red unread title is cleared
 during that interval, no notification is sent. Activity in a different pane
 does not clear the notification.
 For a completion in the selected pane, Duckweed waits one minute and sends the
 notification only if there has been no focused app interaction since the
 completion. Focusing Duckweed, hovering while its window is active, switching
-tabs or panes, typing, clicking, or scrolling all count as activity. Both grace
+threads, typing, clicking, or scrolling all count as activity. Both grace
 periods run in the native desktop process, so minimizing Duckweed or putting its
 WebView in the background does not suspend mobile delivery. The Android
-companion also suppresses and marks as read a completion for the conversation
-currently visible on the phone.
+companion suppresses the system alert when a thread is already visible. The
+completion still enters Inbox as unread. Opening that thread explicitly clears
+the red title. A reviewed item can remain in Inbox for 30 minutes after leaving
+it on desktop. Sending a reply consumes the item immediately.
 
 Conversation alert suppression also checks that the screen is interactive and
 the keyguard is unlocked, so locking the phone cannot consume an unseen response
@@ -89,14 +96,13 @@ priority for alerts. This avoids silent traffic causing FCM to deprioritize
 alerts during Doze. Alert previews are decrypted and displayed directly in the
 FCM callback without waiting for the full-response background fetch.
 
-The main companion navigation contains **Activity**, **Projects**, and
-**Conversations**. Connection management, sync health, and updates live in
-**Settings**. The header reports whether a desktop heartbeat is current, and
-Settings shows the last sync time with a manual retry action. Tapping a response
-or conversation opens its terminal. Tapping a project opens its current terminal
-cards. Every path leads to the same compact conversation view, which keeps
-submitted messages and final responses while replacing in-progress output with
-**Agent is thinking**. When an agent is blocked on an approval, the phone shows
+Open **Threads** to search by thread, project, folder, branch, model or agent
+and filter the list by **All**, **Running**, **Inbox** or **Scheduled**.
+**Projects** shows open and recent folders, including pinned folders. Opening a
+folder lets you start a thread on the paired desktop. The desktop verifies the
+project against its own known folders before it starts a session. **Activity**
+lists recent responses. Connection management, sync health and updates live in
+**Settings**. When an agent is blocked on an approval, the phone shows
 the exact encrypted choices and can send the selected decision back securely.
 Attention notifications also expose **Approve** and **Reject** when the pending
 request offers one-time versions of those decisions. Supported Android versions
@@ -109,8 +115,10 @@ Conversation drafts are encrypted locally and survive navigation or an app
 restart. Agent conversations accept one PNG, JPEG, GIF, or WebP image per
 message; large images are resized on the phone before the complete prompt is
 encrypted. Outgoing bubbles distinguish sending, relay acceptance, desktop
-receipt, and failure. A failed bubble can be tapped to retry with the same
-idempotent command identity.
+receipt, and failure. A retry after a network failure keeps the original
+command ID to avoid duplicate delivery. If the desktop explicitly rejects a
+command, only the requesting phone receives the reason. Retrying that message
+replaces its failed bubble with a fresh command ID and preserves its attachment.
 The composer paints outgoing messages before encryption or network submission.
 Pairing credentials are resolved by the send queue, and encrypted draft reads,
 writes, and clears use an ordered background queue that survives Activity

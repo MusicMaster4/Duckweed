@@ -232,23 +232,38 @@ async function accessToken(env: Env): Promise<{ projectId: string; token: string
   return { projectId: account.project_id, token };
 }
 
-function promptTemplatesStateKey(collapseKey: string | null | undefined, pairId: string): boolean {
-  const prefix = `prompt-templates:${pairId}:`;
+function indexedStateKey(collapseKey: string | null | undefined, prefix: string): boolean {
   if (!collapseKey?.startsWith(prefix)) return false;
   const part = collapseKey.slice(prefix.length);
   return /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) < 200;
 }
 
+function promptTemplatesStateKey(collapseKey: string | null | undefined, pairId: string): boolean {
+  return indexedStateKey(collapseKey, `prompt-templates:${pairId}:`);
+}
+
+function experienceHistoryStateKey(collapseKey: string | null | undefined, pairId: string): boolean {
+  return indexedStateKey(collapseKey, `experience-history:${pairId}:`);
+}
+
 export function androidPushConfig(data: Record<string, string>, collapseKey?: string | null) {
   // These existing routing keys identify silent syncs without decrypting content.
   // High priority silent traffic can cause FCM to deprioritize future alerts.
+  const isPromptTemplates = promptTemplatesStateKey(collapseKey, data.pair_id);
+  const isExperienceHistory = experienceHistoryStateKey(collapseKey, data.pair_id);
   const silent = collapseKey === `workspace:${data.pair_id}`
-    || promptTemplatesStateKey(collapseKey, data.pair_id)
+    || isPromptTemplates
+    || isExperienceHistory
     || (collapseKey === data.pair_id && data.message_id === data.pair_id);
+  const fcmCollapseKey = isPromptTemplates
+    ? `prompt-templates:${data.pair_id}`
+    : isExperienceHistory
+      ? `experience-history:${data.pair_id}`
+      : collapseKey;
   return {
     priority: silent ? "normal" : "high",
     ttl: "604800s",
-    ...(collapseKey ? { collapse_key: promptTemplatesStateKey(collapseKey, data.pair_id) ? `prompt-templates:${data.pair_id}` : collapseKey } : {}),
+    ...(fcmCollapseKey ? { collapse_key: fcmCollapseKey } : {}),
   };
 }
 
@@ -414,7 +429,11 @@ export async function handleRequest(request: Request, env: Env, push: PushSender
         SELECT message_id, sent_at${inline ? ", payload_nonce, payload_ciphertext" : ""}
           FROM messages
          WHERE pair_id = ? AND expires_at > ?
-         ORDER BY CASE WHEN collapse_key LIKE 'workspace:%' THEN 0 ELSE 1 END, created_at DESC
+         ORDER BY CASE
+                    WHEN collapse_key LIKE 'workspace:%' THEN 0
+                    WHEN collapse_key LIKE 'experience-history:%' THEN 1
+                    ELSE 2
+                  END, created_at DESC
          LIMIT ?
       `).bind(pairId, Date.now(), inline ? 9 : 100).all<{
         message_id: string;
@@ -453,7 +472,11 @@ export async function handleRequest(request: Request, env: Env, push: PushSender
 
       const now = Date.now();
       // Only silent state is replaceable. Completions remain independently recoverable.
-      const stateKey = collapseKey === `workspace:${pairId}` || collapseKey === pairId || promptTemplatesStateKey(collapseKey, pairId) ? collapseKey : null;
+      const stateKey = collapseKey === `workspace:${pairId}`
+        || collapseKey === pairId
+        || promptTemplatesStateKey(collapseKey, pairId)
+        || experienceHistoryStateKey(collapseKey, pairId)
+        ? collapseKey : null;
       await env.DB.prepare(`
         INSERT INTO messages (
           pair_id, message_id, payload_nonce, payload_ciphertext,

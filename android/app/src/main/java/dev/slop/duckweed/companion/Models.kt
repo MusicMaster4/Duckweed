@@ -24,6 +24,7 @@ data class CompletionRecord(
     val soundCue: Int? = null,
     val workspace: WorkspaceSnapshot? = null,
     val promptTemplatesPart: PromptTemplatesPart? = null,
+    val experienceHistoryPart: ExperienceHistoryPart? = null,
     val readAt: Long? = null,
     val attachments: List<MobileImageAttachment> = emptyList(),
     val deliveryState: String? = null,
@@ -31,6 +32,8 @@ data class CompletionRecord(
     val unreadOnDesktop: Boolean? = null,
     val completionSeq: Long? = null,
     val streaming: Boolean = false,
+    val expectedMode: String? = null,
+    val rejectedByDesktop: Boolean = false,
 )
 
 data class MobileImageAttachment(
@@ -43,12 +46,19 @@ data class MobileImageAttachment(
 
 data class EncryptedEnvelope(val nonce: String, val ciphertext: String)
 
+data class RejectedCommand(
+    val deviceId: String,
+    val commandId: String,
+    val reason: String,
+)
+
 data class WorkspaceSnapshot(
     val pairId: String,
     val updatedAt: Long,
     val projects: List<RemoteProject>,
     val usageLimits: List<RemoteUsageQuota> = emptyList(),
     val presenceAt: Long? = null,
+    val rejectedCommands: List<RejectedCommand> = emptyList(),
 ) {
     val lastSeenAt: Long get() = presenceAt ?: updatedAt
 }
@@ -79,6 +89,9 @@ data class RemoteProject(
     val branch: String?,
     val color: String? = null,
     val terminals: List<RemoteTerminal>,
+    val icon: String? = null,
+    val pinned: Boolean = false,
+    val available: Boolean? = null,
 )
 
 data class RemoteTerminal(
@@ -100,11 +113,19 @@ data class RemoteTerminal(
     val permission: RemotePermission? = null,
     val terminalOutput: String? = null,
     val experience: String? = null,
+    val experienceAgent: String? = null,
+    val experienceSessionId: String? = null,
+    val experienceEpoch: String? = null,
+    val experienceEffort: String? = null,
+    val experienceNextEffort: String? = null,
     val history: String? = null,
     val historyError: String? = null,
     val historyRequestId: String? = null,
     val scheduled: String? = null,
     val pendingAction: PendingMobileAction? = null,
+    val pinned: Boolean = false,
+    // Null means the paired desktop predates explicit Inbox membership.
+    val inbox: Boolean? = null,
 ) {
     val isWorking: Boolean get() = status == "working" || status == "waiting"
 }
@@ -199,6 +220,16 @@ data class RemoteQuestionAnswer(
     val custom: String?,
 )
 
+data class ExperienceHistoryPart(
+    val terminalId: String,
+    val sessionId: String?,
+    val conversationEpoch: String,
+    val revision: String,
+    val part: Int,
+    val parts: Int,
+    val itemsJson: String,
+)
+
 data class ConversationTarget(
     val pairId: String,
     val projectId: String,
@@ -207,4 +238,7 @@ data class ConversationTarget(
     val terminal: RemoteTerminal,
     val unread: Boolean = false,
     val desktopOnline: Boolean = true,
+    val projectIcon: String? = null,
+    val projectPath: String = "",
+    val projectBranch: String? = null,
 )

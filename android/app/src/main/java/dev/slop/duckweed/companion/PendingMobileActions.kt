@@ -30,7 +30,7 @@ data class PendingMobileActionReconciliation(
 
 object PendingMobileActionPolicy {
     const val MAX_PENDING_AGE_MS = 10 * 60 * 1_000L
-    const val MIN_CREATE_PENDING_MS = 1_500L
+    const val MIN_CREATE_PENDING_MS = 0L
 
     fun reconcile(
         actions: List<PendingMobileAction>,
@@ -38,12 +38,17 @@ object PendingMobileActionPolicy {
         now: Long,
     ): PendingMobileActionReconciliation {
         val completed = mutableSetOf<String>()
+        val snapshotsByPair = snapshots.associateBy { it.pairId }
         val expired = actions
-            .filter { now - it.createdAt > MAX_PENDING_AGE_MS }
+            .filter { action ->
+                now - action.createdAt > MAX_PENDING_AGE_MS ||
+                    snapshotsByPair[action.pairId]?.rejectedCommands?.any {
+                        it.deviceId == action.pairId && it.commandId == action.id
+                    } == true
+            }
             .mapTo(mutableSetOf()) { it.id }
         val active = actions.filterNot { it.id in expired }
         val updatedActions = active.associateBy { it.id }.toMutableMap()
-        val snapshotsByPair = snapshots.associateBy { it.pairId }
 
         active.filter { it.kind != PendingMobileAction.CREATE_TERMINAL }.forEach { action ->
             val snapshot = snapshotsByPair[action.pairId] ?: return@forEach
@@ -70,8 +75,16 @@ object PendingMobileActionPolicy {
                 val claimedIds = mutableSetOf<String>()
                 val completedTerminalIds = mutableSetOf<String>()
                 scopedActions.sortedBy { it.createdAt }.forEach { action ->
-                    val createdTerminal = currentIds.firstOrNull {
-                        it !in action.baselineTerminalIds && it !in claimedIds
+                    // A concurrent desktop thread must not satisfy a phone
+                    // request. Older desktops only exposed pane order.
+                    val requested = action.terminalId
+                    val createdTerminal = if (requested != null && project.id.startsWith("project:")) {
+                        requested.takeIf { it in currentIds && it !in claimedIds }
+                    } else {
+                        requested?.takeIf { it in currentIds && it !in claimedIds }
+                            ?: currentIds.firstOrNull {
+                                it !in action.baselineTerminalIds && it !in claimedIds
+                            }
                     }
                     if (createdTerminal != null) {
                         claimedIds += createdTerminal
@@ -104,12 +117,18 @@ object PendingMobileActionPolicy {
 
 class PendingMobileActionStore(private val context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private var cachedRaw: String? = null
+    private var cachedActions: List<PendingMobileAction> = emptyList()
 
     @Synchronized
     fun all(): List<PendingMobileAction> = runCatching {
         val stored = preferences.getString(VALUE, null) ?: return emptyList()
+        if (stored == cachedRaw) return cachedActions
         val json = JSONArray(String(SecretStore.decryptLocal(stored), Charsets.UTF_8))
-        (0 until json.length()).mapNotNull { index -> fromJson(json.optJSONObject(index)) }
+        val parsed = (0 until json.length()).mapNotNull { index -> fromJson(json.optJSONObject(index)) }
+        cachedRaw = stored
+        cachedActions = parsed
+        parsed
     }.getOrDefault(emptyList())
 
     @Synchronized
@@ -134,6 +153,8 @@ class PendingMobileActionStore(private val context: Context) {
 
     private fun write(actions: List<PendingMobileAction>) {
         if (actions.isEmpty()) {
+            cachedRaw = null
+            cachedActions = emptyList()
             preferences.edit().remove(VALUE).apply()
             return
         }
@@ -153,6 +174,8 @@ class PendingMobileActionStore(private val context: Context) {
             )
         }
         val encrypted = SecretStore.encryptLocal(json.toString().toByteArray(Charsets.UTF_8))
+        cachedRaw = encrypted
+        cachedActions = actions
         preferences.edit().putString(VALUE, encrypted).apply()
     }
 

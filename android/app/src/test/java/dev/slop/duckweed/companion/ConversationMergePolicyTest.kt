@@ -44,6 +44,16 @@ class ConversationMergePolicyTest {
     }
 
     @Test
+    fun rejectedPromptStaysRetryableWhenAnIdenticalPromptAppearsOnDesktop() {
+        val workspace = message("workspace:pair:term:turn-1", 10_000L, "Continue", null)
+        val rejected = message("command-1", 10_000L, "Continue", "failed")
+            .copy(rejectedByDesktop = true, deliveryError = "Agent unavailable")
+        val merged = ConversationMergePolicy.merge(listOf(workspace), listOf(rejected))
+        assertEquals(2, merged.size)
+        assertEquals(rejected, merged.last())
+    }
+
+    @Test
     fun repeatedMessagesAreMatchedOneToOneByNearestTimestamp() {
         val synced = listOf(
             message("workspace:pair:term:turn-1", 12_000L, "Continue", null),

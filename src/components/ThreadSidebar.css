@@ -1,0 +1,66 @@
+/* One continuous wash per folder. Pinned threads share a heading but
+   retain their own folder colors. */
+.thread-sidebar [data-thread-group] {
+  margin-top: 8px;
+  border-radius: 8px;
+  padding: 3px;
+  --text-faint: #a4aea6;
+  --thread-rose: color-mix(in srgb, var(--rose) 78%, var(--text));
+}
+
+.thread-sidebar [data-thread-group]:not([data-thread-group=":pinned"]),
+.thread-sidebar [data-thread-group=":pinned"] .thread-entry {
+  background-color: color-mix(in srgb, var(--thread-project-color, transparent) 9%, var(--bg));
+}
+
+.thread-sidebar .thread-group { margin: 0; }
+.thread-sidebar .thread-entry { margin-bottom: 0; border-radius: 6px; }
+.thread-sidebar [data-thread-group=":pinned"] .thread-entry { margin-top: 2px; }
+.thread-sidebar .thread-row { padding-left: 14px; }
+.thread-sidebar .thread-entry:not([data-highlight=true]) .thread-row[aria-current=page] {
+  background: color-mix(in srgb, var(--thread-project-color, var(--text)) 12%, transparent);
+  font-weight: 550;
+}
+
+.thread-sidebar .thread-row-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.thread-row-title small,
+.thread-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-sidebar .thread-row-title small {
+  flex: none;
+  max-width: 36%;
+  color: color-mix(in srgb, var(--thread-project-color, var(--text-dim)) 68%, var(--text));
+}
+
+.thread-sidebar .thread-entry[data-unread=true] .thread-title-text {
+  color: var(--thread-rose);
+  font-weight: 600;
+}
+.thread-sidebar .thread-entry[data-unread=true] .thread-row-state { color: var(--text-faint); }
+.thread-sidebar .thread-entry[data-state="error"] .thread-row-state { color: var(--thread-rose); }
+
+@keyframes thread-title-shimmer {
+  from { background-position: 115% 50%; }
+  to { background-position: -15% 50%; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .thread-entry[data-state="working"] .thread-title-text {
+      --base-ink: color-mix(in srgb, var(--text-dim) 79%, transparent);
+      background-image: linear-gradient(105deg, var(--base-ink) 35%, var(--text) 46%,
+        white 49% 53%, var(--text) 56%, var(--base-ink) 67%);
+      background-size: 230% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: thread-title-shimmer 2.1s linear infinite;
+    }
+  }
+}

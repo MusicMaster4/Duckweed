@@ -15,6 +15,7 @@ import {
   activityGroups,
   AssistantMarkdown,
   continuedAssistantIds,
+  InterimDivider,
 } from "../official/OfficialShared";
 import { ChangeSet, Disclosure, ScreenReaderText, useTicker } from "./ProviderExperienceParts";
 import {
@@ -344,6 +345,7 @@ const CursorNode = memo(function CursorNode({
             }`}
           >
             <AssistantMarkdown text={item.text} />
+            {continued && <InterimDivider at={item.at} />}
           </div>
         )}
         {item.kind === "plan" && (

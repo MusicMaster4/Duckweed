@@ -60,34 +60,16 @@ object MobileNotificationVisibility {
             keyguardLocked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false,
         )
 
-    /**
-     * Store the response normally, but consume its alert as a synchronized
-     * read when the matching conversation is already visible.
-     */
+    // Visibility suppresses only the system alert. Reading is an explicit
+    // action, even when the user already had the thread open at completion.
     fun consumeIfVisible(
         context: Context,
         store: MessageStore,
         message: CompletionRecord,
     ): Boolean {
-        // Activity lifecycle callbacks can lag behind the screen locking.
-        // Never consume an unseen response or send its read receipt in that gap.
         if (!isViewing(context, message)) return false
-        val pairId = message.pairId ?: return false
-        val terminalId = message.terminalId ?: return false
-        val wasUnread = store.message(message.id)?.readAt == null
-        val cleared = if (wasUnread) {
-            store.markConversationRead(
-                pairId,
-                terminalId,
-                message.completionSeq,
-                at = maxOf(System.currentTimeMillis(), message.sentAt),
-            )
-        } else {
-            emptyList()
-        }
         store.markNotified(message.id)
-        NotificationTools.cancelIds(context, (cleared + message.id).distinct())
-        if (wasUnread) ReadSyncScheduler.enqueue(context)
+        NotificationTools.cancelIds(context, listOf(message.id))
         return true
     }
 }

@@ -14,6 +14,17 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath $file.FullName -Destination $destination
 }
 $helper = Join-Path $env:USERPROFILE '.cli-proxy-api\cliproxy.ps1'
+# Keep the legacy proxy OAuth flag out of this sign-in path. The CLI handles
+# the interactive login and never returns Google credentials to the dashboard.
+if (Test-Path -LiteralPath $helper) {
+    $script = [IO.File]::ReadAllText($helper)
+    $old = "if (`$Provider -eq 'antigravity') { throw 'Use the official Antigravity CLI in Duckweed. Sign in with: agy acp --login' }"
+    $new = 'if ($Provider -eq ''antigravity'') { & agy.exe acp --login; exit $LASTEXITCODE }'
+    if ($script.Contains($old)) {
+        Copy-Item -LiteralPath $helper -Destination $backup
+        [IO.File]::WriteAllText($helper, $script.Replace($old, $new))
+    }
+}
 if ($RestartProxy) {
     & $helper restart
 } else {

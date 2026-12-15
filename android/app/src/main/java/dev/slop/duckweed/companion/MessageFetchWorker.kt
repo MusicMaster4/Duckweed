@@ -9,6 +9,9 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.WorkManager
 import androidx.work.OutOfQuotaPolicy
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class MessageFetchWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     override fun doWork(): Result {
@@ -30,49 +33,101 @@ class MessageFetchWorker(context: Context, parameters: WorkerParameters) : Worke
         const val PAIR_ID = "pair_id"
         const val MESSAGE_ID = "message_id"
 
+        private val ackExecutor = Executors.newFixedThreadPool(2)
+        private val inFlight = ConcurrentHashMap.newKeySet<String>()
+        private val processed = Collections.synchronizedMap(
+            object : LinkedHashMap<String, Long>(128, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+                    size > 256
+            },
+        )
+
+        fun isRecentlyProcessed(pairId: String, messageId: String, sentAt: Long?): Boolean {
+            val timestamp = sentAt ?: return false
+            return processed["$pairId:$messageId:$timestamp"] != null
+        }
+
         fun fetchAndStore(
-            applicationContext: Context, credentials: PairCredentials, messageId: String,
-            inlineEnvelope: EncryptedEnvelope? = null, sentAt: Long? = null,
+            applicationContext: Context,
+            credentials: PairCredentials,
+            messageId: String,
+            inlineEnvelope: EncryptedEnvelope? = null,
+            sentAt: Long? = null,
+            asyncAck: Boolean = false,
         ) {
             val pairId = credentials.pairId
-            val envelope = inlineEnvelope ?: RelayClient.fetch(credentials, messageId)
-            val message = Crypto.decrypt(credentials, messageId, "payload", envelope)
-            val receivedAt = System.currentTimeMillis()
-            val workspaceStore = WorkspaceStore(applicationContext)
-            if (message.kind == "presence") {
-                workspaceStore.markPresence(pairId, receivedAt)
-            } else if (message.kind == "prompt_templates") {
-                val part = message.promptTemplatesPart ?: error("Missing prompt templates payload")
-                PromptTemplateStore(applicationContext).put(pairId, part)
-                workspaceStore.markPresence(pairId, receivedAt)
-            } else if (message.workspace != null) {
-                if (workspaceStore.put(message.workspace, receivedAt)) {
-                    val cleared = MessageStore(applicationContext).use {
-                        it.putSyncedConversation(message.workspace)
-                    }
-                    NotificationTools.cancelIds(applicationContext, cleared)
-                    NotificationTools.refreshApprovalActions(applicationContext)
+            val processedKey = sentAt?.let { "$pairId:$messageId:$it" }
+            if (processedKey != null && processed[processedKey] != null) return
+            val flightKey = "$pairId:$messageId:${sentAt ?: 0L}"
+            if (!inFlight.add(flightKey)) return
+            try {
+                val envelope = inlineEnvelope ?: RelayClient.fetch(credentials, messageId)
+                val message = Crypto.decrypt(credentials, messageId, "payload", envelope)
+                val finalKey = "$pairId:$messageId:${sentAt ?: message.sentAt}"
+                if (processed[finalKey] != null) {
+                    scheduleAck(credentials, messageId, sentAt ?: message.sentAt, asyncAck)
+                    return
                 }
-            } else {
-                // Tests, completions, and attention messages are authenticated
-                // desktop traffic too, so they also renew the connection.
-                workspaceStore.markPresence(pairId, receivedAt)
-                MessageStore(applicationContext).use { store ->
-                    store.put(message)
-                    NotificationTools.deliverPending(applicationContext, store, message)
-                    val unread = store.message(message.id)?.readAt == null
-                    if (!unread) {
-                        NotificationTools.cancelIds(applicationContext, listOf(message.id))
-                    } else if (
-                        message.kind == "attention" &&
-                        NotificationPreference.isEnabled(applicationContext)
-                    ) {
+                val receivedAt = System.currentTimeMillis()
+                val workspaceStore = WorkspaceStore(applicationContext)
+                if (message.kind == "presence") {
+                    workspaceStore.markPresence(pairId, receivedAt)
+                } else if (message.kind == "prompt_templates") {
+                    val part = message.promptTemplatesPart ?: error("Missing prompt templates payload")
+                    PromptTemplateStore(applicationContext).put(pairId, part)
+                    workspaceStore.markPresence(pairId, receivedAt)
+                } else if (message.kind == "experience_history") {
+                    val part = message.experienceHistoryPart ?: error("Missing experience history payload")
+                    ExperienceStore(applicationContext).mergeHistoryChunk(pairId, part)
+                    workspaceStore.markPresence(pairId, receivedAt)
+                } else if (message.workspace != null) {
+                    ExperienceStore(applicationContext).mergeFromWorkspace(message.workspace)
+                    if (workspaceStore.put(message.workspace, receivedAt)) {
+                        val cleared = MessageStore(applicationContext).use {
+                            it.putSyncedConversation(message.workspace)
+                        }
+                        NotificationTools.cancelIds(applicationContext, cleared)
                         NotificationTools.refreshApprovalActions(applicationContext)
                     }
+                } else {
+                    // Tests, completions, and attention messages are authenticated
+                    // desktop traffic too, so they also renew the connection.
+                    workspaceStore.markPresence(pairId, receivedAt)
+                    MessageStore(applicationContext).use { store ->
+                        store.put(message)
+                        NotificationTools.deliverPending(applicationContext, store, message)
+                        val unread = store.message(message.id)?.readAt == null
+                        if (!unread) {
+                            NotificationTools.cancelIds(applicationContext, listOf(message.id))
+                        } else if (
+                            message.kind == "attention" &&
+                            NotificationPreference.isEnabled(applicationContext)
+                        ) {
+                            NotificationTools.refreshApprovalActions(applicationContext)
+                        }
+                    }
                 }
+                processed[finalKey] = receivedAt
+                NotificationTools.announceChanged(applicationContext)
+                scheduleAck(credentials, messageId, sentAt ?: message.sentAt, asyncAck)
+            } finally {
+                inFlight.remove(flightKey)
             }
-            NotificationTools.announceChanged(applicationContext)
-            RelayClient.acknowledge(credentials, messageId, sentAt ?: message.sentAt)
+        }
+
+        private fun scheduleAck(
+            credentials: PairCredentials,
+            messageId: String,
+            sentAt: Long,
+            asyncAck: Boolean,
+        ) {
+            if (asyncAck) {
+                ackExecutor.execute {
+                    runCatching { RelayClient.acknowledge(credentials, messageId, sentAt) }
+                }
+            } else {
+                RelayClient.acknowledge(credentials, messageId, sentAt)
+            }
         }
     }
 }

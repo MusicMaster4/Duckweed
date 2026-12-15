@@ -1,3 +1,4 @@
+import { recentProjectPaths } from "./recentProjects";
 import { readTabGroup } from "./tabGroups";
 import { uid } from "./layout";
 import { newTermId, type InputMode } from "./terminals";
@@ -10,7 +11,6 @@ import { codexCapacityReplySettings, type CodexCapacityReplySettings } from "./a
 import { automaticApprovalSetting, type AutomaticApproval } from "./agents/automaticApproval";
 
 const KEY = "duckweed:state:v1";
-const MAX_RECENTS = 12;
 export const DEFAULT_TOOLS_WIDTH = 260;
 
 export interface PersistedTab {
@@ -131,7 +131,7 @@ export function load(): Persisted | null {
       .map((t) => ({
         ...t,
         id: typeof t.id === "string" && t.id ? t.id : undefined,
-        project: typeof t.project === "string" ? t.project : project,
+        project: typeof t.project === "string" || t.project === null ? t.project : project,
         pinned: t.pinned === true,
         color: typeof t.color === "string" ? t.color : null,
         group: t.pinned ? null : readTabGroup(t.group),
@@ -140,7 +140,7 @@ export function load(): Persisted | null {
     return {
       version: 1,
       project,
-      recents: Array.isArray(parsed.recents) ? parsed.recents.slice(0, MAX_RECENTS) : [],
+      recents: Array.isArray(parsed.recents) ? recentProjectPaths(parsed.recents) : [],
       fontSize: typeof parsed.fontSize === "number" ? parsed.fontSize : 13.5,
       shell: typeof parsed.shell === "string" ? parsed.shell : null,
       highlight: typeof parsed.highlight === "boolean" ? parsed.highlight : true,
@@ -200,7 +200,7 @@ export function save(state: {
       version: 1,
       savedAt: Date.now(),
       project: state.project,
-      recents: state.recents.slice(0, MAX_RECENTS),
+      recents: recentProjectPaths(state.recents),
       fontSize: state.fontSize,
       shell: state.shell,
       highlight: state.highlight,
@@ -244,5 +244,5 @@ export function save(state: {
 }
 
 export function pushRecent(recents: string[], path: string): string[] {
-  return [path, ...recents.filter((p) => p !== path)].slice(0, MAX_RECENTS);
+  return recentProjectPaths([path, ...recents]);
 }

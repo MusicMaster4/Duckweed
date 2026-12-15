@@ -148,12 +148,15 @@ object RelayClient {
         attachments: List<MobileImageAttachment> = emptyList(),
         commandId: String = UUID.randomUUID().toString(),
         sentAt: Long = System.currentTimeMillis(),
+        expectedMode: String,
     ): SentCommand {
+        require(expectedMode == "conversation" || expectedMode == "terminal")
         require(attachments.size <= 1) { "Only one image can be sent at a time." }
         return sendEncryptedCommand(
             credentials,
             JSONObject()
                 .put("kind", "input")
+                .put("expectedMode", expectedMode)
                 .put("projectId", projectId)
                 .put("terminalId", terminalId)
                 .put("text", text)
@@ -243,12 +246,18 @@ object RelayClient {
         credentials: PairCredentials,
         projectId: String,
         command: String,
+        terminalId: String? = null,
+        commandId: String = UUID.randomUUID().toString(),
     ): SentCommand = sendEncryptedCommand(
         credentials,
         JSONObject()
             .put("kind", "create_terminal")
             .put("projectId", projectId)
-            .put("text", command),
+            .put("text", command)
+            .apply {
+                if (!terminalId.isNullOrBlank()) put("terminalId", terminalId)
+            },
+        commandId,
     )
 
     fun closeTerminal(
@@ -274,6 +283,8 @@ object RelayClient {
                 .put("mimeType", attachment.mimeType).put("dataUrl", attachment.dataUrl).put("size", attachment.size))
         }))
 
+    private fun clientCaps(): JSONArray = JSONArray().put("gzip").put("history")
+
     private fun sendEncryptedCommand(
         credentials: PairCredentials,
         fields: JSONObject,
@@ -284,6 +295,7 @@ object RelayClient {
             .put("version", 1)
             .put("id", commandId)
             .put("sentAt", sentAt)
+            .put("caps", clientCaps())
             .toString()
             .toByteArray(Charsets.UTF_8)
         val encrypted = Crypto.encrypt(credentials, commandId, "command", plain)
@@ -320,6 +332,7 @@ object RelayClient {
             .put("sentAt", sentAt)
             .put("kind", "refresh")
             .put("terminalId", terminalId)
+            .put("caps", clientCaps())
             .toString()
             .toByteArray(Charsets.UTF_8)
         val encrypted = Crypto.encrypt(credentials, commandId, "command", plain)
@@ -350,6 +363,7 @@ object RelayClient {
             connectTimeout = 5_000
             readTimeout = 8_000
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Connection", "keep-alive")
             setRequestProperty("User-Agent", "DuckweedCompanion/${BuildConfig.VERSION_NAME}")
             if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
             if (payload != null) {
@@ -359,18 +373,23 @@ object RelayClient {
         }
         try {
             if (payload != null) {
-                connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
             }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val content = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            // Fully draining and closing the stream without calling disconnect()
+            // allows Android's HTTP/2 + TLS pool to reuse the warm socket.
+            val content = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299) {
                 val detail = runCatching { JSONObject(content).optString("error") }.getOrNull()
                 throw RelayHttpException(status, detail?.takeIf { it.isNotBlank() } ?: "Relay returned HTTP $status")
             }
             return if (content.isBlank()) JSONObject() else JSONObject(content)
-        } finally {
+        } catch (error: IOException) {
             connection.disconnect()
+            throw error
         }
     }
 }

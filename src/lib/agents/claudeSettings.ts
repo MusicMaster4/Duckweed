@@ -27,9 +27,9 @@ export async function loadClaudeSettingsDefaults(): Promise<ClaudeSettingsDefaul
     const model = typeof record.model === "string" && record.model.trim() ? record.model.trim() : null;
     const effort =
       typeof record.effortLevel === "string" && record.effortLevel.trim()
-        ? record.effortLevel.trim().toLowerCase()
+        ? record.effortLevel.trim()
         : typeof record.effort === "string" && record.effort.trim()
-          ? record.effort.trim().toLowerCase()
+          ? record.effort.trim()
           : null;
     return { model, effort };
   } catch {

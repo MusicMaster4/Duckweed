@@ -200,6 +200,30 @@ const session = await import("./session");
 const { workspaceRecovery, RECOVERY_KEY, parseRecovery } = await import("../workspaceRecovery");
 
 describe("Custom agent UI sessions", () => {
+  test("a provider switch keeps text, attachments and editable context local until submission", async () => {
+    const term = "switch-provider";
+    const continuation = { label: "Claude Code", text: "Request\nPrevious task" };
+    try {
+      await session.start(term, grokLaunch, "H:/project", undefined, {
+        initialDraft: "My next step", images: [image], continuation,
+      });
+      await handshake();
+      expect(session.getDraft(term)).toBe("My next step");
+      expect(session.getDraftImages(term)).toEqual([image]);
+      expect(session.get(term)?.continuation).toEqual(continuation);
+      expect(sent.some(line => line.includes("Previous task") || line.includes("My next step"))).toBeFalse();
+      session.setContinuation(term, { ...continuation, text: "Edited excerpt" });
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.continuation?.text).toBe("Edited excerpt");
+      session.setContinuation(term);
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.continuation).toBeUndefined();
+      expect(session.getDraft(term)).toBe("My next step");
+    } finally {
+      session.stop(term);
+    }
+  });
+
 
   test("automatic approvals receive Claude permissions while animation frames are suspended", async () => {
     const termId = "background-claude-approval";
@@ -452,8 +476,15 @@ describe("Custom agent UI sessions", () => {
     session.setDraft(termId, "Retain this draft");
     spawnFailure = "Could not connect to the shared Codex service: pipe closed";
     spawnFailureOnce = true;
+    const beforeRetry = sent.length;
     frameSink?.({ kind: "exit", code: 1, reconnect: true });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Respond to the replacement connection only after its initialize RPC.
+    // A fixed delay can accidentally feed the old channel on a busy machine.
+    const deadline = Date.now() + 1000;
+    while (!sent.slice(beforeRetry).some(line => rpc(line).method === "initialize") && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(sent.slice(beforeRetry).some(line => rpc(line).method === "initialize")).toBeTrue();
     await codexHandshake();
     expect(session.get(termId)?.status).toBe("idle");
     expect(session.get(termId)?.error).toBeNull();
@@ -610,6 +641,83 @@ describe("Custom agent UI sessions", () => {
       .toMatchObject({ draft: "draft-99", images: [image] });
   });
 
+  test("new Claude effort tokens survive staging, confirmation and a sibling launch", async () => {
+    const term = "future-claude";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude", model: "default", effort: "high" },
+      "H:/project", undefined, { exactSettings: true });
+    await flush();
+    const reply = (response: unknown) => feed({ type: "control_response", response: {
+      request_id: sent.map(rpc).at(-1)?.request_id, subtype: "success", response,
+    } });
+    reply({ models: [{ value: "default", supportedEffortLevels: ["high"] },
+      { value: "sable", resolvedModel: "claude-sable-7-5", supportedEffortLevels: ["Deep-2"] }] });
+    await flush();
+    reply({ models: [] });
+    session.configure(term, "model", "sable");
+    expect(session.freshLaunch(term)).toMatchObject({ model: "sable", effort: null });
+    session.configure(term, "effort", "Deep-2");
+    expect(session.freshLaunch(term)).toMatchObject({ model: "sable", effort: "Deep-2" });
+    session.submit(term, "Continue with my task");
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ request: { subtype: "set_model", model: "sable" } });
+    reply({});
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "/effort Deep-2" }] } });
+    feed({ type: "assistant", message: { model: "<synthetic>", content: [
+      { type: "text", text: "Set effort level to Deep-2 (this session only)" },
+    ] } });
+    feed({ type: "result", is_error: false });
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Continue with my task" }] } });
+    expect(session.get(term)).toMatchObject({ effort: "Deep-2", model: "sable", nextEffort: null, pending: [] });
+  });
+
+  test("a retired choice holds the message and never retries on a background catalog read", async () => {
+    const term = "retired-claude";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude", model: "default" },
+      "H:/project", undefined, { exactSettings: true });
+    await flush();
+    const reply = (ids: string[]) => feed({ type: "control_response", response: {
+      request_id: sent.map(rpc).at(-1)?.request_id, subtype: "success",
+      response: { models: ids.map(value => ({ value })) },
+    } });
+    reply(["default", "retired"]);
+    await flush();
+    session.configure(term, "model", "retired");
+    reply(["default"]);
+    expect(session.submit(term, "Keep my request")).toBe(true);
+    await flush();
+    session.refreshModels(term);
+    await flush();
+    reply(["default", "new"]);
+    await flush();
+    session.refreshModels(term);
+    await flush();
+    expect(sent.map(rpc).filter(message => message.type === "user")).toHaveLength(0);
+    expect(sent.map(rpc).filter(message => (message.request as { subtype?: string })?.subtype === "list_models")).toHaveLength(2);
+    expect(session.get(term)).toMatchObject({ nextModel: "retired", pending: [{ text: "Keep my request" }] });
+    expect(workspaceRecovery.get(term)?.agent).toMatchObject({
+      queuePaused: true, configurationBlocked: true, launch: { model: "default" },
+    });
+    session.configure(term, "model", "default");
+    expect(session.submit(term, "Follow up")).toBe(true);
+    await flush();
+    const [first, second] = session.get(term)!.pending;
+    expect(first.text).toBe("Keep my request");
+    expect(second.text).toBe("Follow up");
+    session.sendQueuedNow(term, second.id);
+    expect(sent.map(rpc).filter(message => message.type === "user")).toHaveLength(0);
+    expect(session.canRetryQueued(term, first.id)).toBe(true);
+    session.sendQueuedNow(term, first.id);
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Keep my request" }] } });
+    expect(session.get(term)!.pending.map(p => p.text)).toEqual(["Follow up"]);
+    feed({ type: "result", is_error: false });
+    await flush();
+    expect(sent.map(rpc).at(-1)).toMatchObject({ message: { content: [{ text: "Follow up" }] } });
+    expect(session.get(term)!.pending).toEqual([]);
+  });
+
   test("keeps a submitted prompt while a model change is still being negotiated", async () => {
     const termId = "recover-configuring";
     await session.start(termId, { ...grokLaunch, agent: "claude", program: "claudex", model: "old-model" }, "H:/project");
@@ -687,6 +795,30 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  test("new threads keep the provider profile and isolate unsent drafts and conversation IDs", async () => {
+    const source = "source-claude";
+    const target = "new-claude";
+    await session.start(source, {
+      ...grokLaunch, agent: "claude", program: "claudex", wrapperArgs: ["--g"],
+      env: { EXAMPLE_PROVIDER: "local" }, model: "custom-model", effort: "high",
+      accessMode: "workspace", resumeId: "old-conversation",
+    }, "H:/specific-project");
+    session.setDraft(source, "Unsent request");
+    session.setDraftImages(source, [image]);
+    const launch = session.freshLaunch(source)!;
+    expect(launch).toMatchObject({ resumeId: null, resume: false, prompt: null, effort: "high",
+      model: "custom-model", program: "claudex", wrapperArgs: ["--g"], accessMode: "workspace" });
+    await session.start(target, launch, "H:/specific-project", undefined, { exactSettings: true });
+    expect(spawn?.args).not.toContain("--resume");
+    expect(spawn?.args).toContain("--g");
+    expect(session.getDraft(target)).toBe("");
+    expect(session.getDraftImages(target)).toEqual([]);
+    expect(session.getDraft(source)).toBe("Unsent request");
+    expect(session.getDraftImages(source)).toEqual([image]);
+    session.stop(target);
+    session.stop(source);
   });
 
   test("recovers Claude's exact conversation, draft, images, wrapper and settings", async () => {

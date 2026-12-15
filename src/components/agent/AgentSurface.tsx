@@ -37,6 +37,8 @@ import { workStatusLabel } from "../../lib/agentWorkDuration";
 import { confirmCloseRunning } from "../../lib/confirmClose";
 import { writeClipboardText } from "../../lib/clipboard";
 import { Tooltip } from "../Tooltip";
+import * as bus from "../../lib/bus";
+import { useDepartureFrame } from "../../hooks/useDepartureFrame";
 import { AgentComposer } from "./AgentComposer";
 import { AgentGoalIndicator } from "./AgentGoalIndicator";
 import { AgentImageAttachments } from "./AgentImageAttachments";
@@ -49,6 +51,7 @@ import { AgentSideChat } from "./AgentSideQuestion";
 import { AgentTimeline } from "./AgentTimeline";
 import { copySelectedTextFromContextMenu } from "./selectionCopy";
 import { PlanTracker, type OfficialVariant } from "./official/OfficialShared";
+import { ThreadIcon } from "../ThreadIcon";
 import { SubagentFocus } from "./subagents/SubagentFocus";
 import {
   SubagentMultiPane,
@@ -70,6 +73,7 @@ interface Props {
   /** Close the agent and hand the pane back to its shell. */
   onClose: () => void;
   /** Show copy feedback at the pointer after a right-click selection copy. */
+  onNewThread: () => void;
   onSelectionCopied: (x: number, y: number) => void;
 }
 
@@ -104,11 +108,12 @@ export function AgentSurface({
   onBeforeSubmit,
   onClose,
   onSelectionCopied,
+  onNewThread,
 }: Props) {
-  const session = useSyncExternalStore(
+  const session = useDepartureFrame(termId, useSyncExternalStore(
     useCallback((callback) => agents.subscribe(termId, callback), [termId]),
     useCallback(() => agents.get(termId), [termId]),
-  );
+  ));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -183,6 +188,7 @@ export function AgentSurface({
     }
   }, []);
 
+  const showAgentMap = useCallback((callId?: string) => bus.emit("agent:map", { termId, callId }), [termId]);
   const inspectSubagent = useCallback((callId: string) => {
     const subagent = subagentForCallId(agents.get(termId)?.items ?? EMPTY_ITEMS, callId);
     void agents.inspectSubagent(termId, callId, subagent?.threadId ?? null);
@@ -379,6 +385,7 @@ export function AgentSurface({
   useEffect(() => {
     if (!active || navigatorSubagents.length === 0) return;
     const navigateRoster = (event: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (!event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === "Backslash") {
         event.preventDefault();
@@ -705,6 +712,9 @@ export function AgentSurface({
               ? subagentStatusLabel(focusedSubagent.status)
               : workStatusLabel(session, clockNow)}
         </span>
+        {navigatorSubagents.length > 0 && <button className="agent-head-btn is-quiet"
+          title="Agent map" aria-label="Open agent map" onClick={() => showAgentMap(focusedCallId ?? undefined)}>
+          <ThreadIcon name="network" /></button>}
         {navigatorSubagents.length > 0 && (
           <button
             type="button"
@@ -797,6 +807,24 @@ export function AgentSurface({
           </button>
           {conversationMenuOpen && (
             <div className="agent-conversation-popover" role="menu">
+              <button type="button" role="menuitem" title="Ctrl+Shift+D" onClick={() => {
+                setConversationMenuOpen(false);
+                onNewThread();
+              }}>
+                <svg viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M7 2v10M2 7h10" />
+                </svg>
+                <span>New thread with same settings</span>
+              </button>
+              {session.items.some(item => item.kind === "user") && (
+                <button type="button" role="menuitem" onClick={() => {
+                  setConversationMenuOpen(false);
+                  bus.emit("thread:open", { mode: "handoff", path: session.cwd, term: termId });
+                }}>
+                  <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1 4h11L9 1M13 10H2l3 3" /></svg>
+                  <span>Hand off to another agent</span>
+                </button>
+              )}
               {resumable && !ended && (
                 <button
                   type="button"
@@ -881,6 +909,7 @@ export function AgentSurface({
           rosters={rosters}
           peekedCallId={peekedCallId}
           focusedCallId={focusedCallId}
+          onShowMap={showAgentMap}
           onPeek={peekSubagent}
           onOpen={openSubagent}
           onClosePeek={closePeek}
@@ -947,8 +976,10 @@ export function AgentSurface({
           )}
         </SubagentUiProvider>
 
-        {session.pending.map((prompt) => (
-          <div key={prompt.id} className="agent-turn is-pending">
+        {session.pending.map((prompt) => {
+          const retry = agents.canRetryQueued(termId, prompt.id);
+          const canSteer = agents.canSteer(termId) && (session.status === "working" || session.status === "waiting");
+          return <div key={prompt.id} className="agent-turn is-pending">
             <span className="agent-turn-mark" aria-hidden="true" />
             <div className="agent-turn-pending-copy">
               <p className="agent-turn-text">
@@ -962,19 +993,19 @@ export function AgentSurface({
               )}
             </div>
             <div className="agent-turn-pending-actions">
-              <span className="agent-turn-queued">queued</span>
+              <span className="agent-turn-queued">{retry ? "paused" : "queued"}</span>
               <button
                 type="button"
                 className="agent-turn-send-now"
-                disabled={!agents.canSteer(termId)}
+                disabled={!retry && !canSteer}
                 onClick={() => agents.sendQueuedNow(termId, prompt.id)}
                 title={
-                  agents.canSteer(termId)
+                  retry ? "Retry with the selected model and effort" : canSteer
                     ? "Send this message into the active turn"
                     : `${session.label} does not support same-turn steering`
                 }
               >
-                Send now
+                {retry ? "Retry" : "Send now"}
               </button>
               <button
                 type="button"
@@ -988,8 +1019,8 @@ export function AgentSurface({
                 </svg>
               </button>
             </div>
-          </div>
-        ))}
+          </div>;
+        })}
 
         {session.error && (
           <div className="agent-fatal">

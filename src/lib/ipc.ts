@@ -16,6 +16,8 @@ import type {
 
 export const listShells = () => invoke<ShellInfo[]>("list_shells");
 export const homeDir = () => invoke<string>("home_dir");
+export const createWorktree = (path: string, name: string) =>
+  invoke<ProjectInfo>("git_create_worktree", { path, name });
 export const projectInfo = (path: string) => invoke<ProjectInfo>("project_info", { path });
 export const watchProject = (path: string | null) => invoke<void>("watch_project", { path });
 export const frontendReady = () => invoke<void>("frontend_ready");
@@ -39,6 +41,7 @@ export interface MobileDevice {
   id: string;
   name: string;
   pairedAt: number;
+  supportsGzip?: boolean;
 }
 
 export interface PendingMobilePairing {
@@ -79,7 +82,10 @@ export interface MobileTerminalSnapshot {
   shell: string;
   agent: string | null;
   model: string | null;
-  status: "starting" | "idle" | "working" | "waiting" | "exited";
+  status: "starting" | "idle" | "working" | "waiting" | "error" | "exited";
+  pinned?: boolean;
+  /** Desktop Inbox membership, including its grace period after reading. */
+  inbox?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */
   mode: "terminal" | "conversation";
   terminalColumns?: number;
@@ -188,8 +194,11 @@ export interface MobileProjectSnapshot {
   name: string;
   path: string;
   branch: string | null;
-  /** Desktop tab accent, shared with the companion app. */
+  /** Desktop project appearance, independent of the thread title. */
   color?: string | null;
+  icon?: string | null;
+  pinned?: boolean;
+  available?: boolean;
   terminals: MobileTerminalSnapshot[];
 }
 
@@ -218,8 +227,16 @@ export interface MobileUsageQuotaSnapshot {
   limits: MobileUsageLimitSnapshot[];
 }
 
+export interface MobileRejectedCommand {
+  /** Pairing id from MobileRemoteCommand. Only that recipient sees the failure. */
+  deviceId: string;
+  commandId: string;
+  reason: string;
+}
+
 export interface MobileWorkspaceSnapshot {
   projects: MobileProjectSnapshot[];
+  rejectedCommands?: MobileRejectedCommand[];
   /** Compact provider-reported limits for the companion Settings page. */
   usageLimits?: MobileUsageQuotaSnapshot[];
 }
@@ -227,6 +244,7 @@ export interface MobileWorkspaceSnapshot {
 export interface MobileRemoteCommand {
   deviceId: string;
   commandId: string;
+  expectedMode?: "conversation" | "terminal" | null;
   kind: "input" | "refresh" | "approval" | "question" | "read" | "create_terminal" | "close_terminal" | "agent_control";
   terminalId: string | null;
   projectId: string | null;
@@ -247,6 +265,15 @@ export interface MobileRemoteCommand {
   value?: string | null;
   scheduledAt?: number | null;
   targetTerminalId?: string | null;
+  supportsGzip?: boolean;
+}
+
+export interface MobileExperienceHistoryBatch {
+  deviceId?: string | null;
+  terminalId: string;
+  sessionId: string | null;
+  conversationEpoch: string;
+  items: import("./agents/types").AgentItem[];
 }
 
 export interface MobileSendResult {
@@ -324,6 +351,9 @@ export const mobileSendWorkspace = (snapshot: MobileWorkspaceSnapshot) => {
 
 export const mobileSendPromptTemplates = (templates: readonly import("./promptTemplates").PromptTemplate[]) =>
   invoke<MobileSendResult>("mobile_send_prompt_templates", { templates });
+
+export const mobileSendExperienceHistory = (batch: MobileExperienceHistoryBatch) =>
+  invoke<MobileSendResult>("mobile_send_experience_history", { batch });
 
 export const mobileSendPresence = () =>
   invoke<MobileSendResult>("mobile_send_presence");
