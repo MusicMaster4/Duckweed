@@ -13,6 +13,11 @@ describe("threadTitleRequest", () => {
     expect(request.system).toContain("name only");
   });
 
+  test("requests an English title even for a non-English prompt", () => {
+    const request = threadTitleRequest("Corrija o erro de login")!;
+    expect(request.system).toContain("in English, regardless of the request language");
+  });
+
   test("has nothing to name for empty prompts and bare slash commands", () => {
     expect(threadTitleRequest("")).toBeNull();
     expect(threadTitleRequest("  \n ")).toBeNull();

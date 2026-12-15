@@ -85,6 +85,14 @@ function validTargets(send: ScheduledSend) {
     (!send.triggered || targets.length === 1);
 }
 
+// Only an explicitly empty history is evidence that a shell was unused.
+function parseShellHistory(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (!value.length) return [];
+  const commands = value.filter(entry => typeof entry === "string");
+  return commands.length ? commands : undefined;
+}
+
 export function parseRecovery(raw: string | null): RecoveryState {
   const empty: RecoveryState = { version: 1, savedAt: 0, panes: {} };
   try {
@@ -109,8 +117,8 @@ export function parseRecovery(raw: string | null): RecoveryState {
         cwd: typeof pane.cwd === "string" ? pane.cwd : undefined,
         shell: typeof pane.shell === "string" ? pane.shell : null,
         title: typeof pane.title === "string" ? pane.title : undefined,
-        draft: typeof pane.draft === "string" ? pane.draft : "",
-        history: Array.isArray(pane.history) ? pane.history.filter((entry) => typeof entry === "string") : [],
+        draft: typeof pane.draft === "string" ? pane.draft : undefined,
+        history: parseShellHistory(pane.history),
         timedMessages: Array.isArray(pane.timedMessages) ? pane.timedMessages
           .filter(send => validTimed(send) && typeof send.id === "string").map(bind) : [],
         timed: pane.timed && validTimed(pane.timed) ? bind(pane.timed) : null,

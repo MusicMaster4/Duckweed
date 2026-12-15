@@ -13,8 +13,7 @@ export const THREAD_TITLE_MAX_TOKENS = 32;
 /** A name within these limits needs no repair. */
 export const THREAD_TITLE_WORDS = 6;
 export const THREAD_TITLE_CHARS = 45;
-// The model is asked for a little less than that. Without reasoning it does
-// not count words, and Portuguese or Spanish names run one connector long.
+// Ask for a little less to leave room for an extra word.
 const ASKED_WORDS = 5;
 const ASKED_CHARS = 40;
 /** What is still accepted, so a slightly long name beats the raw prompt. */
@@ -29,7 +28,7 @@ const TAIL = 400;
 export const THREAD_TITLE_SYSTEM = [
   "You name conversations in a coding agent app.",
   "The user message is the first request of a conversation, wrapped in <request> tags.",
-  "Reply with a short name for that conversation, written in the same language as the request.",
+  "Reply with a short name in English, regardless of the request language.",
   "",
   "Rules:",
   `- 2 to ${ASKED_WORDS} words and at most ${ASKED_CHARS} characters. Drop articles, prepositions and details to stay short.`,
@@ -40,9 +39,9 @@ export const THREAD_TITLE_SYSTEM = [
   "",
   "Examples of good names:",
   "Fix flaky upload test",
-  "Migrar banco para Postgres",
+  "Migrate database to Postgres",
   "Explain retry backoff logic",
-  "Exportar faturas em CSV",
+  "Export invoices as CSV",
 ].join("\n");
 
 function excerpt(text: string): string {

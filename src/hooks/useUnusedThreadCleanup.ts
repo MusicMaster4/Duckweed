@@ -3,7 +3,7 @@ import * as agents from "../lib/agents/session";
 import * as terminals from "../lib/terminals";
 import { leaves } from "../lib/layout";
 import {
-  readThreadActivity, saveThreadActivity, trackThreads, unusedTabs, type ThreadActivity,
+  isUnusedShell, readThreadActivity, saveThreadActivity, trackThreads, unusedTabs, type ThreadActivity,
 } from "../lib/unusedThreads";
 import type { Tab } from "../lib/types";
 import { workspaceRecovery } from "../lib/workspaceRecovery";
@@ -26,7 +26,8 @@ function isUnused(term: string) {
   }
   const meta = terminals.getMeta(term);
   if (meta) {
-    return !meta.ran && !meta.busy && !meta.agent && !meta.agentUi && !terminals.getDraft(term).trim();
+    return !meta.ran && !meta.busy && !meta.agent && !meta.agentUi &&
+      isUnusedShell({ draft: terminals.getDraft(term), history: terminals.localHistory(term) });
   }
   // Suspended threads still keep their full recovery record on disk/memory.
   const saved = workspaceRecovery.get(term);
@@ -37,7 +38,7 @@ function isUnused(term: string) {
       !saved.agent.items.some(item => item.kind === "user" || item.kind === "assistant") &&
       !saved.agent.draft.trim() && saved.agent.images.length === 0;
   }
-  return !saved.draft?.trim();
+  return isUnusedShell(saved);
 }
 
 interface Options {

@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { parseThreadActivity, trackThreads, unusedTabs, unusedThreadDays } from "./unusedThreads";
+import { parseRecovery } from "./workspaceRecovery";
+import { isUnusedShell, parseThreadActivity, trackThreads, unusedTabs, unusedThreadDays } from "./unusedThreads";
 import type { Tab } from "./types";
 
 const DAY = 24 * 60 * 60_000;
@@ -37,6 +38,23 @@ test("only unpinned threads idle for the whole period with nothing sent close", 
     unused: term => term !== "used" && term !== "mixedB",
   });
   expect(closing.map(t => t.id)).toEqual(["empty", "split"]);
+});
+
+test("only a restored shell with an empty history and draft is unused", () => {
+  const { panes } = parseRecovery(JSON.stringify({ version: 1, panes: {
+    empty: { history: [], draft: "  " },
+    used: { history: ["git status"], draft: "" },
+    pending: { history: [], draft: "bun test" },
+    missingHistory: { draft: "" },
+    missingDraft: { history: [] },
+    invalidHistory: { history: [null], draft: "" },
+  } }));
+  expect(isUnusedShell(panes.empty)).toBe(true);
+  expect(isUnusedShell(panes.used)).toBe(false);
+  expect(isUnusedShell(panes.pending)).toBe(false);
+  expect(isUnusedShell(panes.missingHistory)).toBe(false);
+  expect(isUnusedShell(panes.missingDraft)).toBe(false);
+  expect(isUnusedShell(panes.invalidHistory)).toBe(false);
 });
 
 test("unused thread days are clamped", () => {

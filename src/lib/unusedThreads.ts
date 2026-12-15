@@ -55,6 +55,11 @@ export function trackThreads(activity: ThreadActivity, terms: readonly string[],
   return next ?? activity;
 }
 
+// A restored shell can have commands even before it runs anything this session.
+export function isUnusedShell(shell: { draft?: string; history?: readonly string[] }): boolean {
+  return shell.history?.length === 0 && shell.draft?.trim() === "";
+}
+
 export interface UnusedThreadCheck {
   activity: ThreadActivity;
   now: number;
