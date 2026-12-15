@@ -2598,11 +2598,6 @@ export default function App() {
     });
   }
 
-  useEffect(() => {
-    const offOpen = bus.on("thread:open", request => {
-      if (dailyLockedRef.current || settingsActiveRef.current) return;
-      if (request.mode !== "new") setLauncher(request);
-      else if (request.path) openDirect({ path: request.path, agent: request.agent ?? null,
   /**
    * A plain shell in Duckweed's own scratch folder. The folder is an ordinary
    * project, so repeated clicks add terminals under the same sidebar entry.
@@ -2614,6 +2609,11 @@ export default function App() {
     void experimentsDir().then(path => openDirect({ path, agent: null })).catch(reportOpenError);
   }
 
+  useEffect(() => {
+    const offOpen = bus.on("thread:open", request => {
+      if (dailyLockedRef.current || settingsActiveRef.current) return;
+      if (request.mode !== "new") setLauncher(request);
+      else if (request.path) openDirect({ path: request.path, agent: request.agent ?? null,
         switchFrom: request.agent ? request.term : undefined });
       else showProjects();
     });
@@ -3816,6 +3816,7 @@ export default function App() {
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
+            onQuickTerminal={openQuickTerminal}
             onCommands={() => setPaletteOpen(true)}
             onPower={() => { setSettingsActive(false); setToolsSection("power"); setToolsOpen(true); }}
             power={powerScheduleActive} schedule={scheduleTimedSend} onCancel={cancelTimedSend} onCancelAfter={cancelSchedule} />
@@ -3825,7 +3826,6 @@ export default function App() {
             className={`tools-motion${toolsVisible ? " is-open" : ""}`}
             style={{ "--tools-width": `${toolsWidth}px` } as CSSProperties}
             aria-hidden={!toolsVisible}
-            onQuickTerminal={openQuickTerminal}
           >
             <ToolsPanel
               right
