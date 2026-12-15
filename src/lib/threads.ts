@@ -94,10 +94,16 @@ export interface Thread {
 
 export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";
 
+function isRunning(status: AgentStatus) {
+  return status === "working" || status === "starting";
+}
+
 export function inFilter(row: Thread, filter: ThreadFilter): boolean {
   switch (filter) {
-    case "Inbox": return row.unread || !!row.reviewed || row.status === "waiting" || row.status === "error";
-    case "Running": return row.status === "working" || row.status === "starting";
+    // An agent that resumes on its own belongs in Running until it stops again.
+    case "Inbox": return row.status === "waiting" || row.status === "error" ||
+      (!isRunning(row.status) && (row.unread || !!row.reviewed));
+    case "Running": return isRunning(row.status);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
     default: return true;
   }

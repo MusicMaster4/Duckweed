@@ -24,6 +24,10 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.InputFilter
 import android.text.TextWatcher
 import android.text.format.DateUtils
@@ -945,6 +949,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Matches the desktop sidebar: the count sits after the label in accent green.
+    private fun showFilterCount(filters: LinearLayout, filter: ConversationFilter, count: Int) {
+        val button = filters.getChildAt(filter.ordinal) as? Button ?: return
+        val label = if (count > 0) "${filter.label} $count" else filter.label
+        if (button.text.toString() == label) return
+        button.text = if (count > 0) SpannableString(label).apply {
+            val start = filter.label.length + 1
+            setSpan(ForegroundColorSpan(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent)),
+                start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(0.85f), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        } else label
+    }
+
     private fun revealFilter(button: View) {
         button.post {
             if (button.isSelected) button.requestRectangleOnScreen(android.graphics.Rect(0, 0, button.width, button.height))
@@ -1678,11 +1695,9 @@ class MainActivity : AppCompatActivity() {
         val targets = ordered.flatMap { row ->
             row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys) }
         }
-        val inboxCount = targets.count(WorkspaceFilter::inInbox)
-        findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).let { view ->
-            val label = if (inboxCount > 0) "Inbox $inboxCount" else "Inbox"
-            if (view is Button && view.text != label) view.text = label
-        }
+        val filterButtons = findViewById<LinearLayout>(R.id.conversation_filters)
+        showFilterCount(filterButtons, ConversationFilter.INBOX, targets.count(WorkspaceFilter::inInbox))
+        showFilterCount(filterButtons, ConversationFilter.RUNNING, targets.count { WorkspaceFilter.running(it.terminal) })
         val visibleTargets = targets.filter { WorkspaceFilter.conversation(it, conversationQuery, conversationFilter) }
         visibleInbox = if (conversationFilter == ConversationFilter.INBOX) visibleTargets else emptyList()
         conversationsAdapter.submitTargets(visibleTargets)

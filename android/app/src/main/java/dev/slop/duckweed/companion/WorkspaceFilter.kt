@@ -28,10 +28,12 @@ object WorkspaceFilter {
     fun needsAction(terminal: RemoteTerminal) =
         terminal.permission != null || terminal.status == "waiting" || terminal.status == "error"
 
+    fun running(terminal: RemoteTerminal) = terminal.status == "working" || terminal.status == "starting"
+
     // Completion messages can arrive before the next workspace. New unread
-    // work still belongs in Inbox, even if an older snapshot said otherwise.
-    fun inInbox(target: ConversationTarget) =
-        target.unread || target.terminal.inbox == true || needsAction(target.terminal)
+    // work still belongs in Inbox, unless the agent already resumed on its own.
+    fun inInbox(target: ConversationTarget) = needsAction(target.terminal) ||
+        (!running(target.terminal) && (target.unread || target.terminal.inbox == true))
 
     // Snapshot order at send, re-check membership at delivery. A new
     // completion during the network request must not take focus.
@@ -58,7 +60,7 @@ object WorkspaceFilter {
         val terminal = target.terminal
         val visible = when (filter) {
             ConversationFilter.ALL -> true
-            ConversationFilter.RUNNING -> terminal.status == "working" || terminal.status == "starting"
+            ConversationFilter.RUNNING -> running(terminal)
             ConversationFilter.INBOX -> inInbox(target)
             ConversationFilter.SCHEDULED -> !terminal.scheduled.isNullOrBlank()
             ConversationFilter.NEEDS_YOU -> needsAction(terminal)

@@ -1356,8 +1356,9 @@ export default function App() {
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
                 session?.label ?? rawAgent, meta.shellLabel),
               pinned: !!tab.pinned,
-              inbox: unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term) ||
-                status === "waiting" || status === "error",
+              inbox: status === "waiting" || status === "error" ||
+                (status !== "working" && status !== "starting" &&
+                  (unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term))),
               shell: meta.shellLabel || "Terminal",
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
