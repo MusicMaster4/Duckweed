@@ -32,6 +32,32 @@ class PendingMobileActionPolicyTest {
     }
 
     @Test
+    fun quickTerminalConfirmsWhenItsTerminalAppearsInAnyProject() {
+        val action = action(
+            id = "quick-1",
+            kind = PendingMobileAction.CREATE_TERMINAL,
+            projectId = PendingMobileAction.QUICK_TERMINAL_PROJECT_ID,
+            terminalId = "m_quick00001",
+        )
+
+        val waiting = PendingMobileActionPolicy.reconcile(
+            listOf(action),
+            listOf(snapshot("terminal-1")),
+            now = 2_000L,
+        )
+        assertEquals(listOf(action), waiting.pending)
+
+        // The desktop reports it under its experiments project, not the quick id.
+        val confirmed = PendingMobileActionPolicy.reconcile(
+            listOf(action),
+            listOf(snapshot("terminal-1", "m_quick00001")),
+            now = 3_000L,
+        )
+        assertTrue(confirmed.pending.isEmpty())
+        assertEquals(setOf("quick-1"), confirmed.completedIds)
+    }
+
+    @Test
     fun newTerminalConfirmsImmediatelyOnceDesktopReportsIt() {
         val action = action(
             id = "create-1",

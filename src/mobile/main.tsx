@@ -12,6 +12,8 @@ import { emptyUsage, type AgentItem, type AgentSessionState } from "../lib/agent
 import { latestWorkflow } from "../lib/agentWorkflow";
 import type { MobileAgentExperience } from "../lib/mobileExperience";
 import { mobileConversationTimeline, type MobileOutgoingMessage } from "../lib/mobileConversation";
+import { distanceFromBottom } from "../lib/agentScroll";
+import { nextMobilePinned } from "../lib/mobileScroll";
 import "../styles.css";
 import "../components/agent/subagents/subagents.css";
 import "./mobile.css";
@@ -35,6 +37,7 @@ declare global {
     duckweedSetOnline: (online: boolean) => void;
     duckweedMergeHistory: (terminalKey: string, epoch: string, olderItems: AgentItem[]) => void;
     duckweedPause: () => void;
+    duckweedStickToBottom: () => void;
     duckweedBridge?: DuckweedBridge;
   }
 }
@@ -82,6 +85,11 @@ function Conversation() {
   const activeEpochRef = useRef("");
   const scrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const followFrameRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  // Touch, wheel and their momentum. Scrolls outside this window come from
+  // layout changes and must not unpin the transcript.
+  const touchingRef = useRef(false);
+  const userScrollUntilRef = useRef(0);
   const conversationCacheRef = useRef(new Map<string, { epoch: string; items: AgentItem[] }>());
 
   const saveCache = useCallback((terminalKey: string, epoch: string, nextItems: AgentItem[]) => {
@@ -100,12 +108,24 @@ function Conversation() {
     followFrameRef.current = requestAnimationFrame(() => {
       followFrameRef.current = 0;
       const surface = scroll.current;
-      if (surface && pinned.current) surface.scrollTop = surface.scrollHeight;
+      if (surface && pinned.current) {
+        surface.scrollTop = surface.scrollHeight;
+        lastScrollTopRef.current = surface.scrollTop;
+      }
     });
   }, []);
 
   useEffect(() => {
     window.duckweedPause = () => setPaused(true);
+    // An explicit open always lands on the newest message, even when the
+    // same conversation was last left scrolled up.
+    window.duckweedStickToBottom = () => {
+      pinned.current = true;
+      setJump(false);
+      setFocused(null);
+      setVisibleCount(INITIAL_WINDOW);
+      scheduleFollow();
+    };
     window.duckweedSetOnline = (nextOnline: boolean) => setOnline(nextOnline);
     window.duckweedMergeHistory = (terminalKey: string, epoch: string, olderItems: AgentItem[]) => {
       if (!olderItems || olderItems.length === 0) return;
@@ -167,19 +187,38 @@ function Conversation() {
       window.duckweedSetOnline = () => {};
       window.duckweedMergeHistory = () => {};
       window.duckweedPause = () => {};
+      window.duckweedStickToBottom = () => {};
     };
-  }, [saveCache]);
+  }, [saveCache, scheduleFollow]);
 
   // Persistent single ResizeObserver keeps follow-scroll smooth without recreating
   // observers on every streaming token.
+  // The viewport resizes too (keyboard, plan tracker, WebView layout).
   useEffect(() => {
     const target = contentRef.current;
-    if (!target) return;
+    const surface = scroll.current;
+    if (!target || !surface) return;
     const observer = new ResizeObserver(() => {
       if (pinned.current) scheduleFollow();
     });
     observer.observe(target);
-    return () => observer.disconnect();
+    observer.observe(surface);
+    const markUserScroll = () => { userScrollUntilRef.current = performance.now() + 900; };
+    const touchStart = () => { touchingRef.current = true; markUserScroll(); };
+    const touchEnd = () => { touchingRef.current = false; markUserScroll(); };
+    surface.addEventListener("touchstart", touchStart, { passive: true });
+    surface.addEventListener("touchmove", markUserScroll, { passive: true });
+    surface.addEventListener("touchend", touchEnd, { passive: true });
+    surface.addEventListener("touchcancel", touchEnd, { passive: true });
+    surface.addEventListener("wheel", markUserScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      surface.removeEventListener("touchstart", touchStart);
+      surface.removeEventListener("touchmove", markUserScroll);
+      surface.removeEventListener("touchend", touchEnd);
+      surface.removeEventListener("touchcancel", touchEnd);
+      surface.removeEventListener("wheel", markUserScroll);
+    };
   }, [scheduleFollow, update !== null]);
 
   useLayoutEffect(() => {
@@ -190,12 +229,16 @@ function Conversation() {
       scrollAnchorRef.current = null;
       const delta = surface.scrollHeight - anchor.height;
       if (delta > 0) surface.scrollTop = anchor.top + delta;
+      lastScrollTopRef.current = surface.scrollTop;
       return;
     }
     if (pinned.current) {
       surface.scrollTop = surface.scrollHeight;
+      lastScrollTopRef.current = surface.scrollTop;
+      // Late Markdown and content-visibility placeholders can still grow.
+      scheduleFollow();
     }
-  }, [items, focused, visibleCount]);
+  }, [items, focused, visibleCount, scheduleFollow]);
 
   const { visibleItems, outgoing } = useMemo(
     () => mobileConversationTimeline(items, update?.outgoing ?? []),
@@ -226,13 +269,21 @@ function Conversation() {
   const handleScroll = useCallback(() => {
     const surface = scroll.current;
     if (!surface) return;
-    const nearBottom = surface.scrollHeight - surface.scrollTop - surface.clientHeight < 56;
-    pinned.current = nearBottom;
-    setJump(!nearBottom);
+    const userScrolling = touchingRef.current || performance.now() < userScrollUntilRef.current;
+    const nextPinned = nextMobilePinned(pinned.current, surface, lastScrollTopRef.current, userScrolling);
+    lastScrollTopRef.current = surface.scrollTop;
+    pinned.current = nextPinned;
+    setJump(!nextPinned);
+    if (nextPinned) {
+      // A layout shift moved the view off the end. Return to it, but never
+      // fight a finger that is starting to scroll up.
+      if (!userScrolling && distanceFromBottom(surface) > 1) scheduleFollow();
+      return;
+    }
     if (hiddenCount > 0 && surface.scrollTop < 320) {
       revealEarlier(WINDOW_STEP);
     }
-  }, [hiddenCount, revealEarlier]);
+  }, [hiddenCount, revealEarlier, scheduleFollow]);
 
   if (!update) return <div className="mobile-loading" role="status">Opening conversation...</div>;
   const experience = update.experience;

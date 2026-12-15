@@ -1,7 +1,9 @@
 import { startMobilePromptSync } from "./lib/mobilePromptSync";
 import { mobileAgentExperience, mobileExperienceOlderItems } from "./lib/mobileExperience";
 import * as mobileAgentHistory from "./lib/agents/history";
-import { mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects } from "./lib/mobileProjects";
+import {
+  MOBILE_QUICK_TERMINAL_PROJECT_ID, mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects,
+} from "./lib/mobileProjects";
 import { mobileInputRoute, type MobileInput } from "./lib/mobileInput";
 import { mobileSlashCommands } from "./lib/mobileWorkspace";
 import {
@@ -1150,7 +1152,10 @@ export default function App() {
     // Accept both current project ids and legacy tab ids. Never interpret a
     // remote id as a local path. Check the folder again if it is no longer open.
     const owner = tabsRef.current.find(tab => mobileProjectId(tab) === command.projectId || tab.id === command.projectId);
-    const path = owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
+    const quick = command.projectId === MOBILE_QUICK_TERMINAL_PROJECT_ID;
+    const path = quick
+      ? await experimentsDir().catch(() => null)
+      : owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
     if (!path) return false;
     const folder = await projectInfo(path).catch(() => null);
     if (!folder || dailyLockedRef.current) return false;

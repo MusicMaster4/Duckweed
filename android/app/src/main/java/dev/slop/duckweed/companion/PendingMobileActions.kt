@@ -19,6 +19,8 @@ data class PendingMobileAction(
         const val CREATE_TERMINAL = "create_terminal"
         const val CLOSE_TERMINAL = "close_terminal"
         const val DECISION = "decision"
+        /** The desktop resolves this to its own experiments folder. */
+        const val QUICK_TERMINAL_PROJECT_ID = "quick-terminal"
     }
 }
 
@@ -64,7 +66,22 @@ object PendingMobileActionPolicy {
             }
         }
 
-        active.filter { it.kind == PendingMobileAction.CREATE_TERMINAL }
+        // A quick terminal lands in whichever project holds the desktop's
+        // experiments folder. Its requested id is enough to confirm it.
+        active.filter {
+            it.kind == PendingMobileAction.CREATE_TERMINAL &&
+                it.projectId == PendingMobileAction.QUICK_TERMINAL_PROJECT_ID
+        }.forEach { action ->
+            val requested = action.terminalId ?: return@forEach
+            val reported = snapshotsByPair[action.pairId]?.projects
+                ?.any { project -> project.terminals.any { it.id == requested } } == true
+            if (reported) completed += action.id
+        }
+
+        active.filter {
+            it.kind == PendingMobileAction.CREATE_TERMINAL &&
+                it.projectId != PendingMobileAction.QUICK_TERMINAL_PROJECT_ID
+        }
             .groupBy { Pair(it.pairId, it.projectId) }
             .forEach { (scope, scopedActions) ->
                 val project = snapshotsByPair[scope.first]
