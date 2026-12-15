@@ -82,7 +82,17 @@ and choose **Refresh description**.
 ## Thread view
 
 **Projects** keeps every folder you open. Type a name, path or description
-and press Enter, click a folder, or drop a new folder to open a terminal.
+and press Enter, or click a folder. Once you send a message to an agent,
+selecting a project starts a fresh conversation with the agent, model and
+reasoning effort from your latest send in this app session. The same applies
+to **New thread** in a project or worktree. Messages, attachments and elevated
+permissions stay behind. If there is no available selection, a shell opens.
+
+For a plain shell, right-click a project and choose **Open terminal**, use
+**Open folder**, or drop a folder onto Projects. The **Open terminal** button
+beside **Open folder** opens Duckweed's own reusable `experiments` folder in
+the app data directory.
+
 Unavailable folders turn gray and keep their place. Right-click or press
 `Shift+F10` on a folder to open the [project preview](docs/images/duckweed-project-preview.png).
 It shows a description, file counts, open threads, local agent history
@@ -165,19 +175,20 @@ or real public tunnel appears in these images.
 
 ### Give every agent its own checkout
 
-**Worktrees** lists every checkout of the project's repository with its branch,
-its uncommitted changes, and the threads working in it. Start a thread in any
-of them, create a new one, or remove a finished worktree. Removing deletes the
-folder and keeps the branch, and Duckweed asks again before discarding
-uncommitted files.
+**Worktrees** shows each checkout's open threads and how many commits it is
+ahead of or behind the main checkout. Filter by branch, path, commit or thread.
+Click the changed file count to review that checkout's diff, or click the branch
+to copy it. You can also open the folder, copy its path or start a new thread.
+Close its threads before removing a checkout. Removal keeps the branch and asks
+for confirmation before discarding changes.
 
 ### See what your agents are told
 
 **Context** gathers what each provider reads before it answers: instruction
 files such as `AGENTS.md` and `CLAUDE.md`, local skills, and configured MCP
-servers, for the project and for your user account. Click any entry to open its
-file in the built-in editor. Server arguments, URL paths and environment
-values are never shown.
+servers. Filter by **Project** or **User**, search the list, and expand the
+groups you need. Open a file or its relative imports in the editor, or copy
+its path. Server arguments, URL paths and environment values stay hidden.
 
 ### Keep the instructions and the finish line close
 
@@ -214,7 +225,9 @@ they clear themselves, and every list survives restarts and updates.
 
 Processes shows what the project's threads left running: servers, watchers,
 builds and tests, grouped by thread, each with its command line, age and the
-ports it listens on. Open or copy a local address, stop a process tree, or
+ports it listens on. Search by thread, command, PID or port. Filter to
+**Listening** or **Shared**, click a thread name to jump to it, or expand
+**Details** to inspect child processes. Open or copy a local address, stop a process tree, or
 create a temporary public HTTPS link without leaving Duckweed. Shared servers remain
 clearly marked, and their tunnels stop when you stop sharing, close the process,
 or exit the app.
@@ -577,6 +590,7 @@ ports belonging to the included threads are authorized.
 | `Ctrl+Shift+L` | Toggle the thread sidebar |
 | `Ctrl+Shift+D` | Start a thread with the current or last settings |
 | `Ctrl+Shift+E` or `Ctrl+Shift+T` | Open a terminal in the current directory |
+| `Ctrl+C` twice | Exit an integrated agent with an empty input. Confirm within 1.8 seconds. |
 | `Ctrl+Shift+W` or `Ctrl+Shift+Q` | Close the current thread |
 | `Ctrl+Shift+[` / `]` | Focus the previous / next thread |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle threads |

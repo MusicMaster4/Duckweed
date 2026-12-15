@@ -48,7 +48,7 @@ import { ThreadHeader } from "./components/ThreadHeader";
 import { WorkspaceAgentMap } from "./components/agent/subagents/WorkspaceAgentMap";
 import { ThreadSidebar } from "./components/ThreadSidebar";
 import { ThreadLauncher } from "./components/ThreadLauncher";
-import { parseAgentLaunch } from "./lib/agents/launch";
+import { parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./lib/agents/launch";
 import { ThreadIcon } from "./components/ThreadIcon";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
@@ -80,7 +80,7 @@ import * as powerWatch from "./lib/powerWatch";
 import type { BusyEntry } from "./lib/powerWatch";
 import { agentHasUnfinishedWork } from "./lib/agents/activity";
 import { hasActiveSubagents } from "./lib/agents/subagents";
-import { AGENTS, AGENT_IDS } from "./lib/agents/catalog";
+import { AGENTS, AGENT_IDS, agentPresentation } from "./lib/agents/catalog";
 import { warmClaudeSettings } from "./lib/agents/claudeSettings";
 import * as agentSessions from "./lib/agents/session";
 import type { AgentId, AgentImageAttachment } from "./lib/agents/types";
@@ -457,17 +457,25 @@ export default function App() {
   const navigationVersion = useRef(0);
   const opening = useRef(false);
   const [openingProject, setOpeningProject] = useState(false);
+  const [lastSentLaunch, setLastSentLaunch] = useState<AgentLaunch | null>(null);
+  const projectLaunch = lastSentLaunch && customAgentUi[lastSentLaunch.agent] && agentSessions.isAvailable(lastSentLaunch)
+    ? lastSentLaunch : null;
   const [threadError, setThreadError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsActive, setSettingsActive] = useState(false);
-  const [changesOpen, setChangesOpen] = useState(false);
+  // A review opened from Worktrees is scoped to its source repository. The
+  // normal changes shortcut follows the active project when switching tabs.
+  const [reviewTarget, setReviewTarget] = useState<"active" | {
+    source: string;
+    checkout: ProjectInfo;
+  } | null>(null);
   const showProjects = useCallback(() => {
     navigationVersion.current++;
     if (homeRef.current) document.querySelector<HTMLInputElement>(".project-home-search input")?.select();
     terminals.clearAllBlockSelections();
     homeRef.current = true;
     setHome(true);
-    setChangesOpen(false);
+    setReviewTarget(null);
     setThreadError(null);
   }, []);
   const showThread = useCallback((id: string) => {
@@ -688,6 +696,8 @@ export default function App() {
     return owners;
   }, [tabs, activeTab, project]);
   const changes = useGitChanges(project);
+  const reviewProject = reviewTarget === "active" ? project
+    : reviewTarget && reviewTarget.source === project?.path ? reviewTarget.checkout : null;
 
   const currentTab = useCallback(
     () => tabsRef.current.find((t) => t.id === activeTabIdRef.current) ?? tabsRef.current[0] ?? null,
@@ -2615,7 +2625,9 @@ export default function App() {
     [cdPane, checkProjects, createTerm, currentTab, showThread],
   );
 
-  const resolveThreadLaunch = (agent: AgentId | null, installed: ReadonlySet<string> | null) => {
+  const resolveThreadLaunch = ({ agent, projectLaunch }: ThreadStart, installed: ReadonlySet<string> | null) => {
+    // A probe may have completed since the project was selected.
+    if (projectLaunch) return agentSessions.isAvailable(projectLaunch) ? projectLaunch : null;
     const program = agent && (AGENTS[agent].binaries.find(binary => installed?.has(binary)) ?? AGENTS[agent].binaries[0]);
     const launch = program ? parseAgentLaunch(program) : null;
     if (agent && !customAgentUi[agent]) {
@@ -2687,7 +2699,7 @@ export default function App() {
   };
 
   const finalizeThreadStart = (
-    { resume, send, switchFrom }: ThreadStart,
+    { resume, send, switchFrom, projectLaunch }: ThreadStart,
     info: ProjectInfo,
     launch: ReturnType<typeof parseAgentLaunch>,
     plan: NonNullable<ReturnType<typeof prepareThreadStart>>,
@@ -2698,6 +2710,7 @@ export default function App() {
         terminals.openThread(root.term, { cwd: info.path, shell: shellRef.current },
           { ...launch, resumeId: resume?.id ?? null, prompt: send ? draft ?? null : null }, draft ?? "", {
             images: source && switchFrom ? agentSessions.getDraftImages(switchFrom) : undefined,
+            exactSettings: !!projectLaunch,
             continuation: continuationFrom(source),
             onPromptAccepted: send ? handoffAccepted : undefined,
           });
@@ -2739,7 +2752,7 @@ export default function App() {
       return;
     }
     const installed = agent ? (agentSessions.getAvailablePrograms() ?? await agentSessions.probeAvailability()) : null;
-    const launch = resolveThreadLaunch(agent, installed);
+    const launch = resolveThreadLaunch(options, installed);
     if (dailyLockedRef.current) return;
     const current = currentTab();
     const cachedInfo = !worktree && current?.project && projectKey(current.project.path) === projectKey(path)
@@ -2752,6 +2765,10 @@ export default function App() {
     if (plan.needsCd) await cdPane(plan.root.term, info.path);
     finalizeThreadStart(options, info, launch, plan);
   };
+
+  function openSelectedProject(path: string) {
+    openDirect(projectLaunch ? { path, agent: projectLaunch.agent, projectLaunch } : { path, agent: null });
+  }
 
   function reportOpenError(reason: unknown) {
     setThreadError(reason instanceof Error ? reason.message : String(reason));
@@ -2768,7 +2785,7 @@ export default function App() {
     if (TAURI_RUNTIME && !opening.current && knownProject && (!options.agent || installed !== null)) {
       setThreadError(null);
       try {
-        const launch = resolveThreadLaunch(options.agent, installed);
+        const launch = resolveThreadLaunch(options, installed);
         const plan = prepareThreadStart(options, knownProject, launch);
         if (plan) finalizeThreadStart(options, knownProject, launch, plan);
         return;
@@ -2778,17 +2795,25 @@ export default function App() {
         return;
       }
     }
-    if (opening.current) return;
+    void openLocalThread(options);
+  }
+
+  async function openLocalThread(options?: ThreadStart) {
+    if (opening.current || dailyLockedRef.current) return;
     opening.current = true;
     setOpeningProject(true);
     setThreadError(null);
-    void startThread(options).catch(error => {
+    try {
+      // Keep the controls disabled while the quick terminal's folder is created.
+      const start = options ?? { path: await experimentsDir(), agent: null };
+      await startThread(start);
+    } catch (error) {
       reportOpenError(error);
-      void checkProjects([options.path]);
-    }).finally(() => {
+      if (options) void checkProjects([options.path]);
+    } finally {
       opening.current = false;
       setOpeningProject(false);
-    });
+    }
   }
 
   /**
@@ -2798,8 +2823,8 @@ export default function App() {
   function openQuickTerminal() {
     if (opening.current || dailyLockedRef.current) return;
     setSettingsActive(false);
-    setThreadError(null);
-    void experimentsDir().then(path => openDirect({ path, agent: null })).catch(reportOpenError);
+    if (!TAURI_RUNTIME) return reportOpenError("Opening a local terminal requires the desktop app.");
+    void openLocalThread();
   }
 
   useEffect(() => {
@@ -2818,6 +2843,10 @@ export default function App() {
     });
     const offSent = bus.on("thread:sent", ({ termId }) => {
       if (!isSelectedTerm(termId) || settingsActiveRef.current || dailyLockedRef.current) return;
+      // Capture the choices at submission, before a later edit or turn can
+      // change them. A project selection always starts a blank conversation.
+      const launch = agentSessions.freshLaunch(termId);
+      if (launch) setLastSentLaunch(projectAgentLaunch(launch));
       const order = inboxOrder.current;
       const replying = !!order?.includes(termId);
       const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
@@ -3045,8 +3074,8 @@ export default function App() {
   // A tab with no repo has nothing to review, and a panel that reappeared on
   // the way back would be showing another project's diff.
   useEffect(() => {
-    if (!project?.is_git) setChangesOpen(false);
-  }, [project?.is_git]);
+    if (!reviewProject?.is_git) setReviewTarget(null);
+  }, [reviewProject]);
 
   // Settings toggle -> module flag used by confirmCloseRunning().
   useEffect(() => {
@@ -3506,7 +3535,7 @@ export default function App() {
     toggleHighlight,
     currentTab,
     setPaletteOpen,
-    setChangesOpen,
+    setReviewTarget,
     setToolsOpen,
   };
   const actionsRef = useRef(actions);
@@ -3550,7 +3579,8 @@ export default function App() {
 
       // Let native dialog fields and the sidebar search own editing shortcuts.
       if (document.querySelector("dialog[open], .pane-tools-menu, .palette-backdrop, .file-editor-backdrop, .changes-backdrop, .confirm-backdrop, .thread-rename")) return;
-      if (e.target instanceof Element && e.target.closest(".thread-search") && !(ctrl && e.shiftKey)) return;
+      if (e.target instanceof Element && e.target.closest(".thread-search, .project-home-search, .tool-filters") &&
+          !(ctrl && e.shiftKey)) return;
       if (ctrl && e.shiftKey && key === "n") {
         a.showProjects();
         return take();
@@ -3645,9 +3675,9 @@ export default function App() {
         }
 
         if (action === "control") {
-          // Empty composer Ctrl+C exits the custom agent UI (Claude/Grok arm a
-          // quick second press first). With draft text, the field clears
-          // instead — same gesture as the shell editor.
+          // Holding Ctrl+C must never count as a second press or arm exit
+          // after clearing a draft. Keep normal terminal repeats unchanged.
+          if (e.repeat && activeTerm && agentSessions.isActive(activeTerm)) return take();
           if (
             activeTerm &&
             !fieldHasSelection &&
@@ -3686,7 +3716,7 @@ export default function App() {
           case "g":
             // Only a repo has changes to review; in anything else the key does
             // nothing rather than opening an empty panel.
-            if (!homeRef.current && tab?.project?.is_git) a.setChangesOpen((open) => !open);
+            if (!homeRef.current && tab?.project?.is_git) a.setReviewTarget((target) => target ? null : "active");
             return take();
           case "x":
             a.setToolsOpen((open) => !open);
@@ -3788,7 +3818,7 @@ export default function App() {
                 ? `${changes.stats.files} file${changes.stats.files === 1 ? "" : "s"} · +${changes.stats.insertions} −${changes.stats.deletions}`
                 : project.path,
               hint: "Ctrl+Shift+G",
-              run: () => setChangesOpen(true),
+              run: () => setReviewTarget("active"),
             },
           ]
         : []),
@@ -4064,7 +4094,7 @@ export default function App() {
         ) : activeTab && activeTerm && (
           <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects} changes={changes.stats}
             color={tabColorHex(projectColor)} scheduled={timedSends.has(activeTerm) || scheduledSends.has(activeTerm)}
-            onChanges={() => setChangesOpen(true)}
+            onChanges={() => setReviewTarget("active")}
             onTerminal={() => openSibling("terminal")}
             toolsOpen={toolsOpen} toolsActive={openChecklistItems > 0 || powerScheduleActive || sharedPortActive}
             onTools={() => setToolsOpen(open => !open)}
@@ -4086,7 +4116,7 @@ export default function App() {
       {!dailyLocked && <WorkspaceAgentMap tabs={orderedTabs} colors={colors} projectName={appearance.name} />}
       <div className="workbench">
         {sidebarVisible && (
-          <ThreadSidebar projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}
+          <ThreadSidebar onNewInProject={openSelectedProject} projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}
             active={home ? null : activeTerm}
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
@@ -4125,8 +4155,15 @@ export default function App() {
               }
               threads={worktreeThreads}
               onShowThread={showThread}
-              onOpenThread={(path) => openDirect({ path, agent: null })}
+              onOpenThread={openSelectedProject}
               onNewWorktree={() => { if (project) setLauncher({ mode: "worktree", path: project.path }); }}
+              onReviewChanges={({ path, name, branch }) => {
+                if (project?.is_git) setReviewTarget({
+                  source: project.path,
+                  checkout: { path, name, branch, is_git: true },
+                });
+              }}
+              onShowOwner={(termId) => bus.emit("term:reveal", { termId })}
               ownerNames={portOwnerNames} otherOwners={otherPortOwners}
               onPortsSnapshot={observePorts}
               section={toolsSection}
@@ -4245,9 +4282,11 @@ export default function App() {
             (!booted ? (
               <div className="booting">starting shell…</div>
             ) : home ? (
-              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors} onOpen={path => openDirect({ path, agent: null })}
+              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors}
+                onOpen={openSelectedProject} onOpenTerminal={path => openDirect({ path, agent: null })}
+                agentLabel={projectLaunch ? agentPresentation(projectLaunch.agent, projectLaunch.program).label : undefined}
                 onBrowse={() => void openProject({ newTab: true }).catch(reportOpenError)}
-                busy={openingProject} error={threadError} />
+                onQuickTerminal={openQuickTerminal} busy={openingProject} error={threadError} />
             ) : activeNode ? (
               <TerminalPane key={activeNode.term} node={activeNode} active={!dailyLocked}
                 spawn={spawnFor(activeNode.term)} highlight={highlight}
@@ -4301,12 +4340,12 @@ export default function App() {
       )}
       <Tour open={tourOpen && !dailyLocked} onClose={closeTour} onRequire={requireTourSurface} />
 
-      {changesOpen && project?.is_git && (
+      {reviewProject?.is_git && (
         <ChangesPanel
-          key={project.path}
-          project={project}
+          key={reviewProject.path}
+          project={reviewProject}
           onClose={() => {
-            setChangesOpen(false);
+            setReviewTarget(null);
             // Whatever happened in there — a commit, a discard — the chip is
             // one poll behind until it re-reads.
             changes.refresh();

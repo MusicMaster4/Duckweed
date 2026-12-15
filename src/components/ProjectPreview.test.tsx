@@ -25,12 +25,31 @@ function preview(entry: ProjectEntry, enabled = true) {
     color="#111" onClose={noop} onOpen={noop}>{null}</ProjectPreview>);
 }
 
-test("a missing folder stays searchable and openable without revealing its description in the grid", () => {
-  const html = renderToStaticMarkup(<ProjectHome
+function projectHome(paths: string[], busy = false, agentLabel?: string) {
+  return renderToStaticMarkup(<ProjectHome
     projects={{ appearance: { saved: new Map(), edit: noop, name: () => "lake" }, pinned: new Set([key]), open: new Set([key]), togglePin: noop, close: noop }}
-    paths={[path]} catalog={catalog({ status: "missing", description: "Saved privately" })}
-    colors={{}} onOpen={noop} onBrowse={noop} error={null} busy={false}
+    paths={paths} catalog={catalog({ status: "missing", description: "Saved privately" })}
+    colors={{}} onOpen={noop} onOpenTerminal={noop} agentLabel={agentLabel}
+    onBrowse={noop} onQuickTerminal={noop} error={null} busy={busy}
   />);
+}
+
+test("Open terminal sits beside Open folder with or without recent projects", () => {
+  for (const paths of [[], [path]]) {
+    expect(projectHome(paths)).toMatch(/Open folder<\/button><button[^>]*>.*?Open terminal<\/button>/);
+    expect(projectHome(paths, true)).toMatch(/Open folder<\/button><button[^>]*disabled[^>]*>.*?Open terminal<\/button>/);
+  }
+});
+
+test("project tiles announce the submitted provider while previews offer a plain terminal", () => {
+  const html = projectHome([path], false, "Claude Code");
+  expect(html).toContain("Open Claude Code in " + path);
+  expect(html).toContain("Right-click for a terminal or preview.");
+  expect(preview({ status: "available" })).toContain("Open terminal");
+});
+
+test("a missing folder stays searchable and openable without revealing its description in the grid", () => {
+  const html = projectHome([path]);
   expect(html).toContain("project-tile is-unavailable");
   expect(html).toContain("Folder not found.");
   expect(html).toContain("Open a terminal in " + path);

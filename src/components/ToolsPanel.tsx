@@ -10,7 +10,7 @@ import { Tooltip } from "./Tooltip";
 import { WorktreesTool, type WorktreeThread } from "./WorktreesTool";
 import * as checklist from "../lib/checklist";
 import * as powerWatch from "../lib/powerWatch";
-import type { AppPort } from "../lib/ipc";
+import type { AppPort, Worktree } from "../lib/ipc";
 import type { EditorReveal, ProjectInfo, ProjectSearchTarget } from "../lib/types";
 
 interface Props {
@@ -34,6 +34,8 @@ interface Props {
   /** Start a new thread in a checkout that already exists. */
   onOpenThread: (path: string) => void;
   onNewWorktree: () => void;
+  onReviewChanges: (tree: Worktree) => void;
+  onShowOwner: (termId: string) => void;
   /** Process owners belonging to the visible thread. */
   ownerNames: ReadonlyMap<string, string>;
   /** Process owners in the project's other threads. */
@@ -161,6 +163,8 @@ export function ToolsPanel({
   onShowThread,
   onOpenThread,
   onNewWorktree,
+  onReviewChanges,
+  onShowOwner,
   ownerNames,
   otherOwners,
   onPortsSnapshot,
@@ -242,6 +246,8 @@ export function ToolsPanel({
               key={entry.id}
               type="button"
               role="tab"
+              title={entry.label}
+              aria-label={entry.label}
               className={`tools-tab ${section === entry.id ? "is-active" : ""}`}
               aria-selected={section === entry.id}
               onClick={() => onSection(entry.id)}
@@ -282,7 +288,12 @@ export function ToolsPanel({
         {section === "prompts" && <PromptsTool />}
         {section === "context" && <ContextTool project={project} onOpenFile={onOpenFile} />}
         {section === "processes" && (
-          <ProcessesTool ownerNames={ownerNames} otherOwners={otherOwners} onSnapshot={onPortsSnapshot} />
+          <ProcessesTool
+            ownerNames={ownerNames}
+            otherOwners={otherOwners}
+            onSnapshot={onPortsSnapshot}
+            onShowOwner={onShowOwner}
+          />
         )}
         {section === "power" && <PowerWatchTool />}
         {section === "worktrees" && (
@@ -292,6 +303,7 @@ export function ToolsPanel({
             onShowThread={onShowThread}
             onOpenThread={onOpenThread}
             onNewWorktree={onNewWorktree}
+            onReviewChanges={onReviewChanges}
           />
         )}
       </div>

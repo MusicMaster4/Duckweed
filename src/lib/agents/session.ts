@@ -200,7 +200,7 @@ interface Session {
   /** Increments whenever real user work starts, invalidating late picker notices. */
   interactionEpoch: number;
   capacityReplyTimer: number | null;
-  /** Claude/Grok mirror their TUI's two-press exit gesture. */
+  /** Deadline for the second Ctrl+C in this session. */
   exitArmedUntil: number;
   /** Prevent late protocol frames from requesting the same native handoff. */
   authHandoff: boolean;
@@ -2887,22 +2887,10 @@ export function dismissSideQuestion(termId: string): void {
   emit(session, { type: "side-question", sideQuestion: null });
 }
 
-/**
- * Ctrl+C from a custom UI means "leave the harness", matching its terminal
- * gesture instead of merely stopping the current turn. Claude, Grok, and
- * Antigravity guard exits with a quick second press; the other harnesses close
- * immediately.
- */
+/** Every custom agent UI requires a second Ctrl+C to confirm exit. */
 export function requestExit(termId: string): "armed" | "close" | "none" {
   const session = sessions.get(termId);
   if (!session || session.disposed) return "none";
-  if (
-    session.state.agent !== "claude" &&
-    session.state.agent !== "grok" &&
-    session.state.agent !== "antigravity"
-  ) {
-    return "close";
-  }
 
   const now = Date.now();
   if (session.exitArmedUntil >= now) {

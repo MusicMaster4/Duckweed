@@ -1,3 +1,4 @@
+import type { AgentLaunch } from "./agents/launch";
 import type { AgentId, AgentItem, AgentStatus, AgentSessionState } from "./agents/types";
 import { normalizeProjectPath } from "./agents/history";
 import type { ScheduledSend, TimedSend } from "./scheduledSend";
@@ -63,6 +64,7 @@ export interface ThreadRequest {
 export interface ThreadStart {
   path: string;
   agent: AgentId | null;
+  projectLaunch?: AgentLaunch;
   draft?: string;
   resume?: { id: string; title: string };
   send?: boolean;

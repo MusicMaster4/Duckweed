@@ -28,6 +28,7 @@
 
 .project-home-toolbar,
 .project-home-search,
+.project-home-actions,
 .project-home-browse {
   display: flex;
   align-items: center;
@@ -83,6 +84,12 @@
 .project-home-search button:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.project-home-actions {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
 }
 
 .project-home-browse {
@@ -269,9 +276,7 @@
   .project-home-browse {
     padding-inline: 9px;
   }
-}
 
-@container (max-width: 350px) {
   .project-home-toolbar {
     flex-wrap: wrap;
     gap: 10px;

@@ -36,6 +36,8 @@ export interface Worktree {
   missing: boolean;
   /** Uncommitted work, or null when it could not be read. */
   changes: DiffStats | null;
+  /** Commits unique to this checkout and to the main checkout, respectively. */
+  distance?: { ahead: number; behind: number } | null;
 }
 
 /** Every checkout of the repository `path` belongs to, main checkout first. */
@@ -531,6 +533,10 @@ export const readDroppedImage = (path: string) =>
 /** Save the popup editor's buffer. */
 export const writeFile = (path: string, content: string) =>
   invoke<void>("write_file", { path, content });
+
+/** Initialize an instruction file without replacing a concurrent edit. */
+export const createFileIfMissing = (path: string, content: string) =>
+  invoke<void>("write_file", { path, content, createOnly: true });
 
 export const gitBranches = (path: string) => invoke<Branches>("git_branches", { path });
 

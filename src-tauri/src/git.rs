@@ -191,6 +191,13 @@ pub fn create_worktree(path: &str, name: &str) -> Result<crate::project::Project
     crate::project::info(target)
 }
 
+/// Counts relative to the main checkout, independent of any remote.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct WorktreeDistance {
+    pub ahead: usize,
+    pub behind: usize,
+}
+
 /// One checkout of the repository, as the Worktrees tool lists it.
 #[derive(Serialize, Clone, Debug)]
 pub struct Worktree {
@@ -207,6 +214,7 @@ pub struct Worktree {
     pub missing: bool,
     /// Uncommitted work, or `None` when it could not be read.
     pub changes: Option<DiffStats>,
+    pub distance: Option<WorktreeDistance>,
 }
 
 /// Git prints forward slashes everywhere. Paths that leave here are compared
@@ -253,12 +261,13 @@ fn parse_worktrees(listing: &str) -> Vec<Worktree> {
                 locked: false,
                 missing: false,
                 changes: None,
+                distance: None,
             });
             continue;
         }
         let Some(tree) = trees.last_mut() else { continue };
         match key {
-            "HEAD" => tree.head = value.chars().take(8).collect(),
+            "HEAD" => tree.head = value.to_string(),
             "branch" => {
                 tree.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())
             }
@@ -268,6 +277,23 @@ fn parse_worktrees(listing: &str) -> Vec<Worktree> {
         }
     }
     trees
+}
+
+fn worktree_distance(dir: &Path, head: &str, main: &str) -> Option<WorktreeDistance> {
+    // Unborn branches have an all-zero object ID. Never present them as synced.
+    if [head, main].iter().any(|id| id.trim_matches('0').is_empty()) {
+        return None;
+    }
+    if head == main {
+        return Some(WorktreeDistance::default());
+    }
+    let range = format!("{head}...{main}");
+    let counts = git_read(dir, &["rev-list", "--count", "--left-right", &range, "--"]).ok()?;
+    let mut counts = counts.split_whitespace();
+    Some(WorktreeDistance {
+        ahead: counts.next()?.parse().ok()?,
+        behind: counts.next()?.parse().ok()?,
+    })
 }
 
 /// Every checkout of the repository `path` belongs to, main checkout first.
@@ -280,23 +306,36 @@ pub fn worktrees(path: &str) -> Result<Vec<Worktree>, String> {
     for tree in &mut trees {
         tree.missing = tree.missing || !Path::new(&tree.path).is_dir();
     }
-    // Each checkout has its own index, so their diffs are independent walks.
-    let changes: Vec<Option<DiffStats>> = thread::scope(|scope| {
+    // Use the full commit IDs from a single listing even if an agent commits
+    // during the scan. A failed comparison must not hide local changes.
+    let main = trees.first().map(|tree| tree.head.as_str()).unwrap_or_default();
+    let details: Vec<_> = thread::scope(|scope| {
         let workers: Vec<_> = trees
             .iter()
             .map(|tree| {
-                let missing = tree.missing;
-                let path = tree.path.as_str();
-                scope.spawn(move || if missing { None } else { diff_stats(path).ok() })
+                scope.spawn(move || {
+                    if tree.missing {
+                        return (None, None);
+                    }
+                    let changes = diff_stats(&tree.path).ok();
+                    let distance = if tree.main {
+                        None
+                    } else {
+                        worktree_distance(dir, &tree.head, main)
+                    };
+                    (changes, distance)
+                })
             })
             .collect();
         workers
             .into_iter()
-            .map(|worker| worker.join().ok().flatten())
+            .map(|worker| worker.join().unwrap_or_default())
             .collect()
     });
-    for (tree, changes) in trees.iter_mut().zip(changes) {
+    for (tree, (changes, distance)) in trees.iter_mut().zip(details) {
+        tree.head.truncate(8);
         tree.changes = changes;
+        tree.distance = distance;
     }
     Ok(trees)
 }
@@ -1082,6 +1121,26 @@ mod tests {
     }
 
     #[test]
+    fn worktree_distances_compare_commits_to_the_main_checkout_from_either_side() {
+        let repo = TempRepo::new("worktree-distance");
+        repo.git(&["commit", "--allow-empty", "-m", "initial"]);
+        let name = uuid::Uuid::new_v4().to_string();
+        let tree = create_worktree(repo.path(), &name).unwrap();
+        let initial = worktrees(repo.path()).unwrap();
+        assert!(initial[0].distance.is_none());
+        assert_eq!(initial[1].head.len(), 8);
+        assert_eq!(initial[1].distance, Some(WorktreeDistance::default()));
+        assert!(worktree_distance(&repo.dir, "00000000", "00000000").is_none());
+
+        repo.git(&["commit", "--allow-empty", "-m", "main update"]);
+        repo.git(&["-C", &tree.path, "commit", "--allow-empty", "-m", "first linked"]);
+        repo.git(&["-C", &tree.path, "commit", "--allow-empty", "-m", "second linked"]);
+        let listed = worktrees(&tree.path).unwrap();
+        assert_eq!(listed[1].distance, Some(WorktreeDistance { ahead: 2, behind: 1 }));
+        repo.git(&["worktree", "remove", &tree.path]);
+    }
+
+    #[test]
     fn lists_and_removes_linked_worktrees() {
         let repo = TempRepo::new("worktree-list");
         repo.write("test.txt", "committed");
@@ -1122,7 +1181,7 @@ worktree C:/work/app-gone\nHEAD 1111111122222222\nbranch refs/heads/duckweed/gon
         let trees = parse_worktrees(listing);
         assert_eq!(trees.len(), 3);
         assert!(trees[0].main);
-        assert_eq!(trees[0].head, "01234567");
+        assert_eq!(trees[0].head, "0123456789abcdef");
         assert_eq!(trees[1].name, "app-fix");
         assert!(trees[1].branch.is_none() && trees[1].locked);
         assert_eq!(trees[2].branch.as_deref(), Some("duckweed/gone"));

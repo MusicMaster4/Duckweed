@@ -312,8 +312,14 @@
 .thread-view .workspace > .pane { border: 0; border-radius: 0; }
 @container (max-width: 320px) {
   .thread-view .tools-rail { grid-template-columns: repeat(4,minmax(0,1fr)); }
-  .thread-view .tools-tab { flex-direction: column; height: 39px; }
+  .thread-view .tools-tab { position: relative; flex-direction: column; height: 39px; }
   .thread-view .tools-tab-label { display: block; max-width: 100%; }
+  .thread-view .tools-tab :is(.tools-tab-badge, .tools-tab-dot) { position: absolute; right: 2px; top: 2px; }
+}
+@container (max-width: 245px) {
+  .thread-view .tools-tab { height: 28px; }
+  .thread-view .tools-tab svg { width: 15px; height: 15px; }
+  .thread-view .tools-tab-label { display: none; }
 }
 .thread-btn.thread-send, .thread-btn.thread-attach { display: none; }
 .thread-view .thread-btn:is(.thread-send,.thread-attach) { display: flex; }

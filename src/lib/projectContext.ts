@@ -52,6 +52,42 @@ export interface ProjectContext {
   servers: ContextServer[];
 }
 
+/** Search metadata only. Never read files or index server secrets. */
+export function filterProjectContext(
+  context: ProjectContext,
+  scope: ContextScope | "all",
+  query: string,
+): ProjectContext {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (scope === "all" && !terms.length) return context;
+  const matches = (item: ContextScope, ...fields: string[]) => {
+    if (scope !== "all" && item !== scope) return false;
+    const text = fields.join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  };
+  return {
+    instructions: context.instructions.filter((file) =>
+      matches(file.scope, file.label, file.readers, ...file.imports),
+    ),
+    skills: context.skills.filter((skill) =>
+      matches(skill.scope, skill.name, skill.description, skill.source),
+    ),
+    servers: context.servers.filter((server) =>
+      matches(server.scope, server.name, server.agent, server.target, server.transport),
+    ),
+  };
+}
+
+/** Link local imports relative to the declaring file. Keep other references as plain text. */
+export function instructionImportPath(file: string, reference: string): string | null {
+  if (/^[~\\/]|:/.test(reference)) return null;
+  const parts = reference.split(/[\\/]+/).filter((part) => part && part !== ".");
+  if (!parts.length || parts.includes("..")) return null;
+  const start = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1;
+  if (!start) return null;
+  return file.slice(0, start) + parts.join(file[start - 1]);
+}
+
 const defaultIo: SkillIo = { homeDir, listDir, readFile };
 
 interface InstructionSpot {
@@ -179,7 +215,7 @@ function baseName(command: string): string {
 
 function hostOf(url: string): string {
   try {
-    return new URL(url).host || url;
+    return new URL(url).host || "remote";
   } catch {
     return "remote";
   }

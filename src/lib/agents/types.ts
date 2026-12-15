@@ -629,7 +629,7 @@ export interface AgentSessionState {
   runtimeTasks?: AgentRuntimeTask[];
   /** True once any turn has run — the empty state steps aside. */
   started: boolean;
-  /** Claude, Grok, and Antigravity are waiting for the confirming Ctrl+C that closes the harness. */
+  /** Waiting for a second Ctrl+C to confirm exit. */
   exitArmed?: boolean;
 }
 

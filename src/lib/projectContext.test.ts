@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import type { DirEntry, FileContent } from "./types";
 import {
   discoverProjectContext,
+  filterProjectContext,
+  instructionImportPath,
   instructionImports,
   serversFromJson,
   serversFromToml,
@@ -39,6 +41,46 @@ describe("project context", () => {
       "AGENTS.md",
       "docs/rules.md",
     ]);
+  });
+
+  test("opens relative imports beside their declaring file and leaves external references inert", () => {
+    expect(instructionImportPath("H:\\app\\.claude\\CLAUDE.md", "./docs/rules.md")).toBe(
+      "H:\\app\\.claude\\docs\\rules.md",
+    );
+    expect(instructionImportPath("/repo/CLAUDE.md", "AGENTS.md")).toBe("/repo/AGENTS.md");
+    for (const ref of ["/etc/hosts", "../secret", "docs\\..\\key", "~/.config", "https://example.com",
+      "\\\\server\\share", "C:\\docs\\secret.md"]) {
+      expect(instructionImportPath("/repo/CLAUDE.md", ref)).toBeNull();
+    }
+  });
+
+  test("combines scope and search terms across safe metadata without changing the source", async () => {
+    const context = await discoverProjectContext(
+      "H:/repo",
+      io({
+        "H:/repo/AGENTS.md": "User text should not enter the index.",
+        "H:/repo/CLAUDE.md": "@docs/rules.md",
+        "C:/Users/me/.claude/CLAUDE.md": "Be brief.",
+        "H:/repo/.mcp.json": JSON.stringify({
+          mcpServers: {
+            search: { url: "https://tools.example.org/private-token" },
+            external: { url: "file:///private-token" },
+          },
+        }),
+      }),
+    );
+    const all = filterProjectContext(context, "all", "  claUDE  ");
+    expect(all.instructions.map((file) => file.scope)).toEqual(["project", "user"]);
+    expect(all.servers).toHaveLength(2);
+    expect(filterProjectContext(context, "project", "claude rules").instructions).toEqual([context.instructions[1]]);
+    expect(filterProjectContext(context, "user", "").instructions).toEqual([context.instructions[2]]);
+    expect(filterProjectContext(context, "user", "example").servers).toHaveLength(0);
+    expect(filterProjectContext(context, "all", "claude  tools").servers.map((server) => server.name))
+      .toEqual(["search"]);
+    expect(filterProjectContext(context, "all", "private-token").servers).toHaveLength(0);
+    expect(filterProjectContext(context, "all", "index").instructions).toHaveLength(0);
+    expect(filterProjectContext(context, "all", "  ")).toBe(context);
+    expect(context.instructions).toHaveLength(3);
   });
 
   test("describes servers by program or host and never by their arguments", () => {
@@ -125,6 +167,8 @@ describe("project context", () => {
       ["release", "Project (claude)"],
       ["unslop", "User"],
     ]);
+    expect(filterProjectContext(context, "project", "claude cut").skills).toEqual([context.skills[0]]);
+    expect(filterProjectContext(context, "user", "prose").skills).toEqual([context.skills[1]]);
     // Project servers first; another project's private server never appears.
     expect(context.servers.map((server) => [server.name, server.agent, server.scope])).toEqual([
       ["browser", "Claude", "project"],

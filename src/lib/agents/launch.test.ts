@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { freshAgentLaunch, parseAgentLaunch, tokenize } from "./launch";
+import { freshAgentLaunch, parseAgentLaunch, projectAgentLaunch, tokenize } from "./launch";
 
 describe("tokenize", () => {
   test("keeps a quoted prompt as one word", () => {
@@ -245,6 +245,28 @@ describe("parseAgentLaunch", () => {
 
   test("refuses a second positional, which means a subcommand took an argument", () => {
     expect(parseAgentLaunch("claude something else")).toBeNull();
+  });
+});
+
+describe("project selection after sending a prompt", () => {
+  test("keeps the provider choices without copying commands, permissions, or conversation identity", () => {
+    const source = parseAgentLaunch(
+      'KEY=private claudex --g --add-dir old --dangerously-skip-permissions --resume id -m custom --effort medium "private prompt"',
+    )!;
+    const launch = projectAgentLaunch({ ...source, accessMode: "full-access", serviceTier: "fast" });
+    expect(launch).toEqual({
+      ...parseAgentLaunch("claudex --g"), args: [], accessMode: "default", serviceTier: "fast",
+      model: "custom", effort: "medium",
+    });
+    expect(source.forwardArgs).toContain("--dangerously-skip-permissions");
+  });
+
+  test("keeps read-only restrictions and rejects a mismatched provider", () => {
+    const source = parseAgentLaunch("codex --model gpt-5 --effort low")!;
+    expect(projectAgentLaunch({ ...source, accessMode: "read-only" })).toMatchObject({
+      agent: "codex", model: "gpt-5", effort: "low", accessMode: "read-only",
+    });
+    expect(projectAgentLaunch({ ...source, program: "claude" })).toBeNull();
   });
 });
 

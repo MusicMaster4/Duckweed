@@ -487,10 +487,21 @@ async fn read_dropped_image(path: String) -> Result<Vec<u8>, String> {
     blocking(move || fs::read_dropped_image(&path)).await
 }
 
-/// Save the popup editor's buffer back to disk.
+/// Save the editor buffer, or initialize a missing file for the Context tool.
 #[tauri::command]
-async fn write_file(path: String, content: String) -> Result<(), String> {
-    blocking(move || fs::write_file(&path, content)).await
+async fn write_file(
+    path: String,
+    content: String,
+    create_only: Option<bool>,
+) -> Result<(), String> {
+    blocking(move || {
+        if create_only.unwrap_or(false) {
+            fs::create_file_if_missing(&path, content)
+        } else {
+            fs::write_file(&path, content)
+        }
+    })
+    .await
 }
 
 /// Read a file requested by an agent after resolving filesystem links and

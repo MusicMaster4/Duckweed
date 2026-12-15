@@ -27,6 +27,7 @@ interface Props extends ThreadSource {
   onPin: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onNew: () => void;
+  onNewInProject: (path: string) => void;
   onBrowse: () => void;
   onQuickTerminal: () => void;
   onCommands: () => void;
@@ -183,7 +184,7 @@ export function ThreadSidebar(props: Props) {
     const frame = requestAnimationFrame(() => selected.current?.scrollIntoView({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   }, [props.active, current?.tab.pinned, current?.project]);
-  const open = (mode: "new" | "history", folder = path) => bus.emit("thread:open", { mode, path: folder });
+  const openHistory = () => bus.emit("thread:open", { mode: "history", path });
 
   return (
     <aside className="thread-sidebar" aria-label="Threads" data-tour="sidebar">
@@ -197,7 +198,7 @@ export function ThreadSidebar(props: Props) {
         <button className="thread-btn" aria-label="Quick terminal" title="Quick terminal" onClick={props.onQuickTerminal}>
           <ThreadIcon name="terminal" />
         </button>
-        <button className="thread-btn" aria-label="Resume a conversation" title="Resume a conversation" onClick={() => open("history")}>
+        <button className="thread-btn" aria-label="Resume a conversation" title="Resume a conversation" onClick={openHistory}>
           <ThreadIcon name="history" />
         </button>
       </div>
@@ -253,7 +254,7 @@ export function ThreadSidebar(props: Props) {
                 </button>
                 {project && !pinned && <ProjectActions path={project} controls={props.projects} />}
                 {project && !pinned && <button className="thread-btn" aria-label={`New thread in ${name}`}
-                  title="New thread in this project" onClick={() => open("new", project)}><ThreadIcon name="plus" /></button>}
+                  title="New thread in this project" onClick={() => props.onNewInProject(project)}><ThreadIcon name="plus" /></button>}
               </div>
               {expanded && group.map(row => {
                 const active = row.term === props.active;
@@ -333,7 +334,7 @@ export function ThreadSidebar(props: Props) {
         {!groups.length && <div className="thread-none">
           {query ? "No matching threads." : filter === "Inbox" ? "You’re all caught up." :
             filter === "Scheduled" ? "No scheduled messages." : filter === "Running" ? "No running threads." : "No open threads."}
-          {query && <button onClick={() => open("history")}>Search history</button>}
+          {query && <button onClick={openHistory}>Search history</button>}
         </div>}
       </div>
       <div className="thread-bottom">

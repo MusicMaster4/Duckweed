@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import { workStatusLabel } from "../agentWorkDuration";
 import type { AgentFrame, AgentSpawnOptions } from "../ipc";
-import type { AgentLaunch } from "./launch";
+import { projectAgentLaunch, type AgentLaunch } from "./launch";
 import type { AgentImageAttachment } from "./types";
 import { startAutomaticApprovals } from "./automaticApproval";
 
@@ -795,6 +795,30 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  test("opening another project uses the submitted Claude model and effort in a fresh process", async () => {
+    const source = "project-source";
+    const target = "project-target";
+    await session.start(source, {
+      ...grokLaunch, agent: "claude", program: "claude", model: "claude-fable-5-2", effort: "medium",
+      accessMode: "full-access", env: { ONLY_IN_SOURCE: "private" },
+    }, "H:/old", undefined, { exactSettings: true });
+    feed({ type: "system", subtype: "init", session_id: "old-session", model: "claude-fable-5-2" });
+    expect(session.submit(source, "First project only")).toBeTrue();
+    const launch = projectAgentLaunch(session.freshLaunch(source)!)!;
+    await flush();
+    session.stop(source);
+    sent.length = 0;
+    await session.start(target, launch, "H:/new", undefined, { exactSettings: true });
+    await flush();
+    expect(spawn).toMatchObject({ program: "claude", cwd: "H:/new" });
+    expect(spawn?.args).toContain("claude-fable-5-2");
+    expect(spawn?.args).toContain("medium");
+    expect(spawn?.args).not.toContain("--resume");
+    expect(spawn?.env?.ONLY_IN_SOURCE).toBeUndefined();
+    expect(session.get(target)).toMatchObject({ model: "claude-fable-5-2", effort: "medium", accessMode: "default" });
+    expect(sent.some(line => line.includes("First project only"))).toBeFalse();
   });
 
   test("new threads keep the provider profile and isolate unsent drafts and conversation IDs", async () => {
@@ -2455,15 +2479,41 @@ describe("Custom agent UI sessions", () => {
     }
   });
 
-  test("guards Antigravity Ctrl+C exits with a confirming second press", async () => {
-    const termId = "t-antigravity-exit-confirm";
-    const launch: AgentLaunch = { ...grokLaunch, agent: "antigravity", program: "agy" };
-    expect(await session.start(termId, launch, "H:/project")).toBeNull();
+  test.each([
+    ["antigravity", "agy"],
+    ["claude", "claude"],
+    ["codex", "codex"],
+    ["cursor", "cursor-agent"],
+    ["grok", "grok"],
+    ["opencode", "opencode"],
+  ] as const)("%s requires two Ctrl+C presses to exit", async (agent, program) => {
+    const termId = `t-${agent}-exit-confirm`;
+    expect(await session.start(termId, { ...grokLaunch, agent, program }, "H:/project")).toBeNull();
     try {
       expect(session.requestExit(termId)).toBe("armed");
       expect(session.get(termId)?.exitArmed).toBe(true);
       expect(session.requestExit(termId)).toBe("close");
     } finally {
+      session.stop(termId);
+    }
+    expect(session.requestExit(termId)).toBe("none");
+  });
+
+  test("Ctrl+C confirmation expires and resets when sending a prompt", async () => {
+    const termId = "t-codex-exit-timeout";
+    const originalNow = Date.now;
+    expect(await session.start(termId, codexLaunch, "H:/project")).toBeNull();
+    try {
+      await codexHandshake();
+      expect(session.requestExit(termId)).toBe("armed");
+      Date.now = () => originalNow() + 2000;
+      expect(session.requestExit(termId)).toBe("armed");
+
+      expect(session.submit(termId, "Keep going")).toBe(true);
+      expect(session.get(termId)?.exitArmed).toBe(false);
+      expect(session.requestExit(termId)).toBe("armed");
+    } finally {
+      Date.now = originalNow;
       session.stop(termId);
     }
   });

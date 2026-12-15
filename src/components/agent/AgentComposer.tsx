@@ -1153,7 +1153,7 @@ export function AgentComposer({
             className="agent-composer-stop"
             onClick={onInterrupt}
             title={
-              loadingHistory ? "Cancel loading this conversation" : "Stop this turn (Ctrl+C)"
+              loadingHistory ? "Cancel loading this conversation" : "Stop this turn (Esc)"
             }
             aria-label={loadingHistory ? "Cancel loading conversation" : "Stop this turn"}
           >
