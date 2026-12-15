@@ -25,6 +25,7 @@ interface Props extends ThreadSource {
   onClose: (tabId: string) => void;
   onNew: () => void;
   onBrowse: () => void;
+  onQuickTerminal: () => void;
   onCommands: () => void;
   onPower: () => void;
   onCancel: (term: string, id?: string) => void;
@@ -156,6 +157,9 @@ export function ThreadSidebar(props: Props) {
         {props.active !== null && <button className="thread-btn" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
           <ThreadIcon name="addFolder" />
         </button>}
+        <button className="thread-btn" aria-label="Quick terminal" title="Quick terminal" onClick={props.onQuickTerminal}>
+          <ThreadIcon name="terminal" />
+        </button>
         <button className="thread-btn" aria-label="Resume a conversation" title="Resume a conversation" onClick={() => open("history")}>
           <ThreadIcon name="history" />
         </button>

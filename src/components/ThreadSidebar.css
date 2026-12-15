@@ -10,7 +10,7 @@
 
 .thread-sidebar [data-thread-group]:not([data-thread-group=":pinned"]),
 .thread-sidebar [data-thread-group=":pinned"] .thread-entry {
-  background-color: color-mix(in srgb, var(--thread-project-color, transparent) 9%, var(--bg));
+  background-color: color-mix(in srgb, var(--thread-project-color, var(--thread-card-bg)) 9%, var(--thread-card-bg));
 }
 
 .thread-sidebar .thread-group { margin: 0; }

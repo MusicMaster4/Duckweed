@@ -446,6 +446,22 @@ fn home_dir() -> String {
     home
 }
 
+/// Create `experiments` under `base` if needed and return its path.
+fn ensure_experiments_dir(base: &Path) -> Result<PathBuf, String> {
+    let dir = base.join("experiments");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Duckweed's own scratch folder for quick terminals. It lives in the app data
+/// directory, which stays writable even when the app is installed per machine.
+#[tauri::command]
+async fn experiments_dir(app: AppHandle) -> Result<String, String> {
+    let base = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    blocking(move || ensure_experiments_dir(&base).map(|dir| dir.to_string_lossy().into_owned())).await
+}
+
 #[tauri::command]
 async fn project_info(path: String) -> Result<ProjectInfo, String> {
     blocking(move || project::info(&path)).await
@@ -1499,6 +1515,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_shells,
             home_dir,
+            experiments_dir,
             project_info,
             project_catalog::project_availability,
             project_catalog::project_digest,
@@ -1631,6 +1648,21 @@ mod tests {
         assert_eq!(parsed.path(), "/new");
         assert_eq!(query["path"], "H:/A project");
         assert_eq!(query["prompt"], "Check Chrome & keep #context");
+    }
+
+    #[test]
+    fn experiments_dir_is_created_on_demand_and_reused() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("duckweed-experiments-{}-{unique}", std::process::id()));
+        let first = ensure_experiments_dir(&base).unwrap();
+        assert_eq!(first, base.join("experiments"));
+        assert!(first.is_dir());
+        std::fs::write(first.join("keep.txt"), "kept").unwrap();
+        let second = ensure_experiments_dir(&base).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read_to_string(second.join("keep.txt")).unwrap(), "kept");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

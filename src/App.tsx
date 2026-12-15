@@ -95,6 +95,7 @@ import * as suggestFeedback from "./lib/suggestFeedback";
 import { observeDesktopActivity } from "./lib/desktopActivity";
 import {
   createWorktree,
+  experimentsDir,
   frontendReady,
   agentAutomaticApproval,
   listShells,
@@ -2602,6 +2603,17 @@ export default function App() {
       if (dailyLockedRef.current || settingsActiveRef.current) return;
       if (request.mode !== "new") setLauncher(request);
       else if (request.path) openDirect({ path: request.path, agent: request.agent ?? null,
+  /**
+   * A plain shell in Duckweed's own scratch folder. The folder is an ordinary
+   * project, so repeated clicks add terminals under the same sidebar entry.
+   */
+  function openQuickTerminal() {
+    if (opening.current || dailyLockedRef.current) return;
+    setSettingsActive(false);
+    setThreadError(null);
+    void experimentsDir().then(path => openDirect({ path, agent: null })).catch(reportOpenError);
+  }
+
         switchFrom: request.agent ? request.term : undefined });
       else showProjects();
     });
@@ -3813,6 +3825,7 @@ export default function App() {
             className={`tools-motion${toolsVisible ? " is-open" : ""}`}
             style={{ "--tools-width": `${toolsWidth}px` } as CSSProperties}
             aria-hidden={!toolsVisible}
+            onQuickTerminal={openQuickTerminal}
           >
             <ToolsPanel
               right
