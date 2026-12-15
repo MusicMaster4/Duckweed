@@ -964,6 +964,94 @@ describe("Custom agent UI sessions", () => {
     } finally { attachOverride = null; }
   });
 
+  test("opening sleeping Claude after restart waits for native attach before refreshing models or sending", async () => {
+    const termId = "sleeping-claude-after-restart";
+    const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    await session.start(termId, launch, "H:/project");
+    for (const subtype of ["initialize", "list_models"]) {
+      await flush();
+      const request = rpc(sent.at(-1));
+      expect(request).toMatchObject({ request: { subtype } });
+      feed({ type: "control_response", response: { subtype: "success", request_id: request.request_id } });
+    }
+    feed({ type: "system", subtype: "init", session_id: "saved-claude" });
+    session.submit(termId, "First message");
+    feed({ type: "result", subtype: "success", session_id: "saved-claude" });
+    await flush();
+    session.flushRecovery();
+    const saved = structuredClone(workspaceRecovery.get(termId)!.agent!);
+    // An idle thread left asleep at boot can still have the previous app's checkpoint.
+    expect(saved.runtime?.state.status).toBe("idle");
+    session.stop(termId);
+    await flush();
+    sent.length = 0;
+    const startsBefore = nativeStarts;
+    sendOverride = async () => {
+      if (nativeStarts === startsBefore) throw new Error("no agent process `" + termId + "`");
+    };
+    let finishAttach!: (attached: boolean) => void;
+    attachOverride = () => new Promise((resolve) => { finishAttach = resolve; });
+    const opening = session.start(termId, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+    try {
+      // The foreground composer requests the catalog on mount and window focus.
+      session.refreshModels(termId);
+      await flush();
+      expect(session.get(termId)?.error).toBeNull();
+      expect(session.get(termId)?.status).toBe("starting");
+      expect(session.readyForScheduledSend(termId)).toBe(false);
+      expect(session.submitSide(termId, "Too soon")).toBe(false);
+      expect(session.submit(termId, "During wake")).toBe(true);
+      await flush();
+      expect(sent).toEqual([]);
+      expect(workspaceRecovery.get(termId)?.agent?.runtime?.state.status).toBe("idle");
+      finishAttach(false);
+      await opening;
+      await flush();
+      expect(nativeStarts).toBe(startsBefore + 1);
+      expect(spawn?.args).toContain("saved-claude");
+      expect(sent.map(rpc)[0]).toMatchObject({ request: { subtype: "initialize" } });
+      expect(sent.map(rpc).filter((frame) => frame.type === "user")).toMatchObject([
+        { message: { content: [{ type: "text", text: "During wake" }] } },
+      ]);
+      expect(session.get(termId)?.items.filter((item) => item.kind === "user").map((item) => item.text))
+        .toEqual(["First message", "During wake"]);
+      expect(session.get(termId)).toMatchObject({ status: "working", error: null });
+    } finally {
+      finishAttach(false);
+      await opening;
+      attachOverride = null;
+      sendOverride = null;
+      session.stop(termId);
+    }
+  });
+
+  test("a late attach miss from a cancelled wake cannot stop the replacement process", async () => {
+    const termId = "cancelled-wake";
+    const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    await session.start(termId, launch, "H:/project");
+    session.flushRecovery();
+    const saved = structuredClone(workspaceRecovery.get(termId)!.agent!);
+    session.stop(termId);
+    await flush();
+    let finishAttach!: (attached: boolean) => void;
+    attachOverride = () => new Promise((resolve) => { finishAttach = resolve; });
+    const opening = session.start(termId, launch, saved.cwd, saved);
+    try {
+      session.stop(termId);
+      await session.start(termId, launch, saved.cwd);
+      const stopsBefore = nativeStops;
+      finishAttach(false);
+      await opening;
+      expect(nativeStops).toBe(stopsBefore);
+      expect(session.get(termId)?.status).toBe("idle");
+    } finally {
+      finishAttach(false);
+      await opening;
+      attachOverride = null;
+      session.stop(termId);
+    }
+  });
+
   test("app restart resumes Claude on a fresh channel without overwriting old responses", async () => {
     const termId = "app-restart-fresh-claude-channel";
     const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };

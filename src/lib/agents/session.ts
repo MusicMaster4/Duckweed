@@ -244,6 +244,10 @@ function sessionHasActiveWork(state: AgentSessionState): boolean {
   );
 }
 
+function pendingRuntime(session: Session) {
+  return session.restoring && !session.channel ? session.recovery?.runtime : undefined;
+}
+
 function checkpoint(session: Session): void {
   if (session.handlingFrame) { scheduleCheckpoint(session); return; }
   // The protocol cursor and adapter state must describe the same painted data.
@@ -259,9 +263,12 @@ function checkpoint(session: Session): void {
           !session.state.items.some((item) => item.kind === "user")
         ? null : session.state.sessionId);
   const { items: _items, pending: _pending, ...runtimeState } = session.state;
-  const activeWork = sessionHasActiveWork(session.state);
+  // During attach the visible state is provisional. Keep the saved process
+  // state and cursor intact even if the user edits the draft or queues a prompt.
+  const attaching = pendingRuntime(session);
+  const activeWork = attaching ? session.recovery?.activeWork : sessionHasActiveWork(session.state);
   workspaceRecovery.update(session.termId, { agent: {
-    ...(session.adapter.checkpoint ? { runtime: {
+    ...(session.adapter.checkpoint ? { runtime: attaching ?? {
       instanceId: session.instanceId,
       sequence: session.frameSequence,
       adapter: session.adapter.checkpoint(),
@@ -1973,11 +1980,10 @@ export async function start(
 
   const liveRecovery = recovery?.runtime && adapter.restore ? recovery.runtime : null;
   const restoredAdapter = !liveRecovery || adapter.restore!(liveRecovery.adapter);
-  if (liveRecovery && restoredAdapter) {
-    session.state = { ...session.state, ...liveRecovery.state, termId, items: session.state.items, pending: session.state.pending };
-    session.userInitiatedTurn = liveRecovery.userInitiatedTurn;
-    session.interrupted = liveRecovery.interrupted;
-  }
+  // A dormant thread may still have the previous app's runtime checkpoint.
+  // Publishing its idle status here would let focus refreshes and prompts
+  // reach the native registry before we know whether the process survived.
+  if (liveRecovery) session.restoring = true;
   sessions.set(termId, session);
   if (restoredAdapter) checkpoint(session);
   announce(termId);
@@ -1992,13 +1998,23 @@ export async function start(
   try {
     if (liveRecovery) {
       if (!restoredAdapter) throw new Error("Could not restore the live agent checkpoint. Its process has been kept running.");
-      session.restoring = true;
       const channel = frameChannel(session);
+      // Native replay can precede the attach result. Apply those frames to the
+      // saved state in order, before releasing any prompts queued during wake.
+      const replay: AgentFrame[] = [];
+      const receive = channel.onmessage;
+      channel.onmessage = (frame) => replay.push(frame);
       attached = await agentProcAttach(termId, session.instanceId, session.frameSequence, channel);
-      session.restoring = false;
+      if (session.disposed || sessions.get(termId) !== session) return null;
       if (attached) {
         session.channel = channel;
+        session.state = { ...session.state, ...liveRecovery.state, termId, items: session.state.items, pending: session.state.pending };
+        session.userInitiatedTurn = liveRecovery.userInitiatedTurn;
+        session.interrupted = liveRecovery.interrupted;
         session.recovery = null;
+        channel.onmessage = receive;
+        for (const frame of replay) receive(frame);
+        session.restoring = false;
         adapter.reattached?.(session.context, session.state.items);
         emit(session, { type: "resumed", sessionId: session.state.sessionId ?? "", title: "", silent: true });
       }
@@ -2010,7 +2026,8 @@ export async function start(
       session.adapter = adapter;
       session.instanceId = crypto.randomUUID();
       session.frameSequence = 0;
-      session.state = { ...session.state, status: "starting", permission: null };
+      session.restoring = false;
+      session.recovery = null;
       checkpoint(session);
     }
     // Shared-service recovery replaces only the proxy, preserving its work.
@@ -2256,7 +2273,8 @@ export function submit(
   }
   // Every branch below accepts the prompt, so this is the user's message.
   if (trimmed && isFirstPrompt(session)) announceFirstPrompt(session, trimmed);
-  if (session.configuring || (session.configurationBlocked && session.queued.length)) {
+  // Keep new input separate from the old turn until its replay has finished.
+  if (pendingRuntime(session) || session.configuring || (session.configurationBlocked && session.queued.length)) {
     queuePrompt(session, prompt);
     return true;
   }
@@ -2313,7 +2331,7 @@ export function submitSide(
   images: AgentImageAttachment[] = [],
 ): boolean {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return false;
+  if (!session?.channel || session.disposed) return false;
   if (session.state.status === "exited" || session.state.status === "error") return false;
   const trimmed = text.trim();
   if (!trimmed && images.length === 0) return false;
@@ -2361,7 +2379,7 @@ export function canPromptSubagent(termId: string): boolean {
 /** Refresh model choices in place, including while a turn is running. */
 export function refreshModels(termId: string): void {
   const session = sessions.get(termId);
-  if (!session?.adapter.refreshModels || session.disposed || session.reconnecting ||
+  if (!session?.channel || !session.adapter.refreshModels || session.disposed || session.reconnecting ||
       session.state.authenticationRequired || session.state.status === "starting" ||
       session.state.status === "exited" || session.state.status === "error") return;
   const now = Date.now();
@@ -2840,7 +2858,7 @@ export async function newChat(termId: string): Promise<string | null> {
 
 export function interrupt(termId: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
   cancelCapacityReply(session);
   session.interrupted = true;
   session.queuePaused = true;
@@ -2904,7 +2922,7 @@ export function requestExit(termId: string): "armed" | "close" | "none" {
 
 export function respond(termId: string, permissionId: string, optionId: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
   session.lastActivityAt = Date.now();
   session.adapter.respond(permissionId, optionId, session.context);
 }
@@ -2916,7 +2934,7 @@ export function answer(
   answers: AgentQuestionAnswer[],
 ): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
   session.lastActivityAt = Date.now();
   session.adapter.answer?.(permissionId, answers, session.context);
 }
