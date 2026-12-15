@@ -1066,15 +1066,35 @@ fn codex_desktop_url(thread_id: Option<&str>, cwd: &str, prompt: Option<&str>) -
     Ok(url.into())
 }
 
-/// Open an explicitly clicked local document from an agent response.
+/// Where the frontend should show a clicked agent link the OS must not run.
+#[derive(serde::Serialize)]
+struct AgentEditorTarget {
+    path: String,
+    line: Option<u32>,
+}
+
+/// Open an explicitly clicked local link from an agent response.
+///
+/// Documents, media and folders go to the OS default application. Anything
+/// else is returned so the frontend shows it in the built-in editor instead,
+/// since the OS default for scripts would execute them.
 #[tauri::command]
-async fn open_agent_document(path: String) -> Result<(), String> {
+async fn open_agent_document(path: String) -> Result<Option<AgentEditorTarget>, String> {
     blocking(move || {
-        let resolved = agent_documents::resolve_document(&path)?;
-        let path = resolved.to_string_lossy();
         // Windows canonical paths carry a device prefix the shell need not see.
-        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
-        open_with_default_handler(path)
+        let plain = |resolved: std::path::PathBuf| {
+            let path = resolved.to_string_lossy();
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
+        };
+        match agent_documents::resolve(&path)? {
+            agent_documents::Opening::External(resolved) => {
+                open_with_default_handler(&plain(resolved))?;
+                Ok(None)
+            }
+            agent_documents::Opening::Editor { path, line } => {
+                Ok(Some(AgentEditorTarget { path: plain(path), line }))
+            }
+        }
     }).await
 }
 

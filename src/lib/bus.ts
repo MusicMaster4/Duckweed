@@ -10,6 +10,8 @@ type Events = {
   "pane:search": { leafId: string };
   /** Switch to the tab that owns this terminal and select its pane. */
   "term:reveal": { termId: string };
+  /** Show a local file in the popup editor, optionally at a line. */
+  "file:open": { path: string; line?: number };
   /** Insert prompt-template text into one exact terminal or agent composer. */
   "term:insert-prompt": { termId: string; text: string };
   /** Clear a draft after an app-level delayed send was confirmed. */

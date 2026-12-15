@@ -3217,6 +3217,15 @@ export default function App() {
     [openFile, selectTab],
   );
 
+  // Agent responses link to source files the OS would run; show them here.
+  useEffect(
+    () =>
+      bus.on("file:open", ({ path, line }) => {
+        void openExplorerFile(path, line ? { line, column: 0, matchLength: 0 } : null);
+      }),
+    [openExplorerFile],
+  );
+
   // ----------------------------------------------------------- shortcuts
 
   const actions = {

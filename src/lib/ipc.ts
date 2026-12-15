@@ -30,7 +30,12 @@ export const syncWebviewBounds = () => invoke<void>("sync_webview_bounds");
 export const openUrl = (url: string) => invoke<void>("open_url", { url });
 
 /** Open an agent-linked local document with its default desktop application. */
-export const openAgentDocument = (path: string) => invoke<void>("open_agent_document", { path });
+/**
+ * Open a clicked local link from an agent response. Documents, media and
+ * folders open in the OS; other files come back to show in the built-in editor.
+ */
+export const openAgentDocument = (path: string) =>
+  invoke<{ path: string; line: number | null } | null>("open_agent_document", { path });
 
 /**
  * Play one completion cue from the app process instead of the WebView, so the
