@@ -612,8 +612,19 @@ export default function App() {
     [...projectPins, ...recents, ...openPaths],
   ), [projectPins, recents, openPaths]);
   const appearance = useProjectAppearance(tabs);
+  // Forget folders that stayed missing for a week. A folder with an open
+  // thread stays until that thread closes.
+  const forgetMissingProjects = useCallback((paths: string[]) => {
+    const gone = new Set(paths.map(projectKey).filter(key => !openKeys.has(key)));
+    if (!gone.size) return;
+    const keep = (list: string[]) => list.some(item => gone.has(projectKey(item)))
+      ? list.filter(item => !gone.has(projectKey(item))) : list;
+    setRecents(keep);
+    setProjectPins(keep);
+  }, [openKeys]);
   const { catalog, settings: projectSettings, check: checkProjects } = useProjectCatalog(
     projectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
+    forgetMissingProjects,
   );
   const [colors, changeColor] = useProjectColors(tabs, projectPaths);
   const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);

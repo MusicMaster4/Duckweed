@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSettingsProps } from "../components/ProjectSettings";
 import { readStoredValue, saveDurably } from "../lib/durableStorage";
 import {
-  loadEntries, needsProjectDescription, ProjectIndexer, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
+  loadEntries, needsProjectDescription, ProjectIndexer, projectExpired, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
 } from "../lib/projectCatalog";
 import { openRouterKeyPresent, subscribeOpenRouterKey } from "../lib/openrouter";
 import { subscribeProjectProviders } from "../lib/projectProviders";
@@ -23,18 +23,23 @@ function loadSettings() {
 }
 
 export function useProjectCatalog(paths: string[], openPaths: string[], current: string | undefined,
-  ready: boolean, home: boolean, appearance: ReadonlyMap<string, { name?: string }>) {
+  ready: boolean, home: boolean, appearance: ReadonlyMap<string, { name?: string }>,
+  onExpire: (paths: string[]) => void) {
   const [preferences, setPreferences] = useState(loadSettings);
   const { enabled, semantic } = preferences;
   const [keyVersion, setKeyVersion] = useState(0);
   const [query, setQuery] = useState("");
   const [cache, setCache] = useState<"opening" | "unavailable" | "ready">("opening");
   const loaded = cache !== "opening";
+  const cacheReady = useRef(false);
+  cacheReady.current = cache === "ready";
   const [entries, setEntries] = useState(() => new Map<string, ProjectEntry>());
   const records = useRef(entries);
   const queue = useRef<ProjectIndexer | null>(null);
   const pathsRef = useRef(paths);
   pathsRef.current = paths;
+  const expire = useRef(onExpire);
+  expire.current = onExpire;
 
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
@@ -89,16 +94,28 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     const statuses = await invoke<Availability[]>("project_availability", { paths: batch }).catch(() => null);
     if (!statuses || stale?.()) return;
     let next: Map<string, ProjectEntry> | undefined;
+    const expired: string[] = [];
+    const now = Date.now();
     batch.forEach((path, index) => {
       const id = projectKey(path);
       const previous = records.current.get(id);
       const status = statuses[index];
-      if (!status || previous?.status === status) return;
-      next ??= new Map(records.current);
-      next.set(id, { ...previous, status });
-      queue.current?.availabilityChanged(path, previous, status);
+      if (!status) return;
+      // Remember when a folder first went grey, across restarts, so one that
+      // stays gone for a week can leave the project list.
+      const gone = status !== "available";
+      const missingSince = gone ? previous?.missingSince ?? now : undefined;
+      if (previous?.status !== status || previous?.missingSince !== missingSince) {
+        const entry = { ...previous, status, missingSince };
+        next ??= new Map(records.current);
+        next.set(id, entry);
+        if (previous?.missingSince !== missingSince && cacheReady.current) void saveEntry(id, entry).catch(() => {});
+        if (previous?.status !== status) queue.current?.availabilityChanged(path, previous, status);
+      }
+      if (projectExpired({ status, missingSince }, now)) expired.push(path);
     });
     if (next) setEntries(records.current = next);
+    if (expired.length) expire.current(expired);
   }, []);
 
   useEffect(() => {
