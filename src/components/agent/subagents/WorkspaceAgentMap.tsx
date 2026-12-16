@@ -1,44 +1,43 @@
 import { useEffect, useReducer, useState } from "react";
 import * as bus from "../../../lib/bus";
 import * as agents from "../../../lib/agents/session";
-import { activeSubagentCount } from "../../../lib/agents/subagents";
 import { leaves } from "../../../lib/layout";
 import { tabColorHex } from "../../../lib/tabColors";
 import { projectKey, threadTitle, type ProjectColors } from "../../../lib/threads";
 import type { Tab } from "../../../lib/types";
 import { SubagentMap, type MapThread } from "./SubagentMap";
 
-type Request = { termId?: string; callId?: string };
+type Request = { termId: string; callId?: string };
 interface Props {
   tabs: Tab[];
   colors: ProjectColors;
   projectName: (path: string) => string;
 }
 
+function mapThread(tabs: Tab[], colors: ProjectColors, termId: string): MapThread | undefined {
+  const session = agents.get(termId);
+  if (!session) return undefined;
+  const tab = tabs.find(tab => leaves(tab.root).some(leaf => leaf.term === termId));
+  const project = tab?.project?.path || session.cwd;
+  const first = session.items.find(item => item.kind === "user");
+  return {
+    session, project, color: tabColorHex(colors[projectKey(project)]) ?? undefined,
+    title: tab ? threadTitle(tab, first?.text, session.label) : first?.text,
+  };
+}
+
 function LiveMap({ tabs, colors, projectName, request, close }: Props & { request: Request; close: () => void }) {
   const [, refresh] = useReducer(n => n + 1, 0);
   useEffect(() => {
     let timer = 0;
-    const stop = agents.subscribeAll(() => {
+    const stop = agents.subscribe(request.termId, () => {
       if (!timer) timer = window.setTimeout(() => { timer = 0; refresh(); }, 160);
     });
     return () => { stop(); window.clearTimeout(timer); };
-  }, []);
-  const threads: MapThread[] = [];
-  for (const tab of tabs) {
-    for (const { term } of leaves(tab.root)) {
-      const session = agents.get(term);
-      if (!session?.items.some(item => item.kind === "tool" && item.tool === "task")) continue;
-      const project = tab.project?.path || session.cwd;
-      const first = session.items.find(item => item.kind === "user");
-      threads.push({
-        session, project, color: tabColorHex(colors[projectKey(project)]) ?? undefined,
-        title: threadTitle(tab, first?.text, session.label), running: activeSubagentCount(session.items),
-      });
-    }
-  }
-  return <SubagentMap threads={threads} initialTerm={request.termId} initialCall={request.callId}
+  }, [request.termId]);
+  return <SubagentMap thread={mapThread(tabs, colors, request.termId)} initialCall={request.callId}
     projectName={projectName} onClose={close}
+    open={callId => { close(); bus.emit("agent:open", { termId: request.termId, callId }); }}
     inspect={(term, worker) => {
       // The desktop adapter only accepts top-level tasks in this exact session.
       if (agents.get(term)?.items.includes(worker.item)) {

@@ -588,6 +588,8 @@ export interface AgentSessionState {
   models: AgentModelChoice[];
   /** Provider-side session id, shown so a transcript can be found later. */
   sessionId: string | null;
+  /** Local identity for schedules created before Codex persists the first turn. */
+  draftThreadId?: string;
   /** Long-running objective currently owned by the provider, when known. */
   goal: AgentGoal | null;
   items: AgentItem[];
@@ -627,9 +629,11 @@ export interface AgentSessionState {
   desktopConnectionError?: string | null;
   /** Long-running provider processes that can outlive a single tool row. */
   runtimeTasks?: AgentRuntimeTask[];
+  /** A child process detected outside the provider's task protocol. */
+  hasBackgroundProcess?: boolean;
   /** True once any turn has run — the empty state steps aside. */
   started: boolean;
-  /** Claude, Grok, and Antigravity are waiting for the confirming Ctrl+C that closes the harness. */
+  /** Waiting for a second Ctrl+C to confirm exit. */
   exitArmed?: boolean;
 }
 

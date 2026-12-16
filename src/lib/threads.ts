@@ -1,3 +1,4 @@
+import type { AgentLaunch } from "./agents/launch";
 import type { AgentId, AgentItem, AgentStatus, AgentSessionState } from "./agents/types";
 import { normalizeProjectPath } from "./agents/history";
 import type { ScheduledSend, TimedSend } from "./scheduledSend";
@@ -63,6 +64,7 @@ export interface ThreadRequest {
 export interface ThreadStart {
   path: string;
   agent: AgentId | null;
+  projectLaunch?: AgentLaunch;
   draft?: string;
   resume?: { id: string; title: string };
   send?: boolean;
@@ -84,21 +86,31 @@ export interface Thread {
   status: AgentStatus;
   unread: boolean;
   reviewed?: boolean;
+  /** The foreground reply is ready but an owned process is still running. */
+  backgroundWait?: boolean;
   at: number;
   sessionId: string | null;
+  draftThreadId?: string;
   scheduled: readonly TimedSend[];
   after: ScheduledSend | null;
   pending: number;
   hasContext: boolean;
-  hasSubagents?: boolean;
+  /** True when the thread's process is suspended to save memory and resumes on open. */
+  sleeping?: boolean;
 }
 
 export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";
 
+function isRunning(status: AgentStatus) {
+  return status === "working" || status === "starting";
+}
+
 export function inFilter(row: Thread, filter: ThreadFilter): boolean {
   switch (filter) {
-    case "Inbox": return row.unread || !!row.reviewed || row.status === "waiting" || row.status === "error";
-    case "Running": return row.status === "working" || row.status === "starting";
+    // An agent that resumes on its own belongs in Running until it stops again.
+    case "Inbox": return row.status === "waiting" || row.status === "error" ||
+      (!isRunning(row.status) && (row.unread || !!row.reviewed || !!row.backgroundWait));
+    case "Running": return isRunning(row.status);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
     default: return true;
   }

@@ -31,7 +31,7 @@ export const AgentRuntimePanel = forwardRef<HTMLElement, Props>(function AgentRu
   onNative,
   onDesktop,
 }, ref) {
-  const [tab, setTab] = useState<Tab>("extensions");
+  const [tab, setTab] = useState<Tab>("capabilities");
   const groups = useMemo(() => {
     const result = new Map<string, NonNullable<AgentSessionState["extensions"]>>();
     for (const extension of session.extensions ?? []) {

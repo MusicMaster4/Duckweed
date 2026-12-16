@@ -359,7 +359,7 @@ export function ChangesPanel({ project, onClose }: Props) {
       : "";
     const confirmed = await confirmCloseRunning({
       title: "Discard all changes?",
-      message: `Discard changes in ${fileLabel}? Tracked files will be restored.${newFileWarning} This cannot be undone.`,
+      message: `Discard changes in ${fileLabel} under ${project.path}? Tracked files will be restored.${newFileWarning} This cannot be undone.`,
       confirmLabel: "Discard all",
     });
     if (!confirmed) return;
@@ -574,7 +574,7 @@ export function ChangesPanel({ project, onClose }: Props) {
           {load.kind === "ready" && files.length === 0 && (
             <div className="diff-empty is-ambient">
               <AsciiAmbient surfaceId="changes-clean" scene="ripple" />
-              <p>Nothing uncommitted — the working tree is clean.</p>
+              <p>The working tree is clean.</p>
             </div>
           )}
           {body}

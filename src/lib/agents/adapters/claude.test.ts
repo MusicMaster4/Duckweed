@@ -1045,6 +1045,56 @@ describe("claude adapter", () => {
     expect(h.state().status).toBe("idle");
   });
 
+  test("tracks concurrent shell jobs through XML, failure, TaskStop and late frames", () => {
+    const h = harness();
+    h.adapter.prompt({ text: "Build and check", images: [] }, h.ctx);
+    for (const [id, name] of [["s1", "PowerShell"], ["s2", "Bash"], ["s3", "Bash"], ["stop", "TaskStop"]]) {
+      h.feed({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input: {} }] } });
+    }
+    h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "one", tool_use_id: "s1" });
+    h.feed({ type: "user", message: { content: [{
+      type: "tool_result", tool_use_id: "s2", content: "Command running in background with ID: two. Output is being written to: log",
+    }] } });
+    h.feed({ type: "user", toolUseResult: { backgroundTaskId: "three" },
+      message: { content: [{ type: "tool_result", tool_use_id: "s3", content: "Started" }] } });
+    h.feed({ type: "result", is_error: false });
+    const statuses = () => h.state().runtimeTasks?.map(t => [t.id, t.status]);
+    expect(statuses()).toEqual([["one", "running"], ["two", "running"], ["three", "running"]]);
+    expect(h.state().status).toBe("idle");
+    h.feed({ type: "user", message: { content: "<task-notification><task-id>two</task-id><status>completed</status></task-notification>" } });
+    h.feed({ type: "user", toolUseResult: { task_id: "three" },
+      message: { content: [{ type: "tool_result", tool_use_id: "stop", content: "Stopped" }] } });
+    expect(statuses()).toEqual([["one", "running"], ["two", "done"], ["three", "stopped"]]);
+    h.feed({ type: "system", subtype: "task_notification", task_id: "one", status: "failed" });
+    h.feed({ type: "system", subtype: "task_progress", task_id: "one", tool_use_id: "s1" });
+    h.feed({ type: "user", tool_use_result: { background_task_id: "one" },
+      message: { content: [{ type: "tool_result", tool_use_id: "s1", content: "Started" }] } });
+    expect(statuses()).toEqual([["one", "error"], ["two", "done"], ["three", "stopped"]]);
+    h.feed({ type: "assistant", message: { content: [{ type: "text", text: "Reviewing" }], stop_reason: "tool_use" } });
+    expect(h.state().status).toBe("working");
+    h.feed({ type: "assistant", message: { content: [{ type: "text", text: "Reviewed" }], stop_reason: "end_turn" } });
+    expect(h.state().status).toBe("idle");
+  });
+
+  test("TaskOutput can confirm a command ended before the notification arrives", () => {
+    const h = harness();
+    h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job" });
+    h.feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "check",
+      name: "TaskOutput", input: { task_id: "job" } }] } });
+    h.feed({ type: "user", toolUseResult: { task: { task_id: "job", status: "completed" } },
+      message: { content: [{ type: "tool_result", tool_use_id: "check", content: "Finished" }] } });
+    expect(h.state().runtimeTasks).toMatchObject([{ id: "job", status: "done" }]);
+  });
+
+  test("a request to run in the background is not proof of a live command", () => {
+    const h = harness();
+    h.feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "shell",
+      name: "Bash", input: { command: "build", run_in_background: true } }] } });
+    h.feed({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "shell",
+      is_error: true, content: "Permission denied" }] } });
+    expect(h.adapter.refreshTasks?.(h.ctx)).toEqual([]);
+  });
+
   test("unrelated background shell tasks do not block an ordinary result", () => {
     const h = harness();
     h.adapter.prompt({ text: "Review", images: [] }, h.ctx);

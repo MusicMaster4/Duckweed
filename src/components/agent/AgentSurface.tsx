@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { agentHasUnfinishedWork } from "../../lib/agents/activity";
+import { agentHasCloseBlockingWork } from "../../lib/agents/activity";
 import { conversationText } from "../../lib/agents/conversation";
 import { canResume } from "../../lib/agents/history";
 import * as agents from "../../lib/agents/session";
@@ -51,7 +51,6 @@ import { AgentSideChat } from "./AgentSideQuestion";
 import { AgentTimeline } from "./AgentTimeline";
 import { copySelectedTextFromContextMenu } from "./selectionCopy";
 import { PlanTracker, type OfficialVariant } from "./official/OfficialShared";
-import { ThreadIcon } from "../ThreadIcon";
 import { SubagentFocus } from "./subagents/SubagentFocus";
 import {
   SubagentMultiPane,
@@ -258,6 +257,13 @@ export function AgentSurface({
     inspectSubagent(callId);
     closeNavigatorIfCompact();
   }, [activePaneId, closeNavigatorIfCompact, inspectSubagent, multiPane, openSubagent]);
+
+  // The agent map hands a subagent back to this thread and reveals the agent list beside it.
+  useEffect(() => bus.on("agent:open", (request) => {
+    if (request.termId !== termId) return;
+    setSubagentNavigatorOpen(true);
+    selectNavigatorSubagent(request.callId);
+  }), [selectNavigatorSubagent, termId]);
 
   const focusWorkspacePane = useCallback((id: string) => {
     if (id !== "parent") inspectSubagent(id);
@@ -552,7 +558,7 @@ export function AgentSurface({
 
   /** Warn only while closing would interrupt an unfinished turn. */
   const requestClose = () => {
-    if (!agentHasUnfinishedWork(session.status, session.items)) {
+    if (!agentHasCloseBlockingWork(session)) {
       onClose();
       return;
     }
@@ -712,18 +718,14 @@ export function AgentSurface({
               ? subagentStatusLabel(focusedSubagent.status)
               : workStatusLabel(session, clockNow)}
         </span>
-        {navigatorSubagents.length > 0 && <button className="agent-head-btn is-quiet"
-          title="Agent map" aria-label="Open agent map" onClick={() => showAgentMap(focusedCallId ?? undefined)}>
-          <ThreadIcon name="network" /></button>}
         {navigatorSubagents.length > 0 && (
           <button
             type="button"
             className={`agent-sub-tab${subagentNavigatorOpen ? " is-active" : ""}`}
-            onClick={() => setSubagentNavigatorOpen((open) => !open)}
-            aria-controls={subagentNavigatorId}
-            aria-expanded={subagentNavigatorOpen}
-            aria-label={`Agents, ${navigatorSubagents.length} subagents`}
-            title="Subagents"
+            onClick={() => showAgentMap(focusedCallId ?? undefined)}
+            aria-haspopup="dialog"
+            aria-label={`Agent map, ${navigatorSubagents.length} subagents`}
+            title="Agent map"
           >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="4" cy="5" r="1.5" />
@@ -1065,40 +1067,38 @@ export function AgentSurface({
           ))}
       </div>
 
-          {session.status !== "starting" && (
-            <div className="agent-composer-shell">
-              {showJumpToBottom && (
-                <button
-                  type="button"
-                  className="agent-jump-bottom"
-                  onClick={jumpToBottom}
-                  title="Jump to bottom"
-                  aria-label="Jump to bottom"
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M3.5 6 8 10.5 12.5 6" />
-                  </svg>
-                  <span>Jump to bottom</span>
-                </button>
-              )}
-              <AgentComposer
-                session={session}
-                active={active && !session.permission && resumeQuery === null}
-                inputRef={composerRef}
-                onSubmit={submit}
-                onInterrupt={() => agents.interrupt(termId)}
-                target={
-                  composerSubagent
-                    ? {
-                        kind: "subagent",
-                        label: composerSubagent.label,
-                        canMessage: canMessageFocused,
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          )}
+          <div className="agent-composer-shell">
+            {showJumpToBottom && (
+              <button
+                type="button"
+                className="agent-jump-bottom"
+                onClick={jumpToBottom}
+                title="Jump to bottom"
+                aria-label="Jump to bottom"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3.5 6 8 10.5 12.5 6" />
+                </svg>
+                <span>Jump to bottom</span>
+              </button>
+            )}
+            <AgentComposer
+              session={session}
+              active={active && !session.permission && resumeQuery === null}
+              inputRef={composerRef}
+              onSubmit={submit}
+              onInterrupt={() => agents.interrupt(termId)}
+              target={
+                composerSubagent
+                  ? {
+                      kind: "subagent",
+                      label: composerSubagent.label,
+                      canMessage: canMessageFocused,
+                    }
+                  : undefined
+              }
+            />
+          </div>
         </div>
 
         {hasSideConversation && session.sideConversation && (
@@ -1133,13 +1133,6 @@ export function AgentSurface({
             onToggleMultiPane={multiPane ? leaveMultiPane : enterMultiPane}
             onClose={() => setSubagentNavigatorOpen(false)}
           />
-        </div>
-      )}
-
-      {session.status === "starting" && session.exitArmed && (
-        <div className="agent-exit-hint is-surface" role="status" aria-live="polite">
-          <kbd>Ctrl+C</kbd>
-          <span>again to close</span>
         </div>
       )}
 

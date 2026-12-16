@@ -134,6 +134,11 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
         }
     }
 
+    /** Land on the newest message when the user explicitly opens a conversation. */
+    fun stickToBottom() {
+        if (jsReady) evaluateJavascript("window.duckweedStickToBottom?.()", null)
+    }
+
     fun pauseConversation() {
         if (jsReady) evaluateJavascript("window.duckweedPause?.()", null)
         renderedPayload = null

@@ -523,7 +523,7 @@ export function AgentExperiencePreview() {
                 />
               </div>
             )}
-            {mapCall && <SubagentMap threads={[{ session }]} initialTerm={session.termId} initialCall={mapCall}
+            {mapCall && <SubagentMap thread={{ session }} initialCall={mapCall}
               onClose={() => setMapCall(undefined)} />}
           </SubagentUiProvider>
         </div>

@@ -1,3 +1,4 @@
+import { backgroundProcessOwners } from "../agentProcesses";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { workspaceRecovery, type AgentRecovery } from "../workspaceRecovery";
 
@@ -16,6 +17,7 @@ import {
   openCodexDesktop,
   openUrl,
   type AgentFrame,
+  type ProcessSnapshot,
   type SystemMemory,
 } from "../ipc";
 import type { AdapterContext, AgentAdapter, AntigravitySubagentUpdate, ClaudeSubagentSnapshot } from "./adapter";
@@ -45,11 +47,13 @@ import {
   type TurnAnnounceInput,
 } from "./events";
 import { hasActiveSubagents } from "./subagents";
+import { hasBackgroundWork, hasRuntimeWork } from "./activity";
 import { latest as latestSession, transcript as sessionTranscript } from "./history";
 import { AGENT_PROGRAMS, freshAgentLaunch, type AgentLaunch } from "./launch";
 import {
   CLAUDE_AI_LOGIN_SHADOWED_NOTICE,
   claudeChromeArgs,
+  getCachedClaudeChromeDefault,
   loadClaudeChromeDefault,
   loadClaudeSettingsDefaults,
   shadowsClaudeAiLogin,
@@ -61,6 +65,7 @@ import {
   type CodexCapacityReplySettings,
 } from "./capacityReply";
 import {
+  preferenceScope,
   rememberConfigurationChoice,
   rememberPreferences,
   withRememberedPreferences,
@@ -81,6 +86,7 @@ import {
   type AgentFollowupMode,
   type AgentImageAttachment,
   type AgentItem,
+  type AgentModelChoice,
   type AgentPrompt,
   type AgentQuestionAnswer,
   type AgentSessionState,
@@ -197,17 +203,21 @@ interface Session {
   /** Increments whenever real user work starts, invalidating late picker notices. */
   interactionEpoch: number;
   capacityReplyTimer: number | null;
-  /** Claude/Grok mirror their TUI's two-press exit gesture. */
+  /** Deadline for the second Ctrl+C in this session. */
   exitArmedUntil: number;
   /** Prevent late protocol frames from requesting the same native handoff. */
   authHandoff: boolean;
   /** Side responses the user already dismissed while their request was in flight. */
   dismissedSideQuestions: Set<string>;
+  /** Wall-clock ms of the newest user interaction or live agent update. */
+  lastActivityAt: number;
   disposed: boolean;
 }
 
 const sessions = new Map<string, Session>();
 const teardowns = new Map<string, Promise<void>>();
+/** Last discovered live model catalog per CLI scope so switches populate immediately. */
+const cachedModelsByScope = new Map<string, AgentModelChoice[]>();
 /** Bound recurring failures across replacement Session objects. */
 const reconnectAttempts = new Map<string, { count: number; startedAt: number }>();
 const MAX_RECONNECT_ATTEMPTS = 3;
@@ -222,6 +232,21 @@ function launchSelection({ state, preparing }: Session) {
   const inherited = choice && choice.reportsEfforts !== false && state.effort &&
     !choice.efforts.includes(state.effort) ? null : state.effort;
   return { model, effort: state.nextEffort ?? preparing?.effort ?? inherited };
+}
+
+/** True while the session holds work that should survive or reconnect on reload. */
+function sessionHasActiveWork(state: AgentSessionState): boolean {
+  return (
+    state.status === "working" ||
+    state.status === "waiting" ||
+    hasActiveSubagents(state.items) ||
+    state.goal?.status === "active" ||
+    hasRuntimeWork(state)
+  );
+}
+
+function pendingRuntime(session: Session) {
+  return session.restoring && !session.channel ? session.recovery?.runtime : undefined;
 }
 
 function checkpoint(session: Session): void {
@@ -239,8 +264,12 @@ function checkpoint(session: Session): void {
           !session.state.items.some((item) => item.kind === "user")
         ? null : session.state.sessionId);
   const { items: _items, pending: _pending, ...runtimeState } = session.state;
+  // During attach the visible state is provisional. Keep the saved process
+  // state and cursor intact even if the user edits the draft or queues a prompt.
+  const attaching = pendingRuntime(session);
+  const activeWork = attaching ? session.recovery?.activeWork : sessionHasActiveWork(session.state);
   workspaceRecovery.update(session.termId, { agent: {
-    ...(session.adapter.checkpoint ? { runtime: {
+    ...(session.adapter.checkpoint ? { runtime: attaching ?? {
       instanceId: session.instanceId,
       sequence: session.frameSequence,
       adapter: session.adapter.checkpoint(),
@@ -257,9 +286,11 @@ function checkpoint(session: Session): void {
         ? { model: session.state.model, effort: session.state.effort }
         : launchSelection(session)),
       accessMode: session.state.accessMode,
+      serviceTier: session.state.serviceTier,
     },
     cwd: session.state.cwd,
     sessionId,
+    draftThreadId: session.state.draftThreadId,
     draft: session.draft,
     continuation: session.state.continuation,
     images: session.draftImages,
@@ -276,6 +307,7 @@ function checkpoint(session: Session): void {
     usage: session.state.usage,
     goal: session.state.goal,
     serviceTier: session.state.serviceTier,
+    ...(activeWork ? { activeWork: true } : {}),
   } });
 }
 
@@ -397,6 +429,32 @@ export function subscribeTurnStart(callback: (termId: string) => void): () => vo
   return () => turnStartListeners.delete(callback);
 }
 
+const firstPromptListeners = new Set<(termId: string, text: string) => void>();
+
+/**
+ * "The user just sent this conversation's first prompt."
+ *
+ * Fires from {@link submit} only, so replayed, restored and resumed history
+ * never counts. `text` is exactly what was submitted, including any handoff
+ * context the composer appended.
+ */
+export function subscribeFirstPrompt(callback: (termId: string, text: string) => void): () => void {
+  firstPromptListeners.add(callback);
+  return () => firstPromptListeners.delete(callback);
+}
+
+function isFirstPrompt(session: Session): boolean {
+  return !session.restoring && !session.pendingResume && !session.state.loadingHistory &&
+    session.queued.length === 0 && !session.state.items.some((item) => item.kind === "user");
+}
+
+function announceFirstPrompt(session: Session, text: string): void {
+  for (const listener of [...firstPromptListeners]) {
+    try { listener(session.termId, text); }
+    catch (error) { console.warn("first prompt listener", error); }
+  }
+}
+
 /** Ask the terminal owner to replace the headless process with native auth. */
 export function subscribeAuthRequest(
   callback: (request: AgentAuthRequest) => void,
@@ -473,6 +531,115 @@ export function get(termId: string): AgentSessionState | null {
   return sessions.get(termId)?.state ?? null;
 }
 
+/** True when a pane's agent process is suspended and its state rests in recovery. */
+export function isHibernated(termId: string): boolean {
+  return !sessions.has(termId) && Boolean(workspaceRecovery.get(termId)?.agent);
+}
+
+/**
+ * Read-only projection of a suspended agent thread from its saved snapshot.
+ * Used by sidebar rows, follow-ups, and mobile sync without spawning the CLI.
+ */
+export function hibernatedState(termId: string): AgentSessionState | null {
+  if (sessions.has(termId)) return null;
+  const saved = workspaceRecovery.get(termId)?.agent;
+  if (!saved) return null;
+  const presentation = agentPresentation(saved.launch.agent, saved.launch.program);
+  return {
+    termId,
+    agent: saved.launch.agent,
+    program: saved.launch.program,
+    label: presentation.label,
+    continuation: saved.continuation,
+    mark: presentation.mark,
+    accent: presentation.accent,
+    status: "idle",
+    workStartedAt: null,
+    lastWorkedForMs: null,
+    cwd: saved.cwd,
+    model: saved.launch.model,
+    effort: saved.launch.effort,
+    serviceTier: saved.serviceTier ?? saved.launch.serviceTier ?? null,
+    accessMode: saved.launch.accessMode ?? "default",
+    models: cachedModelsByScope.get(preferenceScope(saved.launch)) ??
+      fallbackModels(saved.launch.agent, saved.launch.program),
+    sessionId: saved.sessionId,
+    draftThreadId: saved.draftThreadId,
+    goal: saved.goal ?? null,
+    items: saved.items,
+    pending: saved.queued.map((entry) => ({ ...entry.prompt, id: entry.id })),
+    permission: null,
+    usage: saved.usage,
+    error: null,
+    commands: fallbackCommands(saved.launch.agent, saved.launch.program),
+    started: saved.items.length > 0,
+  };
+}
+
+// The periodic scan and the pre-suspension scan can finish out of order.
+let lastProcessScan = 0;
+export function observeProcesses(snapshot: ProcessSnapshot): void {
+  if (snapshot.scanned_at < lastProcessScan) return;
+  lastProcessScan = snapshot.scanned_at;
+  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items);
+  for (const session of sessions.values()) {
+    const active = owners.has(session.termId);
+    if (session.disposed || !!session.state.hasBackgroundProcess === active) continue;
+    session.state = { ...session.state, hasBackgroundProcess: active };
+    session.lastActivityAt = Date.now();
+    notifyNow(session);
+  }
+}
+
+/** Check daemon-owned jobs that a local process-tree snapshot cannot see. */
+export async function confirmIdle(termId: string): Promise<boolean> {
+  const session = sessions.get(termId);
+  if (!session || !canHibernate(termId)) return false;
+  if (await session.adapter.hasBackgroundTerminals?.(session.context)) return false;
+  return sessions.get(termId) === session && canHibernate(termId);
+}
+
+/** Last observed user interaction or live agent update timestamp (ms). */
+export function lastActivityAt(termId: string): number | null {
+  return sessions.get(termId)?.lastActivityAt ?? null;
+}
+
+/** True when `termId` is an idle live session that can safely suspend and resume later. */
+export function canHibernate(termId: string): boolean {
+  const session = sessions.get(termId);
+  if (!session || session.disposed) return false;
+  if (session.state.status !== "idle") return false;
+  if (
+    session.restoring ||
+    session.reconnecting ||
+    session.reattaching ||
+    session.configuring ||
+    session.preparing !== null ||
+    session.pendingResume !== null ||
+    session.connectionError !== null ||
+    session.protocolWriter.failure !== null ||
+    session.authHandoff ||
+    session.capacityReplyTimer !== null ||
+    session.queued.length > 0 ||
+    session.state.pending.length > 0 ||
+    session.state.loadingHistory ||
+    session.state.authenticationRequired ||
+    session.state.permission !== null ||
+    session.state.goal?.status === "active" ||
+    hasActiveSubagents(session.state.items) ||
+    session.state.sideConversation?.turns.some((turn) => turn.status === "asking") ||
+    hasRuntimeWork(session.state)
+  ) {
+    return false;
+  }
+  const hasConversation =
+    session.state.items.some((item) => item.kind === "user") ||
+    Boolean(session.launch.resumeId);
+  if (!hasConversation) return true;
+  const sessionId = session.state.sessionId ?? session.launch.resumeId;
+  return Boolean(sessionId) && session.adapter.canResume?.() === true;
+}
+
 /** A submitted prompt is waiting for its staged configuration to finish. */
 export function isPreparingPrompt(termId: string): boolean {
   return Boolean(sessions.get(termId)?.preparing);
@@ -495,13 +662,14 @@ export function activeTermIds(): string[] {
 }
 
 export function getDraft(termId: string): string {
-  return sessions.get(termId)?.draft ?? "";
+  return sessions.get(termId)?.draft ?? workspaceRecovery.get(termId)?.agent?.draft ?? "";
 }
 
 export function setDraft(termId: string, text: string): void {
   const session = sessions.get(termId);
   if (!session || session.draft === text) return;
   session.draft = text;
+  session.lastActivityAt = Date.now();
   checkpoint(session);
 }
 
@@ -509,17 +677,19 @@ export function setContinuation(termId: string, continuation?: AgentSessionState
   const session = sessions.get(termId);
   if (!session || session.state.continuation === continuation) return;
   session.state = { ...session.state, continuation };
+  session.lastActivityAt = Date.now();
   notifyNow(session);
 }
 
 export function getDraftImages(termId: string): AgentImageAttachment[] {
-  return sessions.get(termId)?.draftImages ?? [];
+  return sessions.get(termId)?.draftImages ?? workspaceRecovery.get(termId)?.agent?.images ?? [];
 }
 
 export function setDraftImages(termId: string, images: AgentImageAttachment[]): void {
   const session = sessions.get(termId);
   if (!session) return;
   session.draftImages = [...images];
+  session.lastActivityAt = Date.now();
   checkpoint(session);
 }
 
@@ -618,7 +788,10 @@ function createAdapter(agent: AgentId): AgentAdapter {
     case "claude-stream-json":
       return createClaudeAdapter();
     case "codex-app-server":
-      return createCodexAdapter(TAURI_RUNTIME ? { desktopBridge: codexDesktopBridge } : {});
+      return createCodexAdapter(TAURI_RUNTIME ? {
+        desktopBridge: codexDesktopBridge,
+        recoverAudio: (source) => invoke("codex_recover_audio", source),
+      } : {});
     case "acp":
       return createAcpAdapter(agent);
   }
@@ -718,6 +891,11 @@ export async function continueInCodexDesktop(termId: string): Promise<boolean> {
     emit(session, { type: "notice", tone: "error", text: `Could not open Codex desktop: ${String(error)}` });
     return false;
   }
+}
+
+/** Synchronous view of already-probed binaries so provider switches never await unnecessarily. */
+export function getAvailablePrograms(): ReadonlySet<string> | null {
+  return availabilityKnown ? availablePrograms : null;
 }
 
 export function probeAvailability(): Promise<Set<string>> {
@@ -1056,6 +1234,9 @@ function emitNow(session: Session, event: AgentEvent): void {
       (event.type === "authentication" && event.required)) {
     cancelCapacityReply(session);
   }
+  if (event.type === "session" && event.models && event.models.length > 0 && next.models.length > 0) {
+    cachedModelsByScope.set(preferenceScope(session.launch), next.models);
+  }
   if (
     event.type === "session" &&
     (next.model !== session.state.model ||
@@ -1072,7 +1253,25 @@ function emitNow(session: Session, event: AgentEvent): void {
       accessMode: next.accessMode ?? "default",
     });
   }
+  const backgroundChanged = event.type === "runtime-tasks" &&
+    hasBackgroundWork(session.state) !== hasBackgroundWork(next);
+  if (session.state.draftThreadId && session.state.sessionId && next.sessionId !== session.state.sessionId) {
+    next.draftThreadId = undefined;
+  }
   session.state = next;
+  if (
+    backgroundChanged ||
+    event.type === "user" ||
+    event.type === "turn-end" ||
+    event.type === "permission" ||
+    event.type === "assistant-delta" ||
+    event.type === "assistant-snapshot" ||
+    event.type === "tool" ||
+    event.type === "side-question" ||
+    (event.type === "status" && (event.status === "working" || event.status === "waiting" || event.status === "idle"))
+  ) {
+    session.lastActivityAt = Date.now();
+  }
   scheduleCapacityReply(session, event);
 
   // A provider replay replaces the conversation, including its composer history.
@@ -1109,6 +1308,13 @@ function emitNow(session: Session, event: AgentEvent): void {
       !beforeHadActiveSubagents &&
       afterHasActiveSubagents);
   if (startedWork && !next.loadingHistory) {
+    // A live provider callback continues the original request, even though
+    // the previous foreground reply already consumed its completion receipt.
+    // This includes new frames buffered while reattaching to a live CLI.
+    // The history guard above excludes replayed conversations.
+    if (event.type === "status" && event.continuation) {
+      session.userInitiatedTurn = true;
+    }
     announceTurnStart(session);
   }
 
@@ -1175,6 +1381,8 @@ function emitNow(session: Session, event: AgentEvent): void {
   if (
     event.type === "turn-end" ||
     event.type === "permission" ||
+    backgroundChanged ||
+    (event.type === "status" && event.continuation) ||
     beforeHadActiveSubagents !== afterHasActiveSubagents ||
     (event.type === "status" &&
       (event.status === "idle" ||
@@ -1220,6 +1428,11 @@ const ORPHANED_WORK_OUTPUT =
  * reports on the old agents. Left alone, those rows read "working" forever.
  */
 function settleOrphanedWork(session: Session): void {
+  const tasks = session.state.runtimeTasks;
+  if (tasks?.some(task => task.kind === "terminal" && task.status === "running")) {
+    emit(session, { type: "runtime-tasks", tasks: tasks.map(task =>
+      task.kind === "terminal" && task.status === "running" ? { ...task, status: "stopped" } : task) });
+  }
   for (const item of session.state.items) {
     if (item.kind !== "tool" || (item.status !== "running" && item.status !== "pending")) continue;
     emit(session, {
@@ -1565,7 +1778,8 @@ function handleExit(session: Session, code: number | null, reconnectRequested: b
   const exitCode = code === null ? "" : ` with code ${code}`;
   // Mid-turn, with background work still running, or with a failing exit
   // code: the agent did not finish, it died. Say so instead of "ended".
-  const busy = status === "working" || status === "waiting" || hasActiveSubagents(session.state.items);
+  const busy = status === "working" || status === "waiting" || hasActiveSubagents(session.state.items) ||
+    hasBackgroundWork(session.state);
   if (!ready) {
     // Never got going: the stderr tail is the only explanation there is.
     emit(session, {
@@ -1628,7 +1842,8 @@ export async function start(
   const replacing = sessions.get(termId);
   if (replacing && !replacing.disposed) return null;
   if (!TAURI_RUNTIME) return "the custom agent UI needs the desktop app";
-  await teardowns.get(termId);
+  const pendingTeardown = teardowns.get(termId);
+  if (pendingTeardown) await pendingTeardown;
   // A service reconnect reserves its existing surface during teardown. A
   // user's Stop while we await teardown cancels that replacement entirely.
   if (replacing ? sessions.get(termId) !== replacing : sessions.has(termId)) return null;
@@ -1725,6 +1940,7 @@ export async function start(
     exitArmedUntil: 0,
     authHandoff: false,
     dismissedSideQuestions: new Set(),
+    lastActivityAt: Date.now(),
     disposed: false,
     state: {
       termId,
@@ -1742,10 +1958,15 @@ export async function start(
       effort: launch.effort,
       serviceTier: recovery?.serviceTier ?? launch.serviceTier ?? null,
       accessMode: launch.accessMode ?? "default",
-      // Live model lists from the adapter replace this; Claude/Claudex start
-      // with their known aliases so the picker works before the first turn.
-      models: fallbackModels(launch.agent, launch.program),
+      // Live model lists from the adapter replace this; seed from the most
+      // recent discovered catalog for this CLI (or known fallback aliases) so
+      // provider switches show choices immediately while starting.
+      models: cachedModelsByScope.get(preferenceScope(launch)) ?? fallbackModels(launch.agent, launch.program),
       sessionId: recovery?.sessionId ?? null,
+      // A blank Codex thread gets a different provider id on every cold start.
+      // Keep the local identity across recovery, never across a new chat.
+      draftThreadId: recovery?.draftThreadId ?? (launch.agent === "codex" && !launch.resumeId && !launch.resume
+        ? crypto.randomUUID() : undefined),
       goal: recovery?.goal ?? null,
       items: recovery?.items.map((item) =>
         item.kind === "assistant" || item.kind === "thinking" ? { ...item, streaming: false } : item
@@ -1811,11 +2032,10 @@ export async function start(
 
   const liveRecovery = recovery?.runtime && adapter.restore ? recovery.runtime : null;
   const restoredAdapter = !liveRecovery || adapter.restore!(liveRecovery.adapter);
-  if (liveRecovery && restoredAdapter) {
-    session.state = { ...session.state, ...liveRecovery.state, termId, items: session.state.items, pending: session.state.pending };
-    session.userInitiatedTurn = liveRecovery.userInitiatedTurn;
-    session.interrupted = liveRecovery.interrupted;
-  }
+  // A dormant thread may still have the previous app's runtime checkpoint.
+  // Publishing its idle status here would let focus refreshes and prompts
+  // reach the native registry before we know whether the process survived.
+  if (liveRecovery) session.restoring = true;
   sessions.set(termId, session);
   if (restoredAdapter) checkpoint(session);
   announce(termId);
@@ -1830,13 +2050,23 @@ export async function start(
   try {
     if (liveRecovery) {
       if (!restoredAdapter) throw new Error("Could not restore the live agent checkpoint. Its process has been kept running.");
-      session.restoring = true;
       const channel = frameChannel(session);
+      // Native replay can precede the attach result. Apply those frames to the
+      // saved state in order, before releasing any prompts queued during wake.
+      const replay: AgentFrame[] = [];
+      const receive = channel.onmessage;
+      channel.onmessage = (frame) => replay.push(frame);
       attached = await agentProcAttach(termId, session.instanceId, session.frameSequence, channel);
-      session.restoring = false;
+      if (session.disposed || sessions.get(termId) !== session) return null;
       if (attached) {
         session.channel = channel;
+        session.state = { ...session.state, ...liveRecovery.state, termId, items: session.state.items, pending: session.state.pending };
+        session.userInitiatedTurn = liveRecovery.userInitiatedTurn;
+        session.interrupted = liveRecovery.interrupted;
         session.recovery = null;
+        channel.onmessage = receive;
+        for (const frame of replay) receive(frame);
+        session.restoring = false;
         adapter.reattached?.(session.context, session.state.items);
         emit(session, { type: "resumed", sessionId: session.state.sessionId ?? "", title: "", silent: true });
       }
@@ -1848,15 +2078,21 @@ export async function start(
       session.adapter = adapter;
       session.instanceId = crypto.randomUUID();
       session.frameSequence = 0;
-      session.state = { ...session.state, status: "starting", permission: null };
+      session.restoring = false;
+      session.recovery = null;
       checkpoint(session);
     }
     // Shared-service recovery replaces only the proxy, preserving its work.
     if (!attached && recovery) await agentProcStop(termId, launch.agent === "codex" || options.preserveCodexWork).catch(() => {});
-    // Headless Claude ignores Chrome's "Enabled by default"; carry it over.
-    const chromeArgs = !attached && launch.agent === "claude"
-      ? claudeChromeArgs([...launch.wrapperArgs, ...launch.forwardArgs], await loadClaudeChromeDefault())
-      : [];
+    // Headless Claude ignores Chrome's "Enabled by default"; carry it over
+    // without blocking spawn when the setting was already cached.
+    let chromeArgs: string[] = [];
+    if (!attached && launch.agent === "claude") {
+      const cachedChrome = getCachedClaudeChromeDefault();
+      const chromeByDefault = cachedChrome ?? await loadClaudeChromeDefault();
+      if (cachedChrome !== null) void loadClaudeChromeDefault(true);
+      chromeArgs = claudeChromeArgs([...launch.wrapperArgs, ...launch.forwardArgs], chromeByDefault);
+    }
     if (session.disposed) return null;
     // Never reuse the attach channel: a declined attach ended it on the native
     // side, so a process started on it would stream into nothing.
@@ -2021,6 +2257,7 @@ export function submit(
   const trimmed = text.trim();
   if (!trimmed && images.length === 0) return false;
   cancelCapacityReply(session);
+  session.lastActivityAt = Date.now();
   const authCommand = images.length === 0 ? /^\/(login|logout)(?:\s+(--device-auth))?$/i.exec(trimmed) : null;
   if (authCommand && session.adapter.authenticate) {
     if (session.state.status !== "idle" || session.configuring || session.state.loadingHistory) {
@@ -2086,7 +2323,10 @@ export function submit(
     });
     return true;
   }
-  if (session.configuring || (session.configurationBlocked && session.queued.length)) {
+  // Every branch below accepts the prompt, so this is the user's message.
+  if (trimmed && isFirstPrompt(session)) announceFirstPrompt(session, trimmed);
+  // Keep new input separate from the old turn until its replay has finished.
+  if (pendingRuntime(session) || session.configuring || (session.configurationBlocked && session.queued.length)) {
     queuePrompt(session, prompt);
     return true;
   }
@@ -2143,7 +2383,7 @@ export function submitSide(
   images: AgentImageAttachment[] = [],
 ): boolean {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return false;
+  if (!session?.channel || session.disposed) return false;
   if (session.state.status === "exited" || session.state.status === "error") return false;
   const trimmed = text.trim();
   if (!trimmed && images.length === 0) return false;
@@ -2191,7 +2431,7 @@ export function canPromptSubagent(termId: string): boolean {
 /** Refresh model choices in place, including while a turn is running. */
 export function refreshModels(termId: string): void {
   const session = sessions.get(termId);
-  if (!session?.adapter.refreshModels || session.disposed || session.reconnecting ||
+  if (!session?.channel || !session.adapter.refreshModels || session.disposed || session.reconnecting ||
       session.state.authenticationRequired || session.state.status === "starting" ||
       session.state.status === "exited" || session.state.status === "error") return;
   const now = Date.now();
@@ -2486,6 +2726,9 @@ async function applyResume(session: Session, sessionId: string, title: string, s
   session.interrupted = false;
   session.userInitiatedTurn = true;
   session.restoring = true;
+  if (session.state.draftThreadId && session.state.sessionId !== sessionId) {
+    session.state = { ...session.state, draftThreadId: undefined };
+  }
   session.launch = { ...session.launch, resumeId: sessionId };
   const failed = () => {
     if (session.disposed || session.reconnecting) return;
@@ -2670,7 +2913,7 @@ export async function newChat(termId: string): Promise<string | null> {
 
 export function interrupt(termId: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
   cancelCapacityReply(session);
   session.interrupted = true;
   session.queuePaused = true;
@@ -2699,22 +2942,10 @@ export function dismissSideQuestion(termId: string): void {
   emit(session, { type: "side-question", sideQuestion: null });
 }
 
-/**
- * Ctrl+C from a custom UI means "leave the harness", matching its terminal
- * gesture instead of merely stopping the current turn. Claude, Grok, and
- * Antigravity guard exits with a quick second press; the other harnesses close
- * immediately.
- */
+/** Every custom agent UI requires a second Ctrl+C to confirm exit. */
 export function requestExit(termId: string): "armed" | "close" | "none" {
   const session = sessions.get(termId);
   if (!session || session.disposed) return "none";
-  if (
-    session.state.agent !== "claude" &&
-    session.state.agent !== "grok" &&
-    session.state.agent !== "antigravity"
-  ) {
-    return "close";
-  }
 
   const now = Date.now();
   if (session.exitArmedUntil >= now) {
@@ -2734,7 +2965,8 @@ export function requestExit(termId: string): "armed" | "close" | "none" {
 
 export function respond(termId: string, permissionId: string, optionId: string): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
+  session.lastActivityAt = Date.now();
   session.adapter.respond(permissionId, optionId, session.context);
 }
 
@@ -2745,8 +2977,88 @@ export function answer(
   answers: AgentQuestionAnswer[],
 ): void {
   const session = sessions.get(termId);
-  if (!session || session.disposed) return;
+  if (!session?.channel || session.disposed) return;
+  session.lastActivityAt = Date.now();
   session.adapter.answer?.(permissionId, answers, session.context);
+}
+
+/**
+ * Suspend an idle agent session to free its native process and memory while
+ * keeping its transcript, draft, and resume id in recovery for on-demand wake.
+ */
+export function hibernate(termId: string): boolean {
+  if (!canHibernate(termId)) return false;
+  const session = sessions.get(termId);
+  if (!session) return false;
+
+  flushStreamEvents(session);
+  const recoveryTimer = recoveryTimers.get(termId);
+  if (recoveryTimer) clearTimeout(recoveryTimer);
+  recoveryTimers.delete(termId);
+
+  // Never resume a provisional id that never had a user turn persisted on disk.
+  const hasConversation =
+    session.state.items.some((item) => item.kind === "user") ||
+    Boolean(session.launch.resumeId);
+  const sessionId = hasConversation ? (session.state.sessionId ?? session.launch.resumeId) : null;
+
+  // Save a clean, process-free snapshot (no `runtime` checkpoint) so reopening
+  // resumes cleanly instead of trying to attach to a stopped pipe.
+  workspaceRecovery.update(termId, {
+    agent: {
+      launch: {
+        ...session.launch,
+        prompt: null,
+        resume: false,
+        resumeId: sessionId,
+        ...(session.configurationBlocked
+          ? { model: session.state.model, effort: session.state.effort }
+          : launchSelection(session)),
+        accessMode: session.state.accessMode,
+        serviceTier: session.state.serviceTier,
+      },
+      cwd: session.state.cwd,
+      sessionId,
+      draftThreadId: session.state.draftThreadId,
+      draft: session.draft,
+      continuation: session.state.continuation,
+      images: session.draftImages,
+      history: session.promptHistory,
+      queued: [],
+      queuePaused: session.queuePaused,
+      configurationBlocked: session.configurationBlocked,
+      items: session.state.items,
+      usage: session.state.usage,
+      goal: session.state.goal,
+      serviceTier: session.state.serviceTier,
+    },
+  });
+
+  cancelCapacityReply(session);
+  session.disposed = true;
+  stopDeliveryWatch(session);
+  session.protocolWriter.close();
+  reconnectAttempts.delete(termId);
+  sessions.delete(termId);
+  if (session.notifyHandle !== null) {
+    runtimeWindow.cancelAnimationFrame(session.notifyHandle);
+    session.notifyHandle = null;
+  }
+
+  if (TAURI_RUNTIME) {
+    const teardown = Promise.resolve(teardowns.get(termId)).then(async () => {
+      try { await session.adapter.dispose?.(session.context, { preserveWork: false }); } catch {}
+      if (session.adapter.endsOnStdinClose) await agentProcCloseStdin(termId).catch(() => {});
+      await agentProcStop(termId, false).catch(() => {});
+    });
+    teardowns.set(termId, teardown);
+    void teardown.finally(() => {
+      if (teardowns.get(termId) === teardown) teardowns.delete(termId);
+    });
+  }
+
+  announce(termId);
+  return true;
 }
 
 /** End the session and hand the pane back to its terminal. */
@@ -2794,5 +3106,6 @@ function disposeSession(termId: string, keepSurface = false, preserveCodexWork =
 }
 
 export function stopAll(): void {
+  cachedModelsByScope.clear();
   for (const termId of [...sessions.keys()]) stop(termId);
 }

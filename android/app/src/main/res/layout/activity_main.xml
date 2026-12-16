@@ -219,8 +219,14 @@
                 android:paddingTop="10dp"
                 android:paddingEnd="@dimen/screen_gutter">
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
             <EditText android:id="@+id/project_search"
-                android:layout_width="match_parent" android:layout_height="48dp"
+                android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1"
                 android:layout_marginTop="0dp" android:background="@drawable/search_field"
                 android:drawableStart="@drawable/ic_search" android:drawablePadding="10dp"
                 android:paddingStart="14dp" android:paddingEnd="14dp"
@@ -228,6 +234,20 @@
                 android:hint="Search projects, paths or agents" android:contentDescription="Search projects, paths or agents"
                 android:textColor="@color/duckweed_text" android:textColorHint="@color/duckweed_text_faint"
                 android:textSize="14sp" />
+
+            <ImageButton
+                android:id="@+id/quick_terminal"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/button_secondary"
+                android:contentDescription="Quick terminal"
+                android:tooltipText="Quick terminal"
+                android:padding="12dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_project_terminal"
+                app:tint="@color/duckweed_text_dim" />
+            </LinearLayout>
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"

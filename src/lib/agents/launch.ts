@@ -501,6 +501,24 @@ export function freshAgentLaunch(source: AgentLaunch): AgentLaunch {
   };
 }
 
+/**
+ * Snapshot only the provider choices from an accepted prompt. Projects can be
+ * unrelated, so never carry over paths, environment, elevated access or raw argv.
+ */
+export function projectAgentLaunch(source: AgentLaunch): AgentLaunch | null {
+  const launch = parseAgentLaunch(executableName(source.program));
+  if (!launch || launch.agent !== source.agent) return null;
+  return {
+    ...launch,
+    wrapperArgs: launch.program === "claudex"
+      ? source.wrapperArgs.filter(arg => CLAUDEX_WRAPPER_FLAGS.has(arg.toLowerCase())) : [],
+    model: source.model,
+    effort: source.effort,
+    serviceTier: source.serviceTier,
+    accessMode: source.accessMode === "read-only" ? "read-only" : "default",
+  };
+}
+
 /** True when `agent` is one the custom UI knows how to drive. */
 export function isSupportedAgent(value: string): value is AgentId {
   return (AGENT_IDS as string[]).includes(value);

@@ -24,6 +24,10 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.InputFilter
 import android.text.TextWatcher
 import android.text.format.DateUtils
@@ -472,7 +476,13 @@ class MainActivity : AppCompatActivity() {
             tuneListMotion(this)
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    conversationShouldStickToBottom = !recyclerView.canScrollVertically(1)
+                    // Layout passes also report scrolls. Only a user drag or
+                    // fling upward may leave the newest message.
+                    if (!recyclerView.canScrollVertically(1)) {
+                        conversationShouldStickToBottom = true
+                    } else if (dy < 0 && recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE) {
+                        conversationShouldStickToBottom = false
+                    }
                     conversationLatest.visibility =
                         if (conversationShouldStickToBottom) View.GONE else View.VISIBLE
                 }
@@ -499,6 +509,7 @@ class MainActivity : AppCompatActivity() {
         projectsRefresh.setOnRefreshListener { requestRemoteRefresh() }
         findViewById<View>(R.id.project_back).setOnClickListener { navigateBack() }
         findViewById<View>(R.id.project_new_terminal).setOnClickListener { showCreateTerminalDialog() }
+        findViewById<View>(R.id.quick_terminal).setOnClickListener { showQuickTerminal() }
         findViewById<View>(R.id.conversation_back).setOnClickListener { navigateBack() }
         conversationPlanHead.setOnClickListener { view ->
             displayedPlan ?: return@setOnClickListener
@@ -936,6 +947,19 @@ class MainActivity : AppCompatActivity() {
             refresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.duckweed_accent))
             refresh.setProgressBackgroundColorSchemeColor(ContextCompat.getColor(this, R.color.duckweed_surface_high))
         }
+    }
+
+    // Matches the desktop sidebar: the count sits after the label in accent green.
+    private fun showFilterCount(filters: LinearLayout, filter: ConversationFilter, count: Int) {
+        val button = filters.getChildAt(filter.ordinal) as? Button ?: return
+        val label = if (count > 0) "${filter.label} $count" else filter.label
+        if (button.text.toString() == label) return
+        button.text = if (count > 0) SpannableString(label).apply {
+            val start = filter.label.length + 1
+            setSpan(ForegroundColorSpan(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent)),
+                start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(RelativeSizeSpan(0.85f), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        } else label
     }
 
     private fun revealFilter(button: View) {
@@ -1671,11 +1695,9 @@ class MainActivity : AppCompatActivity() {
         val targets = ordered.flatMap { row ->
             row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys) }
         }
-        val inboxCount = targets.count(WorkspaceFilter::inInbox)
-        findViewById<LinearLayout>(R.id.conversation_filters).getChildAt(ConversationFilter.INBOX.ordinal).let { view ->
-            val label = if (inboxCount > 0) "Inbox $inboxCount" else "Inbox"
-            if (view is Button && view.text != label) view.text = label
-        }
+        val filterButtons = findViewById<LinearLayout>(R.id.conversation_filters)
+        showFilterCount(filterButtons, ConversationFilter.INBOX, targets.count(WorkspaceFilter::inInbox))
+        showFilterCount(filterButtons, ConversationFilter.RUNNING, targets.count { WorkspaceFilter.running(it.terminal) })
         val visibleTargets = targets.filter { WorkspaceFilter.conversation(it, conversationQuery, conversationFilter) }
         visibleInbox = if (conversationFilter == ConversationFilter.INBOX) visibleTargets else emptyList()
         conversationsAdapter.submitTargets(visibleTargets)
@@ -1702,7 +1724,11 @@ class MainActivity : AppCompatActivity() {
                         it.terminal.id !in creation.baselineTerminalIds && it.terminal.pendingAction == null
                 }
             } else null
-            selectedTarget = matched ?: fallback ?: current.copy(
+            // A quick terminal has no project on the phone until the desktop
+            // reports it. Keep the optimistic thread while its create is pending.
+            val stillCreating = creation?.kind == PendingMobileAction.CREATE_TERMINAL &&
+                pendingMobileActions.any { it.id == creation.id }
+            selectedTarget = matched ?: fallback ?: if (stillCreating) current else current.copy(
                 terminal = current.terminal.copy(status = "exited", permission = null, pendingAction = null),
             )
         }
@@ -1823,7 +1849,10 @@ class MainActivity : AppCompatActivity() {
         val isPendingCreate = target.terminal.pendingAction?.kind == PendingMobileAction.CREATE_TERMINAL
         if (explicitOpen && !isPendingCreate) markThreadRead(target, readCompletionSeq)
         dismissKeyboard()
-        if (!experienceUnavailable) conversationExperience.onResume()
+        if (!experienceUnavailable) {
+            conversationExperience.onResume()
+            conversationExperience.stickToBottom()
+        }
         selectedTarget = if (explicitOpen) target.copy(unread = false) else target
         legacyResponse = null
         MobileNotificationVisibility.showConversation(target.pairId, target.terminal.id)
@@ -3289,26 +3318,66 @@ class MainActivity : AppCompatActivity() {
             showDesktopOffline()
             return
         }
-        val credentials = SecretStore.load(this, project.pairId) ?: return
+        launchThread(project.pairId, project.project, command, returnToProject = true)
+    }
+
+    /**
+     * Open a plain shell in the desktop's own experiments folder. The desktop
+     * resolves the folder, so this works before it was ever opened there.
+     */
+    private fun showQuickTerminal() {
+        val online = cachedSnapshots.filter { isDesktopOnline(it.pairId) }
+        when {
+            online.isEmpty() -> Toast.makeText(
+                this, "Your desktop is offline. Open Duckweed on it to start a quick terminal.", Toast.LENGTH_LONG,
+            ).show()
+            online.size == 1 -> createQuickTerminal(online.single().pairId)
+            else -> {
+                val labels = online.mapIndexed { index, snapshot ->
+                    val names = snapshot.projects.take(2).joinToString(", ") { it.name }
+                    if (names.isEmpty()) "Desktop ${index + 1}" else "Desktop ${index + 1} ($names)"
+                }
+                AlertDialog.Builder(this).setTitle("Quick terminal on")
+                    .setItems(labels.toTypedArray()) { _, index -> createQuickTerminal(online[index].pairId) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun createQuickTerminal(pairId: String) {
+        if (!isDesktopOnline(pairId)) { showDesktopOffline(); return }
+        val project = RemoteProject(
+            id = PendingMobileAction.QUICK_TERMINAL_PROJECT_ID,
+            name = "Quick terminal",
+            path = "",
+            branch = null,
+            terminals = emptyList(),
+        )
+        launchThread(pairId, project, "", returnToProject = false)
+    }
+
+    private fun launchThread(pairId: String, project: RemoteProject, command: String, returnToProject: Boolean) {
+        val credentials = SecretStore.load(this, pairId) ?: return
         val clientTerminalId = "m_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val action = PendingMobileAction(
             id = UUID.randomUUID().toString(),
             kind = PendingMobileAction.CREATE_TERMINAL,
-            pairId = project.pairId,
-            projectId = project.project.id,
+            pairId = pairId,
+            projectId = project.id,
             terminalId = clientTerminalId,
             label = command.trim().takeIf { it.isNotEmpty() } ?: "New terminal",
-            baselineTerminalIds = project.project.terminals
+            baselineTerminalIds = project.terminals
                 .filter { it.pendingAction == null }
                 .mapTo(mutableSetOf()) { it.id },
             createdAt = System.currentTimeMillis(),
         )
-        val optimisticTerminal = optimisticTerminalForCreate(project.project, action, command)
+        val optimisticTerminal = optimisticTerminalForCreate(project, action, command)
         val optimisticTarget = ConversationTarget(
-            pairId = project.pairId,
-            projectId = project.project.id,
-            projectName = project.project.name,
-            projectColor = project.project.color,
+            pairId = pairId,
+            projectId = project.id,
+            projectName = project.name,
+            projectColor = project.color,
             terminal = optimisticTerminal,
             unread = false,
             desktopOnline = true,
@@ -3316,9 +3385,9 @@ class MainActivity : AppCompatActivity() {
         beginPendingAction(action)
         // Open the new terminal/chat surface immediately so the user can
         // start typing and sending right away without waiting for round-trips.
-        openConversation(optimisticTarget, returnToProject = true, readCompletionSeq = null)
+        openConversation(optimisticTarget, returnToProject = returnToProject, readCompletionSeq = null)
         conversationInput.post {
-            if (selectedTarget?.terminal?.id != clientTerminalId || selectedTarget?.pairId != project.pairId) return@post
+            if (selectedTarget?.terminal?.id != clientTerminalId || selectedTarget?.pairId != pairId) return@post
             conversationInput.requestFocus()
             getSystemService(InputMethodManager::class.java)
                 .showSoftInput(conversationInput, InputMethodManager.SHOW_IMPLICIT)
@@ -3326,7 +3395,7 @@ class MainActivity : AppCompatActivity() {
         // Run on commandExecutor (FIFO) so any message sent right after
         // creation is always delivered strictly after create_terminal.
         commandExecutor.execute {
-            runCatching { RelayClient.createTerminal(credentials, project.project.id, command, clientTerminalId, commandId = action.id) }
+            runCatching { RelayClient.createTerminal(credentials, project.id, command, clientTerminalId, commandId = action.id) }
                 .onFailure { error -> runOnUiThread {
                     removePendingAction(action.id)
                     Toast.makeText(this, error.message ?: "Could not open terminal.", Toast.LENGTH_LONG).show()

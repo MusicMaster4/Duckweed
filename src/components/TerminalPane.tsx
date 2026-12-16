@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 import * as bus from "../lib/bus";
 import type { CompletionFlash } from "../lib/completionHighlights";
-import { matchesScheduleDestination, REPEAT_MINUTES } from "../lib/scheduledSend";
+import { completionLabel, completionTooltip, matchesScheduleDestination, REPEAT_MINUTES } from "../lib/scheduledSend";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "../lib/scheduledSend";
 import type { AgentImageAttachment } from "../lib/agents/types";
 import * as agentSessions from "../lib/agents/session";
@@ -12,6 +12,7 @@ import * as terminals from "../lib/terminals";
 import type { LeafNode, ProjectInfo } from "../lib/types";
 import { AgentSurface } from "./agent/AgentSurface";
 import { CommandInput } from "./CommandInput";
+import { CompletionSchedule } from "./CompletionSchedule";
 import { PaneWelcome } from "./PaneWelcome";
 import { SearchBar } from "./SearchBar";
 
@@ -41,7 +42,7 @@ interface Props {
   onAgentTargetHover: (termId: string | null) => void;
   scheduledSend: ScheduledSend | null;
   timedMessages: TimedSend[];
-  onScheduleSend: (termId: string, target: AgentTarget) => void;
+  onScheduleSend: (termId: string, targets: AgentTarget[]) => boolean;
   onCancelSchedule: (termId: string) => void;
   onScheduleTimedSend: (termId: string, send: TimedSend, original?: TimedSend) => boolean;
   onCancelTimedSend: (termId: string, messageId?: string) => void;
@@ -244,7 +245,6 @@ export const TerminalPane = memo(function TerminalPane({
   const blank = !!meta && !meta.ran && !effectiveRaw;
   const compatible = (send: ScheduledSend | TimedSend) =>
     matchesScheduleDestination(send, agentSessions.get(node.term), meta?.agent);
-  const availableAgentTargets = agentTargets.filter((target) => target.termId !== node.term);
 
   return (
     <div
@@ -326,6 +326,7 @@ export const TerminalPane = memo(function TerminalPane({
 
       {agentUi && (
         <AgentSurface
+          key={node.term}
           termId={node.term}
           active={active && !searching}
           onBeforeSubmit={(text, images, delivery) =>
@@ -369,8 +370,8 @@ export const TerminalPane = memo(function TerminalPane({
           <div
             ref={toolsMenuRef}
             className="menu pane-tools-menu"
-            role={toolsView === "timed" ? "dialog" : "menu"}
-            aria-label={toolsView === "timed" ? timedHeading : undefined}
+            role={toolsView === "home" ? "menu" : "dialog"}
+            aria-label={toolsView === "timed" ? timedHeading : toolsView === "completion" ? "Send on agent completion" : "Scheduling"}
             style={{ left: toolsMenu.left, top: toolsMenu.top, maxHeight: Math.min(400, window.innerHeight - toolsMenu.top - 8) }}
           >
             {toolsView === "home" ? (
@@ -380,7 +381,10 @@ export const TerminalPane = memo(function TerminalPane({
                     <span className="pane-tools-scheduled-mark" aria-hidden="true" />
                     <span>{!compatible(scheduledSend) ? "Paused until the original thread resumes" :
                       scheduledSend.triggered ? "Waiting to send" :
-                      <>Send {scheduledSend.payload ? "message" : "draft"} when <strong>{scheduledSend.targetLabel}</strong> finishes</>}</span>
+                      <>Send {scheduledSend.payload ? "message" : "draft"} when{" "}
+                        <strong title={completionTooltip(scheduledSend)}>{completionLabel(scheduledSend)}</strong>{" "}
+                        {"targets" in scheduledSend && scheduledSend.targets.length > 1 ? "finish" : "finishes"}
+                      </>}</span>
                     <button type="button" className="pane-tools-cancel" onClick={() => onCancelSchedule(node.term)}>Cancel</button>
                   </div>
                 )}
@@ -411,7 +415,7 @@ export const TerminalPane = memo(function TerminalPane({
                 )}
                 <button type="button" role="menuitem" className="menu-item pane-tools-option" onClick={() => setToolsView("completion")}>
                   <span>Send on agent completion</span>
-                  <span className="menu-hint">Send the current draft when another agent finishes.</span>
+                  <span className="menu-hint">Wait for one or more agents to finish.</span>
                 </button>
                 <button type="button" role="menuitem" className="menu-item pane-tools-option" onClick={() => openTimedMessage()}>
                   <span>{timedMessages.length ? "Add scheduled message" : "Schedule message"}</span>
@@ -421,34 +425,16 @@ export const TerminalPane = memo(function TerminalPane({
             ) : toolsView === "completion" ? (
               <>
                 <button type="button" className="pane-tools-back" onClick={() => setToolsView("home")}>‹ Scheduling</button>
-                <div className="menu-section-label">Send on agent completion</div>
-                <div className="menu-hint pane-tools-description">Send the current draft after another working agent finishes.</div>
-                {availableAgentTargets.length === 0 ? (
-                  <div className="menu-empty">No other agents are working.</div>
-                ) : availableAgentTargets.map((target) => {
-                  const selected = scheduledSend?.targetTermId === target.termId;
-                  return (
-                    <button
-                      key={target.termId}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      className={`menu-item pane-tools-target${selected ? " is-current" : ""}`}
-                      onPointerEnter={() => onAgentTargetHover(target.termId)}
-                      onPointerLeave={() => onAgentTargetHover(null)}
-                      onFocus={() => onAgentTargetHover(target.termId)}
-                      onBlur={() => onAgentTargetHover(null)}
-                      onClick={() => {
-                        onAgentTargetHover(null);
-                        onScheduleSend(node.term, target);
-                        setToolsMenu(null);
-                      }}
-                    >
-                      <span>{target.label}</span>
-                      <span className="menu-hint">{target.detail}</span>
-                    </button>
-                  );
-                })}
+                <CompletionSchedule
+                  targets={agentTargets.filter(target => target.termId !== node.term)}
+                  scheduled={scheduledSend}
+                  onHover={onAgentTargetHover}
+                  onSchedule={targets => {
+                    if (!onScheduleSend(node.term, targets)) return false;
+                    setToolsMenu(null);
+                    return true;
+                  }}
+                />
               </>
             ) : (
               <>

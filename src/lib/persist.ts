@@ -9,6 +9,9 @@ import { agentUiPreferences, type AgentUiPreferences } from "./agents/uiPreferen
 import { codexCapacityReplySettings, type CodexCapacityReplySettings } from "./agents/capacityReply";
 
 import { automaticApprovalSetting, type AutomaticApproval } from "./agents/automaticApproval";
+import { inboxReviewMinutes } from "./inbox";
+import { DEFAULT_SLEEP_IDLE_THREADS, sleepIdleMinutes } from "./threadSleep";
+import { unusedThreadDays } from "./unusedThreads";
 
 const KEY = "duckweed:state:v1";
 export const DEFAULT_TOOLS_WIDTH = 260;
@@ -60,6 +63,24 @@ export interface Persisted {
   customAgentUi: AgentUiPreferences;
   /** Default delivery for messages submitted while an agent turn is active. */
   agentFollowupMode: AgentFollowupMode;
+  /**
+   * After sending a message in an agent thread, minimize it and open the next
+   * Inbox thread. When off, the sent thread stays selected.
+   */
+  advanceAfterSend: boolean;
+  /** Minutes a read thread stays in the Inbox after you leave it. */
+  inboxReviewMinutes: number;
+  /** Close threads where nothing was ever sent after `unusedThreadDays` idle days. */
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
+  /** Suspend idle background agent threads that are not running or in Inbox. */
+  sleepIdleThreads: boolean;
+  sleepIdleMinutes: number;
+  /**
+   * Send the start of each new thread's first message to OpenRouter and use
+   * the answer as the thread name. Needs a saved OpenRouter key.
+   */
+  autoNameThreads: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   /**
    * Approve agent permission requests while the daily usage lockout is active.
@@ -156,6 +177,18 @@ export function load(): Persisted | null {
       // Older saves used one boolean for all harnesses.
       customAgentUi: agentUiPreferences(parsed.customAgentUi),
       agentFollowupMode: parsed.agentFollowupMode === "steer" ? "steer" : "queue",
+      // Default on: older saves keep the move-to-next-thread behavior.
+      advanceAfterSend: parsed.advanceAfterSend !== false,
+      inboxReviewMinutes: inboxReviewMinutes(parsed.inboxReviewMinutes),
+      closeUnusedThreads: parsed.closeUnusedThreads !== false,
+      unusedThreadDays: unusedThreadDays(parsed.unusedThreadDays),
+      sleepIdleThreads:
+        typeof parsed.sleepIdleThreads === "boolean"
+          ? parsed.sleepIdleThreads
+          : DEFAULT_SLEEP_IDLE_THREADS,
+      sleepIdleMinutes: sleepIdleMinutes(parsed.sleepIdleMinutes),
+      // Never start sending prompts to a third party without an explicit choice.
+      autoNameThreads: parsed.autoNameThreads === true,
       codexCapacityReply: codexCapacityReplySettings(parsed.codexCapacityReply),
       // Never infer consent from an older save.
       autoApproveLockedRequests: parsed.autoApproveLockedRequests === true,
@@ -185,6 +218,13 @@ export function save(state: {
   tintWorkspaceWithTabColor: boolean;
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
+  advanceAfterSend: boolean;
+  inboxReviewMinutes: number;
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
+  sleepIdleThreads: boolean;
+  sleepIdleMinutes: number;
+  autoNameThreads: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -209,6 +249,13 @@ export function save(state: {
       tintWorkspaceWithTabColor: state.tintWorkspaceWithTabColor,
       customAgentUi: state.customAgentUi,
       agentFollowupMode: state.agentFollowupMode,
+      advanceAfterSend: state.advanceAfterSend,
+      inboxReviewMinutes: inboxReviewMinutes(state.inboxReviewMinutes),
+      closeUnusedThreads: state.closeUnusedThreads,
+      unusedThreadDays: unusedThreadDays(state.unusedThreadDays),
+      sleepIdleThreads: state.sleepIdleThreads,
+      sleepIdleMinutes: sleepIdleMinutes(state.sleepIdleMinutes),
+      autoNameThreads: state.autoNameThreads,
       codexCapacityReply: state.codexCapacityReply,
       autoApproveLockedRequests: state.autoApproveLockedRequests,
       automaticApproval: automaticApprovalSetting(state.automaticApproval),

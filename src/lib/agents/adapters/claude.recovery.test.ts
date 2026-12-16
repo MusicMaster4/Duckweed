@@ -40,6 +40,19 @@ describe("Claude renderer recovery", () => {
     expect(JSON.stringify(restored.adapter.checkpoint?.())).not.toContain("echo recovered");
   });
 
+  test("a background shell survives reattachment until its own notification arrives", () => {
+    const old = harness();
+    old.feed({ type: "system", subtype: "task_started", task_id: "build", task_type: "local_bash" });
+    old.feed({ type: "result", is_error: false });
+    const restored = harness();
+    expect(restored.adapter.restore?.(JSON.parse(JSON.stringify(old.adapter.checkpoint?.())))).toBe(true);
+    expect(restored.adapter.refreshTasks?.(restored.ctx)).toMatchObject([{ id: "build", status: "running" }]);
+    restored.feed({ type: "system", subtype: "task_notification", task_id: "build", status: "completed" });
+    expect(restored.adapter.refreshTasks?.(restored.ctx)).toMatchObject([{ id: "build", status: "done" }]);
+    restored.stream({ type: "message_start" });
+    expect(restored.events.at(-1)).toMatchObject({ type: "status", status: "working", continuation: true });
+  });
+
   test("keeps background agents running after a restored foreground result", () => {
     const old = harness();
     old.feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "child", name: "Agent", input: { description: "Background task" } }] } });

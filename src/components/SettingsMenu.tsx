@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { AutomaticApprovalDialog } from "./AutomaticApprovalDialog";
 import { automaticApprovalDeadline, type AutomaticApproval } from "../lib/agents/automaticApproval";
 import { ProjectSettings, type ProjectSettingsProps } from "./ProjectSettings";
+import { AiSettings } from "./AiSettings";
 import { UsagePanel } from "./UsagePanel";
 import { MobileNotificationsSettings } from "./MobileNotificationsSettings";
 import {
@@ -19,6 +20,9 @@ import { AGENTS, AGENT_IDS } from "../lib/agents/catalog";
 import type { AgentUiPreferences } from "../lib/agents/uiPreferences";
 import type { CodexCapacityReplySettings } from "../lib/agents/capacityReply";
 import type { Channel } from "../lib/version";
+import { MAX_INBOX_REVIEW_MINUTES, MIN_INBOX_REVIEW_MINUTES, stepInboxMinutes } from "../lib/inbox";
+import { MAX_SLEEP_IDLE_MINUTES, MIN_SLEEP_IDLE_MINUTES, stepSleepMinutes } from "../lib/threadSleep";
+import { MAX_UNUSED_THREAD_DAYS, MIN_UNUSED_THREAD_DAYS } from "../lib/unusedThreads";
 
 interface Props {
   /** False while the settings tab exists but another tab is selected. */
@@ -38,6 +42,18 @@ interface Props {
   /** Draw Duckweed's own interface for enabled coding-agent CLIs. */
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
+  /** Minimize a thread after sending and open the next Inbox thread. */
+  advanceAfterSend: boolean;
+  /** Minutes a read thread stays in the Inbox after you leave it. */
+  inboxReviewMinutes: number;
+  /** Close threads where nothing was sent after this many idle days. */
+  closeUnusedThreads: boolean;
+  unusedThreadDays: number;
+  /** Suspend idle background agent sessions that are not running or in Inbox. */
+  sleepIdleThreads: boolean;
+  sleepIdleMinutes: number;
+  /** Replace default thread names with short names from OpenRouter. */
+  autoNameThreads: boolean;
   codexCapacityReply: CodexCapacityReplySettings;
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
@@ -58,6 +74,13 @@ interface Props {
   onDailyLimitMinutes: (minutes: number) => void;
   onToggleCustomAgentUi: (agent: AgentId) => void;
   onAgentFollowupMode: (mode: AgentFollowupMode) => void;
+  onToggleAdvanceAfterSend: () => void;
+  onInboxReviewMinutes: (minutes: number) => void;
+  onToggleCloseUnusedThreads: () => void;
+  onUnusedThreadDays: (days: number) => void;
+  onToggleSleepIdleThreads: () => void;
+  onSleepIdleMinutes: (minutes: number) => void;
+  onAutoNameThreads: (enabled: boolean) => void;
   onCodexCapacityReply: (settings: CodexCapacityReplySettings) => void;
   onAutoApproveLockedRequests: (enabled: boolean) => void;
   onAutomaticApproval: (setting: AutomaticApproval) => void;
@@ -138,6 +161,7 @@ type SettingsSection =
   | "General"
   | "Appearance"
   | "Agents"
+  | "AI"
   | "Projects"
   | "Terminal"
   | "Usage"
@@ -152,6 +176,7 @@ const lastSettingsScroll: Record<SettingsSection, number> = {
   General: 0,
   Appearance: 0,
   Agents: 0,
+  AI: 0,
   Projects: 0,
   Terminal: 0,
   Usage: 0,
@@ -174,6 +199,13 @@ export function SettingsMenu({
   openAgentCount,
   customAgentUi,
   agentFollowupMode,
+  advanceAfterSend,
+  inboxReviewMinutes,
+  closeUnusedThreads,
+  unusedThreadDays,
+  sleepIdleThreads,
+  sleepIdleMinutes,
+  autoNameThreads,
   codexCapacityReply,
   autoApproveLockedRequests,
   automaticApproval,
@@ -193,6 +225,13 @@ export function SettingsMenu({
   onDailyLimitMinutes,
   onToggleCustomAgentUi,
   onAgentFollowupMode,
+  onToggleAdvanceAfterSend,
+  onInboxReviewMinutes,
+  onToggleCloseUnusedThreads,
+  onUnusedThreadDays,
+  onToggleSleepIdleThreads,
+  onSleepIdleMinutes,
+  onAutoNameThreads,
   onCodexCapacityReply,
   onAutoApproveLockedRequests,
   onAutomaticApproval,
@@ -253,6 +292,18 @@ export function SettingsMenu({
   const agentUiAgentHit = (agent: AgentId) =>
     matches(`${AGENTS[agent].label} ${AGENTS[agent].binaries.join(" ")}`);
   const automaticApprovalHit = matches("automatically allow everything automatic approvals permissions agents danger hour hours until disabled");
+  const advanceAfterSendHit = matches(
+    "move to next thread after sending enter send minimize inbox advance stay same thread",
+  );
+  const inboxReviewHit = matches(
+    "inbox read threads stay minutes timer remove leave review window pie countdown",
+  );
+  const unusedThreadsHit = matches(
+    "close unused threads automatically empty idle days never sent message cleanup inactive",
+  );
+  const sleepIdleHit = matches(
+    "suspend idle threads sleep hibernate pause background agents memory ram minutes resume",
+  );
   const capacityReplyHit = matches("codex automatic capacity reply retry message selected model is at capacity continue two seconds");
   const showAppearance =
     (section === "General" || section === "Appearance" || searching) &&
@@ -278,6 +329,7 @@ export function SettingsMenu({
   const showAgents =
     (section === "General" || section === "Agents" || searching) &&
     (agentUiHit || AGENT_IDS.some(agentUiAgentHit) || capacityReplyHit || automaticApprovalHit ||
+      advanceAfterSendHit || inboxReviewHit || unusedThreadsHit || sleepIdleHit ||
       matches(
         "active turn messages follow-up queue steer send now alt shift enter agent delivery",
       ) ||
@@ -292,9 +344,16 @@ export function SettingsMenu({
   const showUsage = section === "Usage" && !searching;
   const usageHit =
     searching && matches("usage statistics cost tokens spend quota limits agents models pricing");
+  const aiKeyHit = matches(
+    "ai artificial intelligence openrouter api key token credential store save remove secret",
+  );
+  const aiNamingHit = matches(
+    "ai name threads automatically automatic thread names titles rename generated openrouter gpt luna",
+  );
+  const showAi = (section === "General" || section === "AI" || searching) && (aiKeyHit || aiNamingHit);
   const showProjects = projectSettings && section === "Projects" && !searching;
   const projectsHit = projectSettings && searching && matches(
-    "projects project indexing index new folders in the background saved projects project descriptions project search search by meaning across languages multilingual semantic search embeddings openrouter api key qwen",
+    "projects project indexing index new folders in the background saved projects project descriptions project search search by meaning across languages multilingual semantic search embeddings openrouter qwen",
   );
   const showWellbeing =
     (section === "Wellbeing" || searching) &&
@@ -304,7 +363,7 @@ export function SettingsMenu({
         "automatic approvals unattended agents permission requests risk damage destructive",
       ));
   const sections: SettingsSection[] = [
-    "General", "Appearance", "Agents", "Projects", "Terminal", "Usage", "Wellbeing", "About",
+    "General", "Appearance", "Agents", "AI", "Projects", "Terminal", "Usage", "Wellbeing", "About",
   ];
   const visibleTitle = searching ? "Search results" : section;
 
@@ -448,14 +507,14 @@ export function SettingsMenu({
               >
                 <span className="settings-copy">
                   <strong>Project indexing and search</strong>
-                  <span>Background descriptions, multilingual search and OpenRouter API key</span>
+                  <span>Background descriptions and multilingual search</span>
                 </span>
                 <small className="settings-value">Open</small>
               </button>
             </section>
           )}
 
-          {showProjects && <ProjectSettings {...projectSettings} />}
+          {showProjects && <ProjectSettings {...projectSettings} onOpenAi={() => setSection("AI")} />}
 
           {showWellbeing && (
             <>
@@ -700,6 +759,142 @@ export function SettingsMenu({
                   </select>
                 </label>
               )}
+              {advanceAfterSendHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={advanceAfterSend}
+                  onClick={onToggleAdvanceAfterSend}
+                >
+                  <span className="settings-copy">
+                    <strong>Move to next thread after sending</strong>
+                    <span>
+                      {advanceAfterSend
+                        ? "Pressing Enter minimizes the thread and opens the next one in your Inbox"
+                        : "Pressing Enter sends the message and keeps you in the same thread"}
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={advanceAfterSend} />
+                </button>
+              )}
+              {inboxReviewHit && (
+                <div className="settings-row">
+                  <span className="settings-copy">
+                    <strong>Keep read threads in Inbox</strong>
+                    <span>
+                      After you leave a read thread, a timer shows how long it stays before
+                      leaving the Inbox
+                    </span>
+                  </span>
+                  <div className="settings-stepper wellbeing-stepper">
+                    <button
+                      type="button"
+                      aria-label="Decrease Inbox time"
+                      disabled={inboxReviewMinutes <= MIN_INBOX_REVIEW_MINUTES}
+                      onClick={() => onInboxReviewMinutes(stepInboxMinutes(inboxReviewMinutes, -1))}
+                    >
+                      −
+                    </button>
+                    <span>{formatDailyLimit(inboxReviewMinutes)}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase Inbox time"
+                      disabled={inboxReviewMinutes >= MAX_INBOX_REVIEW_MINUTES}
+                      onClick={() => onInboxReviewMinutes(stepInboxMinutes(inboxReviewMinutes, 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+              {unusedThreadsHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={closeUnusedThreads}
+                  onClick={onToggleCloseUnusedThreads}
+                >
+                  <span className="settings-copy">
+                    <strong>Close unused threads</strong>
+                    <span>
+                      Close open threads where you never sent a message after they sit idle.
+                      Pinned, scheduled and Inbox threads stay open
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={closeUnusedThreads} />
+                </button>
+              )}
+              {unusedThreadsHit && (
+                <div className={`settings-row${closeUnusedThreads ? "" : " is-disabled"}`}>
+                  <span className="settings-copy">
+                    <strong>Unused for</strong>
+                    <span>Days without use before an empty thread closes</span>
+                  </span>
+                  <div className="settings-stepper wellbeing-stepper">
+                    <button
+                      type="button"
+                      aria-label="Decrease unused thread days"
+                      disabled={!closeUnusedThreads || unusedThreadDays <= MIN_UNUSED_THREAD_DAYS}
+                      onClick={() => onUnusedThreadDays(unusedThreadDays - 1)}
+                    >
+                      −
+                    </button>
+                    <span>{unusedThreadDays === 1 ? "1 day" : `${unusedThreadDays} days`}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase unused thread days"
+                      disabled={!closeUnusedThreads || unusedThreadDays >= MAX_UNUSED_THREAD_DAYS}
+                      onClick={() => onUnusedThreadDays(unusedThreadDays + 1)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+              {sleepIdleHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={sleepIdleThreads}
+                  onClick={onToggleSleepIdleThreads}
+                >
+                  <span className="settings-copy">
+                    <strong>Suspend idle threads</strong>
+                    <span>
+                      Pause idle background agent sessions that are not running or in your Inbox
+                      to save memory. Clicking a thread resumes it automatically
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={sleepIdleThreads} />
+                </button>
+              )}
+              {sleepIdleHit && (
+                <div className={`settings-row${sleepIdleThreads ? "" : " is-disabled"}`}>
+                  <span className="settings-copy">
+                    <strong>Suspend after</strong>
+                    <span>Minutes of inactivity before an idle background agent pauses</span>
+                  </span>
+                  <div className="settings-stepper wellbeing-stepper">
+                    <button
+                      type="button"
+                      aria-label="Decrease suspend idle minutes"
+                      disabled={!sleepIdleThreads || sleepIdleMinutes <= MIN_SLEEP_IDLE_MINUTES}
+                      onClick={() => onSleepIdleMinutes(stepSleepMinutes(sleepIdleMinutes, -1))}
+                    >
+                      −
+                    </button>
+                    <span>{formatDailyLimit(sleepIdleMinutes)}</span>
+                    <button
+                      type="button"
+                      aria-label="Increase suspend idle minutes"
+                      disabled={!sleepIdleThreads || sleepIdleMinutes >= MAX_SLEEP_IDLE_MINUTES}
+                      onClick={() => onSleepIdleMinutes(stepSleepMinutes(sleepIdleMinutes, 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
               {automaticApprovalHit && (
                 <button type="button" className="settings-row settings-action"
                   aria-pressed={automaticApproval !== null}
@@ -764,6 +959,17 @@ export function SettingsMenu({
               "mobile notifications android companion phone pair qr apk encrypted response project",
             ) && <MobileNotificationsSettings channel={updateChannel} />}
             </>
+          )}
+
+          {showAi && (
+            <AiSettings
+              autoNameThreads={autoNameThreads}
+              onAutoNameThreads={onAutoNameThreads}
+              // Saving a key has always turned on search by meaning as well.
+              onKeySaved={() => projectSettings?.onSemantic(true)}
+              showKey={aiKeyHit}
+              showNaming={aiNamingHit}
+            />
           )}
 
           {showTerminal && (
@@ -886,6 +1092,7 @@ export function SettingsMenu({
 
           {!showAppearance &&
             !showAgents &&
+            !showAi &&
             !showTerminal &&
             !showAbout &&
             !showUsage &&

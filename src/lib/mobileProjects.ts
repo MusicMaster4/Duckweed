@@ -21,6 +21,12 @@ export function mobileProjectIdForPath(path: string): string {
   return id;
 }
 
+/**
+ * A phone asks for a quick terminal with this id. The desktop resolves it to
+ * its own experiments folder, so the phone never needs to know that path.
+ */
+export const MOBILE_QUICK_TERMINAL_PROJECT_ID = "quick-terminal";
+
 export function mobileProjectId(tab: Pick<Tab, "id" | "project">): string {
   return tab.project?.path ? mobileProjectIdForPath(tab.project.path) : tab.id;
 }

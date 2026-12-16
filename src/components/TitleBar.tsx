@@ -78,6 +78,7 @@ export function TitleBar({
           <button
             type="button"
             className={`win-btn settings-trigger ${settingsActive ? "is-open" : ""}`}
+            data-tour="settings"
             title="Settings"
             aria-label="Settings"
             aria-pressed={settingsActive}

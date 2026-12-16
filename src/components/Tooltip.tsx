@@ -17,6 +17,20 @@ const MARGIN = 8;
 const DELAY_MS = 320;
 const TOOLTIP_OPEN_EVENT = "duckweed:tooltip-open";
 
+/**
+ * Focus only opens a tip when it came from the keyboard. A click focuses its
+ * button right after the pointerdown that dismissed the tip, and reopening it
+ * there would leave the bubble covering whatever the click just opened.
+ */
+function keyboardFocused(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  try {
+    return target.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
 interface TipContent {
   title: string;
   detail?: string;
@@ -160,7 +174,9 @@ export function Tooltip({ title, detail, shortcut, children }: Props) {
         onPointerDown={hide}
         // Keyboard users get it without the hover delay, since they cannot
         // hover to discover it in the first place.
-        onFocusCapture={() => show(true)}
+        onFocusCapture={(event) => {
+          if (keyboardFocused(event.target)) show(true);
+        }}
         onBlurCapture={hide}
       >
         {children}
@@ -316,7 +332,7 @@ export function NativeTitleTooltips() {
     };
     const onFocusIn = (event: FocusEvent) => {
       const node = titledElement(event.target);
-      if (node) show(node, true);
+      if (node && keyboardFocused(event.target)) show(node, true);
     };
     const onFocusOut = (event: FocusEvent) => {
       const node = active.current?.node;

@@ -29,6 +29,14 @@ class WorkspaceFilterTest {
         ))))
     }
 
+    @Test fun agentThatResumesOnItsOwnMovesFromInboxToRunning() {
+        val working = target.copy(terminal = terminal.copy(status = "working", inbox = true))
+        assertFalse(WorkspaceFilter.inInbox(working))
+        assertFalse(WorkspaceFilter.inInbox(working.copy(terminal = working.terminal.copy(status = "starting"))))
+        assertTrue(WorkspaceFilter.conversation(working, "", ConversationFilter.RUNNING))
+        assertTrue(WorkspaceFilter.inInbox(working.copy(terminal = working.terminal.copy(status = "idle"))))
+    }
+
     @Test fun searchCombinesFolderBranchAliasAndProviderWithStatusFilters() {
         val running = target.copy(projectPath = "C:/tools/lake", projectBranch = "feature/notifications",
             terminal = terminal.copy(status = "starting", scheduled = """{"at":10}"""))

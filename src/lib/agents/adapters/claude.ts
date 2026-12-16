@@ -610,6 +610,10 @@ export function createClaudeAdapter(): AgentAdapter {
   const backgroundAgentCallByTaskId = new Map<string, string>();
   /** Async launch results are acknowledgements, not completed Agent calls. */
   const backgroundAgents = new Map<string, ToolStatus>();
+  // Unlike a delegated agent, a shell job can outlive a completed foreground
+  // turn. Track it independently so the reply reaches the Inbox immediately.
+  const shellTasks = new Map<string, AgentRuntimeTask>();
+  let foregroundReturned = false;
   /** Root tool calls waiting for a tool_result; settled on turn end or interrupt. */
   const openSyncTools = new Set<string>();
   let latestWorkflowCallId: string | null = null;
@@ -958,6 +962,23 @@ export function createClaudeAdapter(): AgentAdapter {
     });
   }
 
+  function startShellTask(taskId: string, title: string | null, ctx: AdapterContext) {
+    // The launch result can arrive after task_notification, or be repeated.
+    if (shellTasks.has(taskId)) return;
+    shellTasks.set(taskId, {
+      id: taskId, kind: "terminal", status: "running",
+      title: title ? oneLine(title, 100) : "Background command",
+    });
+    emitRuntimeTasks(ctx);
+  }
+
+  function finishShellTask(taskId: string, status: "done" | "error" | "stopped", ctx: AdapterContext) {
+    const task = shellTasks.get(taskId);
+    if (task && task.status !== "running") return;
+    shellTasks.set(taskId, { id: taskId, kind: "terminal", title: "Background command", ...task, status });
+    emitRuntimeTasks(ctx);
+  }
+
   function runtimeTaskRows(): AgentRuntimeTask[] {
     const tasks: AgentRuntimeTask[] = [...tasksFor(ROOT_TASK_SCOPE).values()].map((task) => ({
       id: `task:${task.id}`,
@@ -981,6 +1002,7 @@ export function createClaudeAdapter(): AgentAdapter {
         detail: workflow.summary || undefined,
       });
     }
+    tasks.push(...shellTasks.values());
     return tasks;
   }
 
@@ -1227,13 +1249,23 @@ export function createClaudeAdapter(): AgentAdapter {
     });
   }
 
+  // The CLI can start another response on its own. It may omit both the
+  // streaming prelude and a second result, leaving end_turn as the only end.
+  function resumeForeground(ctx: AdapterContext) {
+    if (!foregroundReturned || interruptRequested) return;
+    foregroundReturned = false;
+    turnResultPending = true;
+    ctx.emit({ type: "status", status: "working", continuation: true });
+  }
+
   function handleStreamEvent(event: Record<string, unknown>, ctx: AdapterContext) {
     const type = asString(event.type);
 
     if (type === "message_start") {
       messageSeq += 1;
       blocks.clear();
-      ctx.emit({ type: "status", status: "working" });
+      if (foregroundReturned) resumeForeground(ctx);
+      else ctx.emit({ type: "status", status: "working" });
       return;
     }
 
@@ -1395,6 +1427,7 @@ export function createClaudeAdapter(): AgentAdapter {
         goalResponsePending = false;
       }
     }
+    resumeForeground(ctx);
     const fallbackMessageId = asString(message.id) ?? nextSettledMessageId();
     // The settled message can omit thinking blocks that were present in the
     // raw stream. Match text by its ordinal among text blocks, not by the
@@ -1454,6 +1487,7 @@ export function createClaudeAdapter(): AgentAdapter {
       asString(message.stop_reason) === "end_turn"
     ) {
       turnResultPending = false;
+      foregroundReturned = true;
       settleRunningWork(ctx, "done", false);
       ctx.emit({ type: "turn-end" });
     }
@@ -1631,6 +1665,20 @@ export function createClaudeAdapter(): AgentAdapter {
         }
         continue;
       }
+      if (!failed && known && toolKind(known.name) === "execute") {
+        const taskId = asString(resultRecord?.backgroundTaskId) ??
+          asString(resultRecord?.background_task_id) ??
+          /^Command running in background with ID:\s*([\w-]+)/i.exec(output.trim())?.[1];
+        if (taskId) startShellTask(taskId, null, ctx);
+      }
+      if (!failed && known?.name.toLowerCase() === "taskoutput") {
+        const task = asRecord(resultRecord?.task);
+        const id = asString(task?.task_id) ?? asString(task?.taskId);
+        const status = asString(task?.status);
+        if (id && shellTasks.has(id) && (status === "completed" || status === "failed" || status === "stopped")) {
+          finishShellTask(id, status === "completed" ? "done" : status === "failed" ? "error" : "stopped", ctx);
+        }
+      }
       if (!failed && known && known.name.toLowerCase() === "taskstop") {
         const stoppedId =
           asString(resultRecord?.task_id) ??
@@ -1638,6 +1686,7 @@ export function createClaudeAdapter(): AgentAdapter {
           asString(resultRecord?.agent_id) ??
           asString(resultRecord?.agentId);
         if (stoppedId) {
+          if (shellTasks.has(stoppedId)) finishShellTask(stoppedId, "stopped", ctx);
           const stoppedAgentCallId = backgroundAgentCallByTaskId.get(stoppedId);
           if (stoppedAgentCallId) {
             backgroundAgents.set(stoppedAgentCallId, "error");
@@ -1727,6 +1776,12 @@ export function createClaudeAdapter(): AgentAdapter {
     notification: NonNullable<ReturnType<typeof taskNotification>>,
     ctx: AdapterContext,
   ): void {
+    if (shellTasks.has(notification.taskId) ||
+        (notification.toolUseId && toolKind(tools.get(notification.toolUseId)?.name ?? "") === "execute")) {
+      const status = notification.status === "completed" ? "done" : notification.status === "failed" ? "error" : "stopped";
+      finishShellTask(notification.taskId, status, ctx);
+      return;
+    }
     const agentCallId = backgroundAgentCallByTaskId.get(notification.taskId) ??
       (notification.toolUseId && toolKind(tools.get(notification.toolUseId)?.name ?? "") === "task"
         ? notification.toolUseId : undefined);
@@ -1822,7 +1877,10 @@ export function createClaudeAdapter(): AgentAdapter {
         }
       } else if (taskId) {
         const callId = backgroundAgentCallByTaskId.get(taskId) ?? toolUseId;
-        if (callId && toolKind(tools.get(callId)?.name ?? "") === "task") {
+        if (frame.task_type === "local_bash" || frame.task_type === "local_shell" ||
+            (callId && toolKind(tools.get(callId)?.name ?? "") === "execute")) {
+          startShellTask(taskId, asString(frame.description), ctx);
+        } else if (callId && toolKind(tools.get(callId)?.name ?? "") === "task") {
           backgroundAgentCallByTaskId.set(taskId, callId);
           const status = backgroundAgents.get(callId);
           // `SendMessage` resumes a finished agent under its original task id.
@@ -1961,6 +2019,7 @@ export function createClaudeAdapter(): AgentAdapter {
       return;
     }
     const failed = frame.is_error === true || interruptRequested;
+    foregroundReturned = !failed;
     settleRunningWork(ctx, failed ? "error" : "done", failed);
     turnResultPending = false;
     ctx.emit({ type: "turn-end" });
@@ -2419,6 +2478,7 @@ export function createClaudeAdapter(): AgentAdapter {
       taskUpdateUndo: [...taskUpdateUndo].map(([id, undo]) => [id, { scope: undo.scope, tasks: [...undo.tasks] }] as const),
       workflowsByCallId: [...workflowsByCallId], workflowCallByTaskId: [...workflowCallByTaskId],
       backgroundAgentCallByTaskId: [...backgroundAgentCallByTaskId], backgroundAgents: [...backgroundAgents],
+      shellTasks: [...shellTasks], foregroundReturned,
       latestWorkflowCallId, goalToolUndo: [...goalToolUndo], turnResultPending, interruptRequested,
       messageSeq, settledMessageSeq, controlSeq, initializeRequestId, lateInitializeId, initializedAt,
       catalogRequest, catalog, activeModel,
@@ -2445,6 +2505,8 @@ export function createClaudeAdapter(): AgentAdapter {
       load(taskUpdateUndo, saved.taskUpdateUndo.map(([id, undo]) => [id, { scope: undo.scope, tasks: new Map(undo.tasks) }] as const));
       load(workflowsByCallId, saved.workflowsByCallId); load(workflowCallByTaskId, saved.workflowCallByTaskId);
       load(backgroundAgentCallByTaskId, saved.backgroundAgentCallByTaskId); load(backgroundAgents, saved.backgroundAgents);
+      load(shellTasks, saved.shellTasks ?? []);
+      foregroundReturned = saved.foregroundReturned ?? false;
       load(goalToolUndo, saved.goalToolUndo); load(pendingPermissions, saved.pendingPermissions);
       load(pendingModelChanges, saved.pendingModelChanges); load(pendingAccessChanges, saved.pendingAccessChanges);
       load(pendingSideQuestions, saved.pendingSideQuestions);
@@ -2488,6 +2550,7 @@ export function createClaudeAdapter(): AgentAdapter {
     checkpoint,
     restore,
     adoptTranscript,
+    canResume: () => true,
     endsOnStdinClose: true,
     // Background agents live inside the CLI. `--resume` does not revive them.
     backgroundWorkEndsWithProcess: true,
@@ -2586,6 +2649,7 @@ export function createClaudeAdapter(): AgentAdapter {
 
     prompt: (prompt, ctx) => {
       seenTurnErrors.clear();
+      foregroundReturned = false;
       turnResultPending = false;
       healedHeldTurn = false;
       interruptRequested = false;

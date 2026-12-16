@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  deliverDueSends, deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination,
+  completionLabel, completionTargets, deliverDueSends, deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination,
   matchesScheduleDestination, scheduleDestination, triggerScheduledSends, validRepeat, type ScheduledSend,
 } from "./scheduledSend";
 
@@ -92,6 +92,37 @@ describe("recurring agent messages", () => {
 
 describe("completion schedules", () => {
   const send = { targetTermId: "target", targetLabel: "Codex" };
+
+  test("groups wait for every distinct target in any order and deliver only once", () => {
+    const targets = ["a", "b", "c"].map(id => ({ targetTermId: id, targetLabel: id.toUpperCase() }));
+    const destination = scheduleDestination({ agent: "codex", sessionId: "source" });
+    let pending = new Map<string, ScheduledSend>([
+      ["group", { targets, destination }], ["single", targets[1]],
+    ]);
+    const delivered: string[] = [];
+    const finish = (id: string) => {
+      pending = triggerScheduledSends(pending, id);
+      deliverTriggeredSends(pending, false, () => true, source => {
+        delivered.push(source);
+        pending.delete(source);
+      });
+    };
+
+    finish("b");
+    expect(delivered).toEqual(["single"]);
+    expect(completionLabel(pending.get("group")!)).toBe("2 agents");
+    expect(completionTargets(pending.get("group")!)).toEqual([targets[0], targets[2]]);
+    expect(triggerScheduledSends(pending, "b")).toBe(pending);
+    finish("unrelated");
+    finish("c");
+    expect(completionLabel(pending.get("group")!)).toBe("A");
+    expect(pending.get("group")?.destination).toEqual(destination);
+    expect(delivered).toEqual(["single"]);
+    finish("a");
+    finish("a");
+    expect(delivered).toEqual(["single", "group"]);
+    expect(targets).toHaveLength(3);
+  });
 
   test("a delayed retry does not fire another message scheduled after that completion", () => {
     let pending = triggerScheduledSends(new Map<string, ScheduledSend>([["first", send]]), "target");

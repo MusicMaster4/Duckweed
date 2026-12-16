@@ -276,12 +276,14 @@ export function AgentControls({
           kind="access"
           label={accessLabel}
           title={
-            accessMode === "default"
-              ? "Access: inherit the agent's own configuration"
-              : `Access: ${accessLabel}`
+            session.status === "starting"
+              ? `Starting ${session.label}...`
+              : accessMode === "default"
+                ? "Access: inherit the agent's own configuration"
+                : `Access: ${accessLabel}`
           }
           open={menu === "access"}
-          interactive={!ended}
+          interactive={!ended && session.status !== "starting"}
           pending={false}
           onToggle={() => setMenu((current) => (current === "access" ? null : "access"))}
         />

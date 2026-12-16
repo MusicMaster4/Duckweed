@@ -584,6 +584,17 @@ pub fn write_file(path: &str, content: String) -> Result<(), String> {
     std::fs::write(file, content.as_bytes()).map_err(|e| format!("could not write `{path}`: {e}"))
 }
 
+/// Initialize a missing file without replacing anything created since the scan.
+pub fn create_file_if_missing(path: &str, content: String) -> Result<(), String> {
+    match std::fs::File::create_new(path) {
+        Ok(mut file) => file
+            .write_all(content.as_bytes())
+            .map_err(|e| format!("could not write '{path}': {e}")),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(format!("could not create '{path}': {error}")),
+    }
+}
+
 /// Resolve an agent-requested file against a workspace after following every
 /// symlink/junction in the existing portion of the path. A lexical prefix is
 /// not sufficient here: `workspace/link/file` may actually live outside the
@@ -652,6 +663,20 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("duckweed-{label}-{unique}"))
+    }
+
+    #[test]
+    fn creating_context_preserves_existing_files_and_editor_saves_still_replace_them() {
+        let root = temporary_root("context-instructions");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("AGENTS.md");
+        let path = file.to_string_lossy();
+        create_file_if_missing(&path, "original".into()).unwrap();
+        create_file_if_missing(&path, "starter".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        write_file(&path, "edited".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

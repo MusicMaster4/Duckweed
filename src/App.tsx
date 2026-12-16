@@ -1,7 +1,9 @@
 import { startMobilePromptSync } from "./lib/mobilePromptSync";
 import { mobileAgentExperience, mobileExperienceOlderItems } from "./lib/mobileExperience";
 import * as mobileAgentHistory from "./lib/agents/history";
-import { mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects } from "./lib/mobileProjects";
+import {
+  MOBILE_QUICK_TERMINAL_PROJECT_ID, mobileProjectId, mobileProjectIdForPath, mobileProjects, withRecentMobileProjects,
+} from "./lib/mobileProjects";
 import { mobileInputRoute, type MobileInput } from "./lib/mobileInput";
 import { mobileSlashCommands } from "./lib/mobileWorkspace";
 import {
@@ -23,13 +25,30 @@ import { useProjectAppearance } from "./hooks/useProjectAppearance";
 import { ProjectHome } from "./components/ProjectHome";
 import { uniqueProjectPaths } from "./lib/recentProjects";
 import { useInbox } from "./hooks/useInbox";
-import { inboxNavigation, inboxTransition, nextInboxThread, type InboxProcess } from "./lib/inbox";
+import { useThreadSleep } from "./hooks/useThreadSleep";
+import { useUnusedThreadCleanup } from "./hooks/useUnusedThreadCleanup";
+import { useThreadNaming } from "./hooks/useThreadNaming";
+import { Onboarding } from "./components/onboarding/Onboarding";
+import { Tour } from "./components/onboarding/Tour";
+import { readOnboarding, saveOnboarding } from "./lib/onboarding";
+import { isAutoTitle } from "./lib/autoThreadNames";
+import {
+  DEFAULT_SLEEP_IDLE_MINUTES,
+  DEFAULT_SLEEP_IDLE_THREADS,
+  shouldRestoreAtBoot,
+  sleepIdleMinutes as sleepIdleMinutesSetting,
+} from "./lib/threadSleep";
+import { DEFAULT_UNUSED_THREAD_DAYS, unusedThreadDays as unusedThreadDaysSetting } from "./lib/unusedThreads";
+import {
+  DEFAULT_INBOX_REVIEW_MINUTES, inboxNavigation, inboxReviewMinutes as inboxReviewMinutesSetting,
+  inboxTransition, nextInboxThread, type InboxProcess,
+} from "./lib/inbox";
 import { minimizeThread } from "./lib/minimizeThread";
 import { ThreadHeader } from "./components/ThreadHeader";
 import { WorkspaceAgentMap } from "./components/agent/subagents/WorkspaceAgentMap";
 import { ThreadSidebar } from "./components/ThreadSidebar";
 import { ThreadLauncher } from "./components/ThreadLauncher";
-import { parseAgentLaunch } from "./lib/agents/launch";
+import { parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./lib/agents/launch";
 import { ThreadIcon } from "./components/ThreadIcon";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
@@ -59,9 +78,10 @@ import * as bus from "./lib/bus";
 import * as checklist from "./lib/checklist";
 import * as powerWatch from "./lib/powerWatch";
 import type { BusyEntry } from "./lib/powerWatch";
-import { agentHasUnfinishedWork } from "./lib/agents/activity";
+import { agentHasUnfinishedWork, waitingForBackgroundWork } from "./lib/agents/activity";
 import { hasActiveSubagents } from "./lib/agents/subagents";
-import { AGENTS, AGENT_IDS } from "./lib/agents/catalog";
+import { AGENTS, AGENT_IDS, agentPresentation } from "./lib/agents/catalog";
+import { warmClaudeSettings } from "./lib/agents/claudeSettings";
 import * as agentSessions from "./lib/agents/session";
 import type { AgentId, AgentImageAttachment } from "./lib/agents/types";
 import { agentUiPreferences } from "./lib/agents/uiPreferences";
@@ -98,6 +118,7 @@ import {
   experimentsDir,
   frontendReady,
   agentAutomaticApproval,
+  agentProcLiveIds,
   listShells,
   mobileAckCommand,
   mobileCancelCompletion,
@@ -109,6 +130,7 @@ import {
   mobileSendWorkspace,
   mobileStatus,
   portsList,
+  processesList,
   powerAction,
   projectInfo,
   shellIntegrationSet,
@@ -124,21 +146,14 @@ import {
 } from "./lib/ipc";
 import { cKeyAction, isFullscreenHotkey } from "./lib/platform";
 import { findLeaf, leaf, leaves, uid } from "./lib/layout";
-import {
-  captureLayout,
-  getDefaultLayout,
-  templateCommands,
-  instantiateLayout,
-  type LayoutDraft,
-  type LayoutTemplate,
-} from "./lib/layouts";
 import { tabColorHex } from "./lib/tabColors";
 import { toggleFullscreen } from "./lib/window";
 import { DEFAULT_TOOLS_WIDTH, load, pushRecent, rehydrate, save } from "./lib/persist";
 import { flushDurableStorage } from "./lib/durableStorage";
 import { workspaceRecovery } from "./lib/workspaceRecovery";
 import {
-  deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination, matchesScheduleDestination,
+  completionLabel, completionTargets, deliverDueMessageQueues, deliverTriggeredSends,
+  matchesRepeatDestination, matchesScheduleDestination,
   scheduleDestination, triggerScheduledSends, validRepeat,
 } from "./lib/scheduledSend";
 import {
@@ -206,6 +221,11 @@ function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+function isAgentWorking(termId: string): boolean {
+  const agent = agentSessions.get(termId);
+  return agent ? agentHasUnfinishedWork(agent.status, agent.items) : terminals.hasPendingAgentTurn(termId);
+}
+
 function hasSendablePayload(text: string, images: readonly AgentImageAttachment[]): boolean {
   return text.trim().length > 0 || images.length > 0;
 }
@@ -247,21 +267,21 @@ function isEmptyWorkspace(tabs: Tab[]) {
     !workspaceRecovery.get(term)?.agent;
 }
 
-function isAutoTitle(tab: Tab): boolean {
-  return /^Terminal \d+$/.test(tab.title) || tab.title === tab.project?.name;
+function bareThreadName(tab: Tab, term: string) {
+  const session = agentSessions.get(term) ?? agentSessions.hibernatedState(term);
+  const meta = terminals.getMeta(term);
+  const saved = !meta && !session ? workspaceRecovery.get(term) : undefined;
+  return threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
+    session?.label ?? meta?.agent, meta?.shellLabel || saved?.shell || undefined);
 }
 
 function threadName(tab: Tab, term: string) {
-  const session = agentSessions.get(term);
-  const meta = terminals.getMeta(term);
-  const title = threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
-    session?.label ?? meta?.agent, meta?.shellLabel);
+  const title = bareThreadName(tab, term);
   return tab.project ? tab.project.name + " / " + title : title;
 }
 
 function boot() {
   const saved = load();
-  const startupSpawns = new Map<string, SpawnOpts>();
   if (saved && saved.tabs.length > 0) {
     const tabs: Tab[] = saved.tabs.map((entry, i) => {
       const root = rehydrate(entry.root);
@@ -280,23 +300,6 @@ function boot() {
       };
     });
     const index = Math.min(Math.max(0, saved.activeTabIndex), tabs.length - 1);
-    const startupLayout = getDefaultLayout();
-    const startupTab = tabs[index];
-    // A template can seed a legacy layout-only save, but must never replace
-    // recoverable panes, drafts or schedules.
-    if (startupLayout && startupTab.root.kind === "leaf" && startupTab.project &&
-        !leaves(startupTab.root).some((node) => workspaceRecovery.get(node.term))) {
-      const root = instantiateLayout(startupLayout.root, (command) => {
-        const term = terminals.newTermId();
-        startupSpawns.set(term, {
-          cwd: startupTab.project?.path ?? null,
-          shell: saved.shell,
-          command: command.trim() || null,
-        });
-        return leaf(term);
-      });
-      tabs[index] = { ...startupTab, root, activeLeaf: leaves(root)[0].id, zoomedLeaf: null };
-    }
     return {
       tabs: flattenThreads(tabs, term => workspaceRecovery.get(term)?.title),
       activeTabId: tabs[index].id,
@@ -310,6 +313,13 @@ function boot() {
       tintWorkspaceWithTabColor: saved.tintWorkspaceWithTabColor,
       customAgentUi: saved.customAgentUi,
       agentFollowupMode: saved.agentFollowupMode,
+      advanceAfterSend: saved.advanceAfterSend,
+      inboxReviewMinutes: saved.inboxReviewMinutes,
+      closeUnusedThreads: saved.closeUnusedThreads,
+      unusedThreadDays: saved.unusedThreadDays,
+      sleepIdleThreads: saved.sleepIdleThreads,
+      sleepIdleMinutes: saved.sleepIdleMinutes,
+      autoNameThreads: saved.autoNameThreads,
       codexCapacityReply: saved.codexCapacityReply,
       autoApproveLockedRequests: saved.autoApproveLockedRequests,
       automaticApproval: saved.automaticApproval,
@@ -317,7 +327,6 @@ function boot() {
       confirmCloseRunning: saved.confirmCloseRunning,
       toolsOpen: saved.toolsOpen,
       toolsWidth: saved.toolsWidth,
-      startupSpawns,
     };
   }
   const term = terminals.newTermId();
@@ -343,6 +352,13 @@ function boot() {
     tintWorkspaceWithTabColor: false,
     customAgentUi: agentUiPreferences(),
     agentFollowupMode: "queue" as const,
+    advanceAfterSend: true,
+    inboxReviewMinutes: DEFAULT_INBOX_REVIEW_MINUTES,
+    closeUnusedThreads: true,
+    unusedThreadDays: DEFAULT_UNUSED_THREAD_DAYS,
+    sleepIdleThreads: DEFAULT_SLEEP_IDLE_THREADS,
+    sleepIdleMinutes: DEFAULT_SLEEP_IDLE_MINUTES,
+    autoNameThreads: false,
     codexCapacityReply: codexCapacityReplySettings(),
     autoApproveLockedRequests: false,
     automaticApproval: automaticApprovalSetting(),
@@ -350,7 +366,6 @@ function boot() {
     confirmCloseRunning: true,
     toolsOpen: false,
     toolsWidth: DEFAULT_TOOLS_WIDTH,
-    startupSpawns,
   };
 }
 
@@ -393,6 +408,24 @@ export default function App() {
   );
   const [customAgentUi, setCustomAgentUi] = useState(initial.customAgentUi);
   const [agentFollowupMode, setAgentFollowupMode] = useState(initial.agentFollowupMode);
+  const [advanceAfterSend, setAdvanceAfterSend] = useState(initial.advanceAfterSend);
+  const advanceAfterSendRef = useRef(advanceAfterSend);
+  advanceAfterSendRef.current = advanceAfterSend;
+  const [inboxReviewMinutes, setInboxReviewMinutes] = useState(initial.inboxReviewMinutes);
+  const [closeUnusedThreads, setCloseUnusedThreads] = useState(initial.closeUnusedThreads);
+  const [unusedThreadDays, setUnusedThreadDays] = useState(initial.unusedThreadDays);
+  const [sleepIdleThreads, setSleepIdleThreads] = useState(initial.sleepIdleThreads);
+  const sleepIdleThreadsRef = useRef(sleepIdleThreads);
+  sleepIdleThreadsRef.current = sleepIdleThreads;
+  const [sleepIdleMinutes, setSleepIdleMinutes] = useState(initial.sleepIdleMinutes);
+  const listeningPortOwnersRef = useRef(new Set<string>());
+  /** Opt-in OpenRouter thread names. Settings > AI and onboarding set this. */
+  const [autoNameThreads, setAutoNameThreads] = useState(initial.autoNameThreads);
+  useThreadNaming(autoNameThreads, tabs, setTabs);
+  /** First-run welcome screens, then the optional interface tour. */
+  const [onboarding, setOnboarding] = useState(readOnboarding);
+  const [tourOpen, setTourOpen] = useState(false);
+  const toolsBeforeTour = useRef<boolean | null>(null);
   const [codexCapacityReply, setCodexCapacityReply] = useState(initial.codexCapacityReply);
   const [autoApproveLockedRequests, setAutoApproveLockedRequests] = useState(
     initial.autoApproveLockedRequests,
@@ -425,17 +458,25 @@ export default function App() {
   const navigationVersion = useRef(0);
   const opening = useRef(false);
   const [openingProject, setOpeningProject] = useState(false);
+  const [lastSentLaunch, setLastSentLaunch] = useState<AgentLaunch | null>(null);
+  const projectLaunch = lastSentLaunch && customAgentUi[lastSentLaunch.agent] && agentSessions.isAvailable(lastSentLaunch)
+    ? lastSentLaunch : null;
   const [threadError, setThreadError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsActive, setSettingsActive] = useState(false);
-  const [changesOpen, setChangesOpen] = useState(false);
+  // A review opened from Worktrees is scoped to its source repository. The
+  // normal changes shortcut follows the active project when switching tabs.
+  const [reviewTarget, setReviewTarget] = useState<"active" | {
+    source: string;
+    checkout: ProjectInfo;
+  } | null>(null);
   const showProjects = useCallback(() => {
     navigationVersion.current++;
     if (homeRef.current) document.querySelector<HTMLInputElement>(".project-home-search input")?.select();
     terminals.clearAllBlockSelections();
     homeRef.current = true;
     setHome(true);
-    setChangesOpen(false);
+    setReviewTarget(null);
     setThreadError(null);
   }, []);
   const showThread = useCallback((id: string) => {
@@ -463,17 +504,22 @@ export default function App() {
   const [completionFlashes, setCompletionFlashes] = useState<Map<string, CompletionFlash>>(
     () => new Map(),
   );
+  const [backgroundWaits, setBackgroundWaits] = useState(() => new Set<string>());
   const [workingAgentTermIds, setWorkingAgentTermIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [highlightedAgentTermId, setHighlightedAgentTermId] = useState<string | null>(null);
   const [openAgentCount, setOpenAgentCount] = useState(0);
   const [scheduledSends, setScheduledSends] = useState<Map<string, ScheduledSend>>(
-    () => new Map(initial.tabs.flatMap((tab) => leaves(tab.root).flatMap((node) => {
-      const send = workspaceRecovery.get(node.term)?.scheduled;
-      const targetExists = initial.tabs.some((owner) => leaves(owner.root).some((pane) => pane.term === send?.targetTermId));
-      return send && targetExists ? [[node.term, send] as const] : [];
-    }))),
+    () => {
+      const terms = new Set(initial.tabs.flatMap(tab => leaves(tab.root).map(node => node.term)));
+      const restored = new Map<string, ScheduledSend>();
+      for (const term of terms) {
+        const send = workspaceRecovery.get(term)?.scheduled;
+        if (send && completionTargets(send).every(target => terms.has(target.targetTermId))) restored.set(term, send);
+      }
+      return restored;
+    },
   );
   const [timedSends, setTimedSends] = useState<Map<string, TimedSend[]>>(
     () => new Map(initial.tabs.flatMap((tab) => leaves(tab.root).flatMap((node) => {
@@ -533,11 +579,13 @@ export default function App() {
   const lastProject = useRef<string | null>(initial.lastProject);
 
   /** Spawn parameters for terminals that have not been created yet. */
-  const spawnOpts = useRef(new Map<string, SpawnOpts>(initial.startupSpawns));
+  const spawnOpts = useRef(new Map<string, SpawnOpts>());
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const activeNode = activeTab && findLeaf(activeTab.root, activeTab.activeLeaf);
   const activeTerm = activeNode?.term ?? null;
+  const activeTermRef = useRef<string | null>(activeTerm);
+  activeTermRef.current = activeTerm;
   const termIds = useMemo(
     () => tabs.flatMap((tab) => leaves(tab.root).map((node) => node.term)),
     [tabs],
@@ -547,7 +595,7 @@ export default function App() {
   const {
     reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
     mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
-  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds);
+  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000, backgroundWaits);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -574,8 +622,19 @@ export default function App() {
     [...projectPins, ...recents, ...openPaths],
   ), [projectPins, recents, openPaths]);
   const appearance = useProjectAppearance(tabs);
+  // Forget folders that stayed missing for a week. A folder with an open
+  // thread stays until that thread closes.
+  const forgetMissingProjects = useCallback((paths: string[]) => {
+    const gone = new Set(paths.map(projectKey).filter(key => !openKeys.has(key)));
+    if (!gone.size) return;
+    const keep = (list: string[]) => list.some(item => gone.has(projectKey(item)))
+      ? list.filter(item => !gone.has(projectKey(item))) : list;
+    setRecents(keep);
+    setProjectPins(keep);
+  }, [openKeys]);
   const { catalog, settings: projectSettings, check: checkProjects } = useProjectCatalog(
     projectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
+    forgetMissingProjects,
   );
   const [colors, changeColor] = useProjectColors(tabs, projectPaths);
   const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);
@@ -603,13 +662,15 @@ export default function App() {
     try { localStorage.setItem(projectPinsKey, JSON.stringify(projectPins)); }
     catch { /* Still retain pins for this window. */ }
   }, [projectPins]);
-  const toolStats = useMemo(
-    () => ({
-      threads: tabs.length,
-      projects: new Set(
-        tabs.map((tab) => tab.project?.path).filter((path): path is string => Boolean(path)),
-      ).size,
-    }),
+  const worktreeThreads = useMemo(
+    () => tabs.flatMap((tab) => tab.project
+      ? [{
+          id: tab.id,
+          // The card already names the folder, so the project prefix is noise.
+          title: tab.root.kind === "leaf" ? bareThreadName(tab, tab.root.term) : tab.title,
+          path: tab.project.path,
+        }]
+      : []),
     [tabs],
   );
   const searchProjects = useMemo<ProjectSearchTarget[]>(() => {
@@ -624,7 +685,7 @@ export default function App() {
   const portOwnerNames = useMemo(() => {
     const names = new Map<string, string>();
     if (!activeTab) return names;
-    for (const { term } of leaves(activeTab.root)) names.set(term, threadName(activeTab, term));
+    for (const { term } of leaves(activeTab.root)) names.set(term, bareThreadName(activeTab, term));
     return names;
   }, [activeTab]);
   const otherPortOwners = useMemo(() => {
@@ -632,11 +693,13 @@ export default function App() {
     if (!project) return owners;
     for (const tab of tabs) {
       if (tab === activeTab || !tab.project || projectKey(tab.project.path) !== projectKey(project.path)) continue;
-      for (const { term } of leaves(tab.root)) owners.set(term, threadName(tab, term));
+      for (const { term } of leaves(tab.root)) owners.set(term, bareThreadName(tab, term));
     }
     return owners;
   }, [tabs, activeTab, project]);
   const changes = useGitChanges(project);
+  const reviewProject = reviewTarget === "active" ? project
+    : reviewTarget && reviewTarget.source === project?.path ? reviewTarget.checkout : null;
 
   const currentTab = useCallback(
     () => tabsRef.current.find((t) => t.id === activeTabIdRef.current) ?? tabsRef.current[0] ?? null,
@@ -707,6 +770,14 @@ export default function App() {
     dismiss(termId);
     if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
   }, [acknowledgeTerm, dismiss]);
+
+  // Undo a read by hand. The thread returns to the Inbox as unread with no
+  // review clock, and the next visit reads it again like a fresh completion.
+  const markUnread = useCallback((termId: string) => {
+    readCompletionSeqsRef.current.delete(termId);
+    dismiss(termId);
+    updateUnread(new Set(unreadTermIdsRef.current).add(termId));
+  }, [dismiss, updateUnread]);
 
   const acknowledgeTermFromMobile = useCallback((termId: string, completionSeq: number | null) => {
     const meta = terminals.getMeta(termId);
@@ -847,6 +918,10 @@ export default function App() {
     return { cwd: owner?.project?.path ?? null, shell: shellRef.current, command: null };
   }, []);
 
+  const wakeTerm = useCallback((term: string) => {
+    return terminals.wake(term, spawnFor(term));
+  }, [spawnFor]);
+
   const releaseTerm = useCallback((term: string) => {
     terminals.dispose(term);
     workspaceRecovery.remove(term);
@@ -872,7 +947,7 @@ export default function App() {
     const previousSchedules = scheduledSendsRef.current;
     const nextSchedules = new Map(previousSchedules);
     for (const [sourceTermId, scheduled] of previousSchedules) {
-      if (sourceTermId !== term && scheduled.targetTermId !== term) continue;
+      if (sourceTermId !== term && !completionTargets(scheduled).some(target => target.targetTermId === term)) continue;
       nextSchedules.delete(sourceTermId);
     }
     if (nextSchedules.size !== previousSchedules.size) {
@@ -895,15 +970,21 @@ export default function App() {
     clearGreetings(term);
   }, [acknowledgeTerm, dismiss]);
 
-  const scheduleSend = useCallback((termId: string, target: AgentTarget, payload?: ScheduledSend["payload"]) => {
+  const scheduleSend = useCallback((termId: string, selection: AgentTarget[], payload?: ScheduledSend["payload"]) => {
     const meta = terminals.getMeta(termId);
-    const agent = agentSessions.get(termId);
-    if (termId === target.termId || dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    const liveAgent = agentSessions.get(termId);
+    const agent = liveAgent ?? agentSessions.hibernatedState(termId);
+    const saved = !meta ? workspaceRecovery.get(termId) : undefined;
+    if (dailyLockedRef.current || (!meta && !saved) || meta?.exited || (meta?.agentUi && !agent)) return false;
     if (payload && (!agent || !hasSendablePayload(payload.text, payload.images))) return false;
-    const targetLabel = `${target.label} · ${target.detail}`;
+    if (!selection.length || selection.some(target => target.termId === termId || (!payload && !isAgentWorking(target.termId)))) return false;
+    const targets = selection.map(target => ({
+      targetTermId: target.termId, targetLabel: `${target.label} · ${target.detail}`,
+    }));
     const next = new Map(scheduledSendsRef.current);
     next.set(termId, {
-      targetTermId: target.termId, targetLabel, payload, destination: scheduleDestination(agent, meta.agent),
+      ...(targets.length === 1 ? targets[0] : { targets }),
+      payload, destination: scheduleDestination(agent, meta?.agent ?? null),
     });
     workspaceRecovery.update(termId, { scheduled: next.get(termId) });
     scheduledSendsRef.current = next;
@@ -923,10 +1004,12 @@ export default function App() {
   const scheduleTimedSend = useCallback((termId: string, send: TimedSend, original?: TimedSend): boolean => {
     if (!Number.isFinite(send.at) || send.at <= Date.now() || !validRepeat(send)) return false;
     const meta = terminals.getMeta(termId);
-    const agent = agentSessions.get(termId);
-    if (dailyLockedRef.current || !meta || meta.exited || (meta.agentUi && !agent)) return false;
+    const liveAgent = agentSessions.get(termId);
+    const agent = liveAgent ?? agentSessions.hibernatedState(termId);
+    const saved = !meta ? workspaceRecovery.get(termId) : undefined;
+    if (dailyLockedRef.current || (!meta && !saved) || meta?.exited || (meta?.agentUi && !agent)) return false;
     if (!matchesRepeatDestination(send, agent)) return false;
-    if (original && !matchesScheduleDestination(original, agent, meta.agent)) return false;
+    if (original && !matchesScheduleDestination(original, agent, meta?.agent ?? null)) return false;
     const pending = [...(timedSendsRef.current.get(termId) ?? [])];
     const index = original ? pending.indexOf(original) : pending.length;
     if (index < 0) return false;
@@ -937,7 +1020,7 @@ export default function App() {
       ...original,
       ...send,
       id: original?.id ?? crypto.randomUUID(),
-      destination: scheduleDestination(agent, meta.agent),
+      destination: scheduleDestination(agent, meta?.agent ?? null),
       text: hasCustomMessage ? (send.text ?? "") : undefined,
       images: hasCustomMessage ? images : undefined,
     };
@@ -1006,10 +1089,25 @@ export default function App() {
     let timer = 0;
     const checkDue = () => {
       const previous = timedSendsRef.current;
-      const next = deliverDueMessageQueues(previous, Date.now(), (termId, send) => {
-        if (dailyLockedRef.current || !terminals.readyForScheduledSend(termId)) return false;
-        const agent = agentSessions.get(termId);
+      const now = Date.now();
+      if (!dailyLockedRef.current) {
+        for (const [termId, messages] of previous) {
+          if (messages[0] && messages[0].at <= now + 30_000 &&
+              (!terminals.getMeta(termId) || agentSessions.isHibernated(termId)) &&
+              workspaceRecovery.get(termId)) {
+            wakeTerm(termId);
+          }
+        }
+      }
+      const next = deliverDueMessageQueues(previous, now, (termId, send) => {
+        if (dailyLockedRef.current) return false;
+        const liveAgent = agentSessions.get(termId);
         const meta = terminals.getMeta(termId);
+        if (!terminals.readyForScheduledSend(termId)) {
+          if ((!meta || (meta.agentUi && !liveAgent)) && workspaceRecovery.get(termId)) wakeTerm(termId);
+          return false;
+        }
+        const agent = liveAgent;
         if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
         if (!agent && meta?.busy && !meta.agent) return false;
         if (send.repeat && agent?.pending.length) return false;
@@ -1043,15 +1141,11 @@ export default function App() {
       document.removeEventListener("visibilitychange", checkDue);
       void offSyncTick?.then(off => off());
     };
-  }, [timedSends, sendDraftNow]);
+  }, [timedSends, sendDraftNow, wakeTerm]);
 
   const completeScheduledSendsForTarget = useCallback(
     (targetTermId: string) => {
-      const targetAgent = agentSessions.get(targetTermId);
-      const targetStillWorking = targetAgent
-        ? agentHasUnfinishedWork(targetAgent.status, targetAgent.items)
-        : terminals.hasPendingAgentTurn(targetTermId);
-      if (targetStillWorking) return;
+      if (isAgentWorking(targetTermId)) return;
 
       const previous = scheduledSendsRef.current;
       const next = triggerScheduledSends(previous, targetTermId);
@@ -1075,15 +1169,22 @@ export default function App() {
       timer = 0;
       const pending = scheduledSendsRef.current;
       const waiting = deliverTriggeredSends(pending, dailyLockedRef.current, (termId, send) => {
-        const agent = agentSessions.get(termId);
+        const liveAgent = agentSessions.get(termId);
         const meta = terminals.getMeta(termId);
+        const agent = liveAgent ?? agentSessions.hibernatedState(termId);
         if (!matchesScheduleDestination(send, agent, meta?.agent)) return "paused";
-        if (scheduledSendsRef.current.get(termId) !== send || !terminals.readyForScheduledSend(termId)) return false;
-        if (!agent && meta?.busy && !meta.agent) return false;
-        const text = send.payload?.text ?? (agent
-          ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
+        if (scheduledSendsRef.current.get(termId) !== send) return false;
+        if (!terminals.readyForScheduledSend(termId)) {
+          if (!dailyLockedRef.current && (!meta || (meta.agentUi && !liveAgent)) && workspaceRecovery.get(termId)) {
+            wakeTerm(termId);
+          }
+          return false;
+        }
+        if (!liveAgent && meta?.busy && !meta.agent) return false;
+        const text = send.payload?.text ?? (liveAgent
+          ? continuationPrompt(agentSessions.getDraft(termId), liveAgent.continuation)
           : terminals.getDraft(termId));
-        const images = send.payload?.images ?? (agent ? agentSessions.getDraftImages(termId) : []);
+        const images = send.payload?.images ?? (liveAgent ? agentSessions.getDraftImages(termId) : []);
         return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", !!send.payload);
       }, cancelSchedule);
       if (pending !== scheduledSendsRef.current) agentSessions.flushRecovery();
@@ -1104,7 +1205,7 @@ export default function App() {
       window.clearTimeout(timer);
       off.forEach(stop => stop());
     };
-  }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow]);
+  }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow, wakeTerm]);
 
   const beforeScheduledSubmit = useCallback(
     (
@@ -1119,7 +1220,7 @@ export default function App() {
 
       void confirmCloseRunning({
         title: "Send scheduled message now?",
-        message: `This terminal is scheduled to send when ${scheduled.targetLabel} finishes. Send the message now instead?`,
+        message: `This message is scheduled to send after ${completionLabel(scheduled)}. Send it now instead?`,
         confirmLabel: "Send now",
       }).then((ok) => {
         if (!ok || dailyLockedRef.current || scheduledSendsRef.current.get(termId) !== scheduled) return;
@@ -1145,7 +1246,10 @@ export default function App() {
     // Accept both current project ids and legacy tab ids. Never interpret a
     // remote id as a local path. Check the folder again if it is no longer open.
     const owner = tabsRef.current.find(tab => mobileProjectId(tab) === command.projectId || tab.id === command.projectId);
-    const path = owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
+    const quick = command.projectId === MOBILE_QUICK_TERMINAL_PROJECT_ID;
+    const path = quick
+      ? await experimentsDir().catch(() => null)
+      : owner?.project?.path ?? mobileView.current.projectPaths.find(p => mobileProjectIdForPath(p) === command.projectId);
     if (!path) return false;
     const folder = await projectInfo(path).catch(() => null);
     if (!folder || dailyLockedRef.current) return false;
@@ -1194,7 +1298,12 @@ export default function App() {
       tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === term));
     const startingRaw = (mobileRawLaunches.current.get(term) ?? 0) > Date.now();
     const route = mobileInputRoute(input, meta, !!agentSessions.get(term), known, startingRaw);
-    if (route === "wait") return "wait";
+    if (route === "wait") {
+      if (known && (!meta || (meta.agentUi && !agentSessions.isActive(term))) && workspaceRecovery.get(term)) {
+        wakeTerm(term);
+      }
+      return "wait";
+    }
     mobileRawLaunches.current.delete(term);
     if (route === "agent") {
       if (!agentSessions.submit(term, input.text, input.images, "default", { preserveDraft: true })) return "rejected";
@@ -1205,7 +1314,7 @@ export default function App() {
     } else return "rejected";
     if (!input.text.trimStart().startsWith("/")) resolveInbox(term);
     return "sent";
-  }, [resolveInbox]);
+  }, [resolveInbox, wakeTerm]);
 
   // Keep a compact remote workspace on paired phones. Structured agents send
   // conversation rows; ordinary shells and raw agent TUIs send a bounded tail
@@ -1253,20 +1362,22 @@ export default function App() {
           }),
           terminals: leaves(tab.root).flatMap((node) => {
             const meta = terminals.getMeta(node.term);
-            if (!meta) return [];
-            const session = agentSessions.get(node.term);
+            const liveSession = agentSessions.get(node.term);
+            const session = liveSession ?? agentSessions.hibernatedState(node.term);
+            const savedPane = !meta && !session ? workspaceRecovery.get(node.term) : undefined;
+            if (!meta && !session && !savedPane) return [];
             const isFocused = focusedTerms.has(node.term);
             const status = mobileTerminalStatus({
-              exited: meta.exited,
-              agent: meta.agent,
-              busy: meta.busy,
+              exited: meta?.exited ?? false,
+              agent: meta?.agent ?? null,
+              busy: meta?.busy ?? false,
               pendingAgentTurn: terminals.hasPendingAgentTurn(node.term),
               structuredStatus: session?.authenticationRequired ? "waiting" :
                 session?.status === "idle" && hasActiveSubagents(session.items)
                   ? "working"
                   : (session?.status ?? null),
             });
-            const rawAgent = meta.agent
+            const rawAgent = meta?.agent
               ? meta.agent.charAt(0).toUpperCase() + meta.agent.slice(1)
               : null;
             const conversationSource: Array<{
@@ -1327,21 +1438,23 @@ export default function App() {
             if (session && experience && isFocused) {
               focusedExperienceByTerm.set(node.term, { session, experience });
             }
+            const shellLabel = meta?.shellLabel || savedPane?.shell || "Terminal";
             return [{
               id: node.term,
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
-                session?.label ?? rawAgent, meta.shellLabel),
+                session?.label ?? rawAgent, meta?.shellLabel || savedPane?.shell || undefined),
               pinned: !!tab.pinned,
-              inbox: unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term) ||
-                status === "waiting" || status === "error",
-              shell: meta.shellLabel || "Terminal",
+              inbox: status === "waiting" || status === "error" || waitingForBackgroundWork(liveSession) ||
+                (status !== "working" && status !== "starting" &&
+                  (unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term))),
+              shell: shellLabel,
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
               status,
               mode: session ? "conversation" as const : "terminal" as const,
-              terminalColumns: meta.cols,
-              terminalRows: meta.rows,
-              terminalOutput: !session
+              terminalColumns: meta?.cols ?? 80,
+              terminalRows: meta?.rows ?? 24,
+              terminalOutput: !session && meta
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
               unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
@@ -1352,7 +1465,7 @@ export default function App() {
               historyError: mobileHistoryRef.current.get(node.term)?.error,
               historyRequestId: mobileHistoryRef.current.get(node.term)?.requestId,
               scheduled: timedSendsRef.current.has(node.term) ? { at: timedSendsRef.current.get(node.term)![0].at }
-                : scheduledSendsRef.current.has(node.term) ? { targetLabel: scheduledSendsRef.current.get(node.term)!.targetLabel } : null,
+                : scheduledSendsRef.current.has(node.term) ? { targetLabel: completionLabel(scheduledSendsRef.current.get(node.term)!) } : null,
               // Only serialize full slash-command/model catalogs for the focused tab.
               commands: isFocused
                 ? mobileSlashCommands(session)
@@ -1634,6 +1747,10 @@ export default function App() {
               if (command.kind === "refresh") {
                 if (command.terminalId) {
                   mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
+                  if ((!terminals.getMeta(command.terminalId) || agentSessions.isHibernated(command.terminalId)) &&
+                      workspaceRecovery.get(command.terminalId)) {
+                    wakeTerm(command.terminalId);
+                  }
                   agentSessions.refreshModels(command.terminalId);
                   mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
                   triggerWorkspaceRefresh = true;
@@ -1642,17 +1759,19 @@ export default function App() {
                   triggerFullRefresh = true;
                 }
               } else if (command.kind === "agent_control" && command.terminalId) {
-                const session = agentSessions.get(command.terminalId);
+                const liveSession = agentSessions.get(command.terminalId);
+                const session = liveSession ?? agentSessions.hibernatedState(command.terminalId);
                 if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
-                if (!session && (command.action === "model" || command.action === "effort")) {
-                  reject("The agent is unavailable. Reopen the thread before changing its settings.");
+                if (!liveSession && (command.action === "model" || command.action === "effort")) {
+                  if (session) wakeTerm(command.terminalId);
+                  reject("The agent is waking up. Reopen the picker in a moment and try again.");
                 }
                 if (session) {
                   const action = command.action;
-                  if (action === "interrupt") agentSessions.interrupt(command.terminalId);
-                  else if (action === "new_chat" && session.status === "idle") await agentSessions.newChat(command.terminalId);
-                  else if (action === "model" || action === "effort") {
-                    const choices = mobileSlashCommands(session).find(row => row.name === `/${action}`)?.options ?? [];
+                  if (action === "interrupt" && liveSession) agentSessions.interrupt(command.terminalId);
+                  else if (action === "new_chat" && liveSession?.status === "idle") await agentSessions.newChat(command.terminalId);
+                  else if (liveSession && (action === "model" || action === "effort")) {
+                    const choices = mobileSlashCommands(liveSession).find(row => row.name === `/${action}`)?.options ?? [];
                     if (choices.some(choice => choice.value === command.value)) agentSessions.configure(command.terminalId, action, command.value!);
                     else reject("That choice is no longer available. Reopen the picker and choose again.");
                   } else if (action === "history") {
@@ -1662,7 +1781,7 @@ export default function App() {
                     } catch (error) {
                       mobileHistoryRef.current.set(command.terminalId, { rows: [], error: String(error), requestId: command.commandId });
                     }
-                  } else if (action === "resume" && command.value && session.status === "idle") {
+                  } else if (action === "resume" && command.value && liveSession?.status === "idle") {
                     const rows = await mobileAgentHistory.list(session.agent, session.cwd);
                     const selected = rows.find(row => row.id === command.value);
                     if (selected) {
@@ -1681,9 +1800,9 @@ export default function App() {
                       else if (command.targetTerminalId) {
                         // A mobile prompt has its own payload. Never replace a local draft.
                         const target = agentSessions.get(command.targetTerminalId);
-                        accepted = scheduleSend(command.terminalId, {
+                        accepted = scheduleSend(command.terminalId, [{
                           termId: command.targetTerminalId, label: target?.label ?? "Terminal", detail: target?.cwd ?? "",
-                        }, { text: command.text ?? "", images: command.images });
+                        }], { text: command.text ?? "", images: command.images });
                       }
                     }
                     if (accepted) agentSessions.flushRecovery();
@@ -1812,7 +1931,7 @@ export default function App() {
       stopped = true;
       void syncTick.then((off) => off());
     };
-  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend]);
+  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
 
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.
@@ -1824,13 +1943,10 @@ export default function App() {
         const meta = terminals.getMeta(termId);
         return agentSessions.isActive(termId) || meta?.agent != null || meta?.agentUi != null;
       }).length;
-      const next = new Set(
-        termIds.filter((termId) => {
-          const agent = agentSessions.get(termId);
-          if (agent) return agentHasUnfinishedWork(agent.status, agent.items);
-          return terminals.hasPendingAgentTurn(termId);
-        }),
-      );
+      const waits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+      setBackgroundWaits(prev =>
+        prev.size === waits.size && [...prev].every(id => waits.has(id)) ? prev : waits);
+      const next = new Set(termIds.filter(isAgentWorking));
       setWorkingAgentTermIds((previous) => {
         if (
           previous.size === next.size &&
@@ -2031,7 +2147,7 @@ export default function App() {
                   ? "agent-waiting"
                   : agent.status === "idle" && hasActiveSubagents(agent.items)
                     ? "agent-subagents"
-                    : null;
+                    : waitingForBackgroundWork(agent) ? "process" : null;
           if (reason) entries.push({ termId: node.term, label: `${where} · ${agent.label}`, reason });
           return;
         }
@@ -2252,7 +2368,7 @@ export default function App() {
     // Tear down cross-thread triggers before stopping any agents. A shutdown
     // notification must never deliver a message from a project being closed.
     for (const [source, send] of scheduledSendsRef.current) {
-      if (terms.has(source) || terms.has(send.targetTermId)) cancelSchedule(source);
+      if (terms.has(source) || completionTargets(send).some(target => terms.has(target.targetTermId))) cancelSchedule(source);
     }
     for (const term of terms) releaseTerm(term);
     const remaining = latest.filter(tab => !ids.has(tab.id));
@@ -2285,7 +2401,8 @@ export default function App() {
     const terms = new Set(closing.flatMap(tab => leaves(tab.root).map(node => node.term)));
     const pinned = closing.filter(tab => tab.pinned).length;
     const schedules = [...terms].reduce((n, term) => n + (timedSendsRef.current.get(term)?.length ?? 0), 0)
-      + [...scheduledSendsRef.current].filter(([source, send]) => terms.has(source) || terms.has(send.targetTermId)).length;
+      + [...scheduledSendsRef.current].filter(([source, send]) => terms.has(source) ||
+        completionTargets(send).some(target => terms.has(target.targetTermId))).length;
     const count = closing.length;
     // Only ask when closing would interrupt something: a working agent or
     // subagent, a busy shell, a linked schedule, or a pinned thread.
@@ -2350,6 +2467,42 @@ export default function App() {
     },
     [removeThreads],
   );
+
+  // Close threads where nothing was ever sent once they sit unused for the
+  // configured number of days. Inbox items and scheduled sends stay open.
+  useUnusedThreadCleanup({
+    tabs, active: activeTerm, enabled: closeUnusedThreads, days: unusedThreadDays,
+    keep: () => {
+      const keep = new Set([...unreadTermIdsRef.current, ...mobileView.current.reviews.keys()]);
+      for (const [term, sends] of timedSendsRef.current) if (sends.length) keep.add(term);
+      for (const [source, send] of scheduledSendsRef.current) {
+        keep.add(source);
+        for (const target of completionTargets(send)) keep.add(target.targetTermId);
+      }
+      return keep;
+    },
+    close: closing => removeThreads(closing, false),
+  });
+
+  // Suspend idle background agent sessions that are not active, running, in
+  // the Inbox, owning a dev server, or about to fire a scheduled send.
+  const { suspendIdleNow } = useThreadSleep({
+    tabs,
+    active: home || settingsActive || dailyLocked ? null : activeTerm,
+    enabled: sleepIdleThreads && !dailyLocked,
+    idleMinutes: sleepIdleMinutes,
+    inInbox: (termId) =>
+      unreadTermIdsRef.current.has(termId) || mobileView.current.reviews.has(termId),
+    isMobileFocused: (termId) => {
+      for (const focused of mobileFocusedTerminalsRef.current.values()) {
+        if (focused === termId) return true;
+      }
+      return false;
+    },
+    listeningPortOwners: () => listeningPortOwnersRef.current,
+    scheduledSends: () => scheduledSendsRef.current,
+    timedSends: () => timedSendsRef.current,
+  });
 
   const pinTab = useCallback((tabId: string) => {
     setTabs((prev) => {
@@ -2485,7 +2638,117 @@ export default function App() {
     [cdPane, checkProjects, createTerm, currentTab, showThread],
   );
 
-  const startThread = async ({ path, agent, draft, resume, send, worktree, destination, switchFrom }: ThreadStart) => {
+  const resolveThreadLaunch = ({ agent, projectLaunch }: ThreadStart, installed: ReadonlySet<string> | null) => {
+    // A probe may have completed since the project was selected.
+    if (projectLaunch) return agentSessions.isAvailable(projectLaunch) ? projectLaunch : null;
+    const program = agent && (AGENTS[agent].binaries.find(binary => installed?.has(binary)) ?? AGENTS[agent].binaries[0]);
+    const launch = program ? parseAgentLaunch(program) : null;
+    if (agent && !customAgentUi[agent]) {
+      throw new Error("Enable Custom Agent UI for " + AGENTS[agent].label + " in Settings.");
+    }
+    if (agent && (!launch || !agentSessions.isAvailable(launch))) {
+      throw new Error(AGENTS[agent].label + " was not found on PATH.");
+    }
+    return launch;
+  };
+
+  const prepareThreadStart = (
+    { agent, draft, resume, switchFrom }: ThreadStart,
+    info: ProjectInfo,
+    launch: ReturnType<typeof parseAgentLaunch>,
+  ) => {
+    const tab = currentTab();
+    const candidate = tab?.root.kind === "leaf" ? tab.root : null;
+    const meta = candidate && terminals.getMeta(candidate.term);
+    if (resume && agent) {
+      const allTerms = tabsRef.current.flatMap((t) => leaves(t.root).map((node) => node.term));
+      const existing = allTerms.find((id) => {
+        const session = agentSessions.get(id) ?? agentSessions.hibernatedState(id);
+        return session?.agent === agent && session.sessionId === resume.id &&
+          projectKey(session.cwd) === projectKey(info.path);
+      });
+      if (existing) {
+        bus.emit("term:reveal", { termId: existing });
+        return null;
+      }
+    }
+    // A provider switch is an editable draft, never a command or an automatic
+    // send. Re-read after probing so a slow lookup cannot steal a different tab.
+    if (switchFrom && (candidate?.term !== switchFrom || !isSelectedTerm(switchFrom) ||
+        settingsActiveRef.current || !meta || !launch)) return null;
+    const source = switchFrom ? agentSessions.get(switchFrom) : null;
+    if (switchFrom && meta?.agentUi && !source) throw new Error("Wait for this agent to finish starting.");
+    if (source && source.agent === agent) return null;
+    if (source?.loadingHistory) throw new Error("Wait for the conversation to finish loading.");
+    const nextDraft = switchFrom
+      ? (source ? agentSessions.getDraft(switchFrom) : terminals.getDraft(switchFrom))
+      : draft;
+    const bound = candidate && (scheduledSendsRef.current.has(candidate.term) ||
+      timedSendsRef.current.has(candidate.term) ||
+      [...scheduledSendsRef.current.values()].some(item => completionTargets(item).some(target => target.targetTermId === candidate.term)));
+    const available = !!tab && !!candidate && !bound && !tab.pinned && !tab.group && isAutoTitle(tab);
+    const sameFolder = !!tab?.project && projectKey(tab.project.path) === projectKey(info.path);
+    // Never dispose of an established agent, a used shell, or a target of a
+    // schedule. An unused agent (idle or still starting) can be exchanged without accumulating rows.
+    const swapBlank = available && sameFolder && source &&
+      (source.status === "idle" || source.status === "starting") &&
+      !source.pending.length && !source.permission && !source.goal && !source.sideConversation &&
+      !source.items.some(item => item.kind !== "notice") && !meta?.ran && !meta?.busy &&
+      !terminals.getDraft(candidate.term);
+    const reuseShell = available && !meta?.agentUi && !meta?.busy && !meta?.ran && !meta?.exited &&
+      (!terminals.getDraft(candidate.term) || switchFrom === candidate.term) &&
+      (isEmptyWorkspace(tabsRef.current) || (launch && sameFolder && meta && projectKey(meta.cwd) === projectKey(info.path)));
+    const root = reuseShell ? candidate : leaf(createTerm({ cwd: info.path }));
+    return {
+      tab,
+      candidate,
+      source,
+      draft: nextDraft,
+      swapBlank,
+      reuseShell,
+      root,
+      needsCd: Boolean(reuseShell && !tab?.project),
+    };
+  };
+
+  const finalizeThreadStart = (
+    { resume, send, switchFrom, projectLaunch }: ThreadStart,
+    info: ProjectInfo,
+    launch: ReturnType<typeof parseAgentLaunch>,
+    plan: NonNullable<ReturnType<typeof prepareThreadStart>>,
+  ) => {
+    const { tab, candidate, source, draft, swapBlank, reuseShell, root } = plan;
+    if (launch) {
+      try {
+        terminals.openThread(root.term, { cwd: info.path, shell: shellRef.current },
+          { ...launch, resumeId: resume?.id ?? null, prompt: send ? draft ?? null : null }, draft ?? "", {
+            images: source && switchFrom ? agentSessions.getDraftImages(switchFrom) : undefined,
+            exactSettings: !!projectLaunch,
+            continuation: continuationFrom(source),
+            onPromptAccepted: send ? handoffAccepted : undefined,
+          });
+        if (reuseShell && switchFrom) terminals.setDraft(root.term, "");
+      } catch (reason) {
+        if (!reuseShell) releaseTerm(root.term);
+        throw reason;
+      }
+    }
+    const title = resume?.title.trim().slice(0, 110) || info.name;
+    if ((reuseShell || swapBlank) && tab) {
+      if (swapBlank && candidate) releaseTerm(candidate.term);
+      updateTab(tab.id, t => ({ ...t, project: info, title, root, activeLeaf: root.id }));
+      showThread(tab.id);
+    } else {
+      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, zoomedLeaf: null, project: info };
+      setTabs(prev => [...prev, next]);
+      showThread(next.id);
+    }
+    lastProject.current = info.path;
+    setRecents(prev => pushRecent(prev, info.path));
+  };
+
+  const startThread = async (options: ThreadStart) => {
+    const { path, agent, draft, worktree, destination } = options;
     if (!TAURI_RUNTIME) throw new Error("Opening a local thread requires the desktop app.");
     if (dailyLockedRef.current) return;
     if (destination) {
@@ -2501,101 +2764,69 @@ export default function App() {
       handoffAccepted(destination.term);
       return;
     }
-    const installed = agent ? await agentSessions.probeAvailability() : null;
-    const program = agent && (AGENTS[agent].binaries.find(binary => installed?.has(binary)) ?? AGENTS[agent].binaries[0]);
-    const launch = program ? parseAgentLaunch(program) : null;
-    if (agent && !customAgentUi[agent]) {
-      throw new Error("Enable Custom Agent UI for " + AGENTS[agent].label + " in Settings.");
-    }
-    if (agent && (!launch || !agentSessions.isAvailable(launch))) {
-      throw new Error(AGENTS[agent].label + " was not found on PATH.");
-    }
+    const installed = agent ? (agentSessions.getAvailablePrograms() ?? await agentSessions.probeAvailability()) : null;
+    const launch = resolveThreadLaunch(options, installed);
     if (dailyLockedRef.current) return;
-    const info = worktree ? await createWorktree(path, worktree) : await projectInfo(path);
+    const current = currentTab();
+    const cachedInfo = !worktree && current?.project && projectKey(current.project.path) === projectKey(path)
+      ? current.project
+      : null;
+    const info = worktree ? await createWorktree(path, worktree) : (cachedInfo ?? await projectInfo(path));
     if (dailyLockedRef.current) return;
-    const tab = currentTab();
-    const candidate = tab?.root.kind === "leaf" ? tab.root : null;
-    const meta = candidate && terminals.getMeta(candidate.term);
-    if (resume && agent) {
-      const existing = agentSessions.activeTermIds().find(id => {
-        const session = agentSessions.get(id);
-        return session?.agent === agent && session.sessionId === resume.id &&
-          projectKey(session.cwd) === projectKey(info.path);
-      });
-      if (existing) {
-        bus.emit("term:reveal", { termId: existing });
-        return;
-      }
-    }
-    // A provider switch is an editable draft, never a command or an automatic
-    // send. Re-read after probing so a slow lookup cannot steal a different tab.
-    if (switchFrom && (candidate?.term !== switchFrom || !isSelectedTerm(switchFrom) ||
-        settingsActiveRef.current || !meta || !launch)) return;
-    const source = switchFrom ? agentSessions.get(switchFrom) : null;
-    if (switchFrom && meta?.agentUi && !source) throw new Error("Wait for this agent to finish starting.");
-    if (source && source.agent === agent) return;
-    if (source?.loadingHistory) throw new Error("Wait for the conversation to finish loading.");
-    if (switchFrom) draft = source ? agentSessions.getDraft(switchFrom) : terminals.getDraft(switchFrom);
-    const bound = candidate && (scheduledSendsRef.current.has(candidate.term) ||
-      timedSendsRef.current.has(candidate.term) ||
-      [...scheduledSendsRef.current.values()].some(send => send.targetTermId === candidate.term));
-    const available = !!tab && !!candidate && !bound && !tab.pinned && !tab.group && isAutoTitle(tab);
-    const sameFolder = !!tab?.project && projectKey(tab.project.path) === projectKey(info.path);
-    // Never dispose of an established agent, a used shell, or a target of a
-    // schedule. An unused agent can be exchanged without accumulating rows.
-    const swapBlank = available && sameFolder && source && source.status === "idle" &&
-      !source.pending.length && !source.permission && !source.goal && !source.sideConversation &&
-      !source.items.some(item => item.kind !== "notice") && !meta?.ran && !meta?.busy &&
-      !terminals.getDraft(candidate.term);
-    const reuseShell = available && !meta?.agentUi && !meta?.busy && !meta?.ran && !meta?.exited &&
-      (!terminals.getDraft(candidate.term) || switchFrom === candidate.term) &&
-      (isEmptyWorkspace(tabsRef.current) || (launch && sameFolder && meta && projectKey(meta.cwd) === projectKey(info.path)));
-    const root = reuseShell ? candidate : leaf(createTerm({ cwd: info.path }));
-    if (reuseShell && !tab.project) await cdPane(root.term, info.path);
-    if (launch) {
-      try {
-        terminals.openThread(root.term, { cwd: info.path, shell: shellRef.current },
-          { ...launch, resumeId: resume?.id ?? null, prompt: send ? draft ?? null : null }, draft ?? "", {
-            images: source && switchFrom ? agentSessions.getDraftImages(switchFrom) : undefined,
-            continuation: continuationFrom(source),
-            onPromptAccepted: send ? handoffAccepted : undefined,
-          });
-        if (reuseShell && switchFrom) terminals.setDraft(root.term, "");
-      } catch (reason) {
-        if (!reuseShell) releaseTerm(root.term);
-        throw reason;
-      }
-    }
-    const title = resume?.title.trim().slice(0, 110) || info.name;
-    if (reuseShell || swapBlank) {
-      if (swapBlank) releaseTerm(candidate.term);
-      updateTab(tab.id, t => ({ ...t, project: info, title, root, activeLeaf: root.id }));
-      showThread(tab.id);
-    } else {
-      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, zoomedLeaf: null, project: info };
-      setTabs(prev => [...prev, next]);
-      showThread(next.id);
-    }
-    lastProject.current = info.path;
-    setRecents(prev => pushRecent(prev, info.path));
+    const plan = prepareThreadStart(options, info, launch);
+    if (!plan) return;
+    if (plan.needsCd) await cdPane(plan.root.term, info.path);
+    finalizeThreadStart(options, info, launch, plan);
   };
+
+  function openSelectedProject(path: string) {
+    openDirect(projectLaunch ? { path, agent: projectLaunch.agent, projectLaunch } : { path, agent: null });
+  }
 
   function reportOpenError(reason: unknown) {
     setThreadError(reason instanceof Error ? reason.message : String(reason));
   }
 
   function openDirect(options: ThreadStart) {
+    if (dailyLockedRef.current) return;
+    const tab = currentTab();
+    const knownProject = !options.worktree && !options.destination && !options.resume &&
+      tab?.project && projectKey(tab.project.path) === projectKey(options.path)
+      ? tab.project
+      : null;
+    const installed = options.agent ? agentSessions.getAvailablePrograms() : null;
+    if (TAURI_RUNTIME && !opening.current && knownProject && (!options.agent || installed !== null)) {
+      setThreadError(null);
+      try {
+        const launch = resolveThreadLaunch(options, installed);
+        const plan = prepareThreadStart(options, knownProject, launch);
+        if (plan) finalizeThreadStart(options, knownProject, launch, plan);
+        return;
+      } catch (error) {
+        reportOpenError(error);
+        void checkProjects([options.path]);
+        return;
+      }
+    }
+    void openLocalThread(options);
+  }
+
+  async function openLocalThread(options?: ThreadStart) {
     if (opening.current || dailyLockedRef.current) return;
     opening.current = true;
     setOpeningProject(true);
     setThreadError(null);
-    void startThread(options).catch(error => {
+    try {
+      // Keep the controls disabled while the quick terminal's folder is created.
+      const start = options ?? { path: await experimentsDir(), agent: null };
+      await startThread(start);
+    } catch (error) {
       reportOpenError(error);
-      void checkProjects([options.path]);
-    }).finally(() => {
+      if (options) void checkProjects([options.path]);
+    } finally {
       opening.current = false;
       setOpeningProject(false);
-    });
+    }
   }
 
   /**
@@ -2605,8 +2836,8 @@ export default function App() {
   function openQuickTerminal() {
     if (opening.current || dailyLockedRef.current) return;
     setSettingsActive(false);
-    setThreadError(null);
-    void experimentsDir().then(path => openDirect({ path, agent: null })).catch(reportOpenError);
+    if (!TAURI_RUNTIME) return reportOpenError("Opening a local terminal requires the desktop app.");
+    void openLocalThread();
   }
 
   useEffect(() => {
@@ -2625,11 +2856,17 @@ export default function App() {
     });
     const offSent = bus.on("thread:sent", ({ termId }) => {
       if (!isSelectedTerm(termId) || settingsActiveRef.current || dailyLockedRef.current) return;
+      // Capture the choices at submission, before a later edit or turn can
+      // change them. A project selection always starts a blank conversation.
+      const launch = agentSessions.freshLaunch(termId);
+      if (launch) setLastSentLaunch(projectAgentLaunch(launch));
       const order = inboxOrder.current;
       const replying = !!order?.includes(termId);
       const first = agentSessions.get(termId)?.items.find(item => item.kind === "user");
       const title = threadTitle(activeTab, first?.text, activeTitle);
       resolveInbox(termId);
+      // With the setting off, the sent thread stays open in place.
+      if (!advanceAfterSendRef.current) return;
       const departure = ++navigationVersion.current;
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
@@ -2716,6 +2953,10 @@ export default function App() {
       terminals.setAgentUi(initial.customAgentUi);
       agentSessions.setFollowupMode(initial.agentFollowupMode);
       agentSessions.setCodexCapacityReply(initial.codexCapacityReply);
+      if (TAURI_RUNTIME) {
+        void agentSessions.probeAvailability();
+        warmClaudeSettings();
+      }
       // Keep OpenCode's OpenRouter picker current after app updates, Vite HMR,
       // and manual WebView reloads. OpenCode launches share and await this task.
       void agentSessions.refreshOpenCodeModels();
@@ -2846,8 +3087,8 @@ export default function App() {
   // A tab with no repo has nothing to review, and a panel that reappeared on
   // the way back would be showing another project's diff.
   useEffect(() => {
-    if (!project?.is_git) setChangesOpen(false);
-  }, [project?.is_git]);
+    if (!reviewProject?.is_git) setReviewTarget(null);
+  }, [reviewProject]);
 
   // Settings toggle -> module flag used by confirmCloseRunning().
   useEffect(() => {
@@ -2877,6 +3118,13 @@ export default function App() {
       tintWorkspaceWithTabColor,
       customAgentUi,
       agentFollowupMode,
+      advanceAfterSend,
+      inboxReviewMinutes,
+      closeUnusedThreads,
+      unusedThreadDays,
+      sleepIdleThreads,
+      sleepIdleMinutes,
+      autoNameThreads,
       codexCapacityReply,
       autoApproveLockedRequests,
       automaticApproval,
@@ -2904,6 +3152,13 @@ export default function App() {
     tintWorkspaceWithTabColor,
     customAgentUi,
     agentFollowupMode,
+    advanceAfterSend,
+    inboxReviewMinutes,
+    closeUnusedThreads,
+    unusedThreadDays,
+    sleepIdleThreads,
+    sleepIdleMinutes,
+    autoNameThreads,
     codexCapacityReply,
     autoApproveLockedRequests,
     automaticApproval,
@@ -2915,16 +3170,49 @@ export default function App() {
     activeTabId,
   ]);
 
+  const bootRestoreDoneRef = useRef(false);
+  useEffect(() => {
+    if (!booted || dailyLocked || bootRestoreDoneRef.current) return;
+    let cancelled = false;
+    const restore = (liveNativeIds: ReadonlySet<string>) => {
+      if (cancelled || dailyLockedRef.current || bootRestoreDoneRef.current) return;
+      bootRestoreDoneRef.current = true;
+      const now = Date.now();
+      for (const termId of tabsRef.current.flatMap((tab) => leaves(tab.root).map((node) => node.term))) {
+        const saved = workspaceRecovery.get(termId);
+        if (!saved) continue;
+        if (!sleepIdleThreadsRef.current) {
+          terminals.restore(termId, spawnFor(termId));
+          continue;
+        }
+        const mustWake = shouldRestoreAtBoot({
+          termId,
+          saved,
+          activeTerm: homeRef.current || settingsActiveRef.current ? null : activeTermRef.current,
+          hasLiveNativeProcess: liveNativeIds.has(termId),
+          hasTriggeredSchedule: scheduledSendsRef.current.get(termId)?.triggered === true,
+          nextTimedAt: timedSendsRef.current.get(termId)?.[0]?.at ?? null,
+          now,
+        });
+        if (mustWake) {
+          terminals.restore(termId, spawnFor(termId));
+        }
+      }
+    };
+    if (TAURI_RUNTIME && sleepIdleThreadsRef.current) {
+      void agentProcLiveIds()
+        .then((ids) => restore(new Set(ids)))
+        .catch(() => restore(new Set()));
+    } else {
+      restore(new Set());
+    }
+    return () => { cancelled = true; };
+  }, [booted, dailyLocked, spawnFor]);
+
   useEffect(() => {
     if (!booted) return;
     workspaceRecovery.prune(termIds);
-    if (dailyLocked) return;
-    for (const termId of termIds) {
-      if (workspaceRecovery.get(termId) || initial.startupSpawns.has(termId)) {
-        terminals.restore(termId, spawnFor(termId));
-      }
-    }
-  }, [booted, dailyLocked, termIdsKey, spawnFor]);
+  }, [booted, termIdsKey]);
 
   // A closed tab takes its checklist with it. Deferred to a settled tab list so
   // an intermediate state during a reorder or a close cannot drop a live list.
@@ -3101,6 +3389,38 @@ export default function App() {
     return () => compact.removeEventListener("change", notify);
   }, [compact]), () => compact.matches);
   const sidebarVisible = threadsOpen && !dailyLocked && !settingsActive && !(narrow && toolsOpen);
+
+  // ------------------------------------------------- onboarding and tour
+
+  const startTour = useCallback(() => {
+    toolsBeforeTour.current = toolsOpen;
+    setTourOpen(true);
+  }, [toolsOpen]);
+  const finishOnboarding = useCallback(({ tour }: { tour: boolean }) => {
+    // Declining the tour dismisses it for good. It stays in the command palette.
+    const next = { panels: true, tour: !tour };
+    saveOnboarding(next);
+    setOnboarding(next);
+    if (tour) startTour();
+  }, [startTour]);
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+    saveOnboarding({ panels: true, tour: true });
+    setOnboarding({ panels: true, tour: true });
+    // The tools step opens the panel. Leave the window the way it was found.
+    if (toolsBeforeTour.current !== null) setToolsOpen(toolsBeforeTour.current);
+    toolsBeforeTour.current = null;
+  }, []);
+  const requireTourSurface = useCallback((surface: "sidebar" | "tools") => {
+    setSettingsActive(false);
+    if (surface === "sidebar") {
+      if (narrow) setToolsOpen(false);
+      setThreadsOpen(true);
+    } else {
+      setToolsSection("files");
+      setToolsOpen(true);
+    }
+  }, [narrow]);
   const toggleSidebar = useCallback(() => {
     if (narrow && toolsOpen) {
       setToolsOpen(false);
@@ -3111,22 +3431,27 @@ export default function App() {
   }, [narrow, toolsOpen]);
 
   const observePorts = useCallback((ports: readonly AppPort[]) => {
+    listeningPortOwnersRef.current = new Set(ports.map((port) => port.owner_id));
     setSharedPortActive(ports.some((port) => port.forward !== null));
   }, []);
 
   useEffect(() => {
     if (!TAURI_RUNTIME) return;
     let disposed = false;
+    let nextProcessScan = 0;
     const refresh = () => {
-      void portsList().then(
-        (snapshot) => {
-          if (!disposed) observePorts(snapshot.ports);
-        },
-        () => {
-          // Keep the last known state if a scan fails. A public share should
-          // not look inactive merely because one background poll was refused.
-        },
-      );
+      // Every fourth port poll also checks for jobs without a listening port.
+      const scan = Date.now() >= nextProcessScan && agentSessions.activeTermIds().length > 0;
+      if (scan) nextProcessScan = Date.now() + 10_000;
+      const request = scan ? processesList().then(snapshot => {
+        if (!disposed) agentSessions.observeProcesses(snapshot);
+        return snapshot;
+      }) : portsList();
+      void request.then(snapshot => {
+        if (!disposed) observePorts(snapshot.ports);
+      }).catch(() => {
+        // Keep the last known state if a scan fails.
+      });
     };
     refresh();
     const timer = window.setInterval(refresh, 2500);
@@ -3203,6 +3528,15 @@ export default function App() {
     [openFile, selectTab],
   );
 
+  // Agent responses link to source files the OS would run; show them here.
+  useEffect(
+    () =>
+      bus.on("file:open", ({ path, line }) => {
+        void openExplorerFile(path, line ? { line, column: 0, matchLength: 0 } : null);
+      }),
+    [openExplorerFile],
+  );
+
   // ----------------------------------------------------------- shortcuts
 
   const actions = {
@@ -3218,7 +3552,7 @@ export default function App() {
     toggleHighlight,
     currentTab,
     setPaletteOpen,
-    setChangesOpen,
+    setReviewTarget,
     setToolsOpen,
   };
   const actionsRef = useRef(actions);
@@ -3251,7 +3585,7 @@ export default function App() {
         if (lockoutControl) return;
         return take();
       }
-      if (document.querySelector(".approval-consent-backdrop, .confirm-backdrop, .update-backdrop")) return;
+      if (document.querySelector(".onboarding, .approval-consent-backdrop, .confirm-backdrop, .update-backdrop")) return;
       if (settingsActiveRef.current) {
         if (key === "escape" || (ctrl && e.shiftKey && key === "w")) {
           a.closeSettings();
@@ -3261,8 +3595,9 @@ export default function App() {
       }
 
       // Let native dialog fields and the sidebar search own editing shortcuts.
-      if (document.querySelector("dialog[open], .pane-tools-menu, .palette-backdrop, .file-editor-backdrop, .changes-backdrop, .layout-modal, .confirm-backdrop, .thread-rename")) return;
-      if (e.target instanceof Element && e.target.closest(".thread-search") && !(ctrl && e.shiftKey)) return;
+      if (document.querySelector("dialog[open], .pane-tools-menu, .palette-backdrop, .file-editor-backdrop, .changes-backdrop, .confirm-backdrop, .thread-rename")) return;
+      if (e.target instanceof Element && e.target.closest(".thread-search, .project-home-search, .tool-filters") &&
+          !(ctrl && e.shiftKey)) return;
       if (ctrl && e.shiftKey && key === "n") {
         a.showProjects();
         return take();
@@ -3357,9 +3692,9 @@ export default function App() {
         }
 
         if (action === "control") {
-          // Empty composer Ctrl+C exits the custom agent UI (Claude/Grok arm a
-          // quick second press first). With draft text, the field clears
-          // instead — same gesture as the shell editor.
+          // Holding Ctrl+C must never count as a second press or arm exit
+          // after clearing a draft. Keep normal terminal repeats unchanged.
+          if (e.repeat && activeTerm && agentSessions.isActive(activeTerm)) return take();
           if (
             activeTerm &&
             !fieldHasSelection &&
@@ -3398,7 +3733,7 @@ export default function App() {
           case "g":
             // Only a repo has changes to review; in anything else the key does
             // nothing rather than opening an empty panel.
-            if (!homeRef.current && tab?.project?.is_git) a.setChangesOpen((open) => !open);
+            if (!homeRef.current && tab?.project?.is_git) a.setReviewTarget((target) => target ? null : "active");
             return take();
           case "x":
             a.setToolsOpen((open) => !open);
@@ -3471,6 +3806,11 @@ export default function App() {
         run: () => setLauncher({ mode: "history", path: project?.path }),
       },
       {
+        id: "threads.suspendIdle", group: "App", title: "Suspend idle threads now",
+        subtitle: "Pause background agent sessions that are not running or in your Inbox",
+        run: () => { void suspendIdleNow(); },
+      },
+      {
         id: "threads.view", group: "View", title: "Toggle thread sidebar", hint: "Ctrl+Shift+L",
         run: toggleSidebar,
       },
@@ -3495,7 +3835,7 @@ export default function App() {
                 ? `${changes.stats.files} file${changes.stats.files === 1 ? "" : "s"} · +${changes.stats.insertions} −${changes.stats.deletions}`
                 : project.path,
               hint: "Ctrl+Shift+G",
-              run: () => setChangesOpen(true),
+              run: () => setReviewTarget("active"),
             },
           ]
         : []),
@@ -3553,6 +3893,20 @@ export default function App() {
         title: "Reset font size",
         hint: "Ctrl+0",
         run: () => applyFontSize(DEFAULT_FONT_SIZE),
+      },
+      {
+        id: "app.tour",
+        group: "App",
+        title: "Take the interface tour",
+        subtitle: "A short walk through threads, projects and panels",
+        run: startTour,
+      },
+      {
+        id: "app.onboarding",
+        group: "App",
+        title: "Show the welcome screens again",
+        subtitle: "OpenRouter key, mobile app and the interface tour",
+        run: () => setOnboarding({ panels: false, tour: false }),
       },
       {
         id: "app.update",
@@ -3665,6 +4019,8 @@ export default function App() {
     toggleInputMode,
     toggleSidebar,
     toolsOpen,
+    startTour,
+    suspendIdleNow,
     updater.channel,
     updater.check,
     updater.version,
@@ -3699,38 +4055,6 @@ export default function App() {
     },
     [applyProject, currentTab],
   );
-  const getCurrentLayoutDraft = useCallback((): LayoutDraft | null => {
-    const tab = currentTab();
-    if (!tab) return null;
-    return {
-      name: `${tab.title} preset`,
-      root: captureLayout(tab.root, (term) => {
-        const session = agentSessions.get(term);
-        if (session) return session.program;
-        const meta = terminals.getMeta(term);
-        if (meta?.agent) return meta.agent;
-        const history = terminals.localHistory(term);
-        return history.length > 0 ? history[history.length - 1] : "";
-      }),
-    };
-  }, [currentTab]);
-  const openLayoutTemplate = useCallback((layout: LayoutTemplate) => {
-    const project = currentTab()?.project;
-    if (!project || dailyLockedRef.current) return;
-    const batch = templateCommands(layout.root).map((command, index): Tab => {
-      const term = createTerm({ cwd: project.path, command });
-      const root = leaf(term);
-      terminals.restore(term, spawnFor(term));
-      return {
-        id: uid("tab"), title: layout.name + " " + (index + 1), root,
-        activeLeaf: root.id, zoomedLeaf: null, project,
-      };
-    });
-    if (!batch.length) return;
-    setTabs(prev => [...prev, ...batch]);
-    showThread(batch[0].id);
-  }, [createTerm, currentTab, spawnFor, showThread]);
-
   const observeActive = useCallback((notify: () => void) => {
     if (!activeTerm) return () => {};
     const offAgent = agentSessions.subscribe(activeTerm, notify);
@@ -3739,10 +4063,11 @@ export default function App() {
   }, [activeTerm]);
   const activeTitle = useSyncExternalStore(observeActive, () => {
     if (!activeTerm || !activeTab) return "";
-    const agent = agentSessions.get(activeTerm);
+    const agent = agentSessions.get(activeTerm) ?? agentSessions.hibernatedState(activeTerm);
     const meta = terminals.getMeta(activeTerm);
+    const saved = !meta && !agent ? workspaceRecovery.get(activeTerm) : undefined;
     return threadTitle(activeTab, agent?.items.find(item => item.kind === "user")?.text,
-      agent?.label ?? meta?.agent, meta?.shellLabel);
+      agent?.label ?? meta?.agent, meta?.shellLabel || saved?.shell || undefined);
   });
   const activeWindowColor =
     tintWorkspaceWithTabColor && !home && !settingsActive && !dailyLocked
@@ -3786,10 +4111,11 @@ export default function App() {
         ) : activeTab && activeTerm && (
           <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects} changes={changes.stats}
             color={tabColorHex(projectColor)} scheduled={timedSends.has(activeTerm) || scheduledSends.has(activeTerm)}
-            onChanges={() => setChangesOpen(true)}
+            onChanges={() => setReviewTarget("active")}
             onTerminal={() => openSibling("terminal")}
             toolsOpen={toolsOpen} toolsActive={openChecklistItems > 0 || powerScheduleActive || sharedPortActive}
-            onTools={() => setToolsOpen(open => !open)} />
+            onTools={() => setToolsOpen(open => !open)}
+            onRename={(id, title) => updateTab(id, t => ({ ...t, title }))} />
         )}
       </TitleBar>
 
@@ -3807,12 +4133,13 @@ export default function App() {
       {!dailyLocked && <WorkspaceAgentMap tabs={orderedTabs} colors={colors} projectName={appearance.name} />}
       <div className="workbench">
         {sidebarVisible && (
-          <ThreadSidebar projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}
+          <ThreadSidebar onNewInProject={openSelectedProject} projects={projects} tabs={home && isEmptyWorkspace(tabs) ? [] : orderedTabs}
             active={home ? null : activeTerm}
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
-            highlighted={highlightedAgentTermId} onRename={(id, title) => updateTab(id, t => ({ ...t, title }))}
-            unread={unreadTermIds} reviews={reviews} inboxOrder={inboxOrder} working={workingAgentTermIds}
+            highlighted={highlightedAgentTermId} onSettle={resolveInbox} onMarkUnread={markUnread}
+            unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
+            inboxOrder={inboxOrder} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
@@ -3843,9 +4170,17 @@ export default function App() {
               onOpenSearchResult={(projectPath, path, reveal) =>
                 void openExplorerFile(path, reveal, projectPath)
               }
-              getCurrentLayoutDraft={getCurrentLayoutDraft}
-              onOpenLayout={openLayoutTemplate}
-              stats={toolStats}
+              threads={worktreeThreads}
+              onShowThread={showThread}
+              onOpenThread={openSelectedProject}
+              onNewWorktree={() => { if (project) setLauncher({ mode: "worktree", path: project.path }); }}
+              onReviewChanges={({ path, name, branch }) => {
+                if (project?.is_git) setReviewTarget({
+                  source: project.path,
+                  checkout: { path, name, branch, is_git: true },
+                });
+              }}
+              onShowOwner={(termId) => bus.emit("term:reveal", { termId })}
               ownerNames={portOwnerNames} otherOwners={otherPortOwners}
               onPortsSnapshot={observePorts}
               section={toolsSection}
@@ -3854,7 +4189,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="workspace">
+        <main className="workspace" data-tour="workspace">
           {settingsActive && (
             <div className="settings-host is-active">
               <SettingsMenu projectSettings={projectSettings}
@@ -3871,6 +4206,14 @@ export default function App() {
                 openAgentCount={openAgentCount}
                 customAgentUi={customAgentUi}
                 agentFollowupMode={agentFollowupMode}
+                advanceAfterSend={advanceAfterSend}
+                inboxReviewMinutes={inboxReviewMinutes}
+                closeUnusedThreads={closeUnusedThreads}
+                unusedThreadDays={unusedThreadDays}
+                sleepIdleThreads={sleepIdleThreads}
+                sleepIdleMinutes={sleepIdleMinutes}
+                autoNameThreads={autoNameThreads}
+                onAutoNameThreads={setAutoNameThreads}
                 codexCapacityReply={codexCapacityReply}
                 autoApproveLockedRequests={autoApproveLockedRequests}
                 automaticApproval={automaticApproval}
@@ -3897,6 +4240,12 @@ export default function App() {
                   agentSessions.setFollowupMode(mode);
                   setAgentFollowupMode(mode);
                 }}
+                onToggleAdvanceAfterSend={() => setAdvanceAfterSend((enabled) => !enabled)}
+                onInboxReviewMinutes={(minutes) => setInboxReviewMinutes(inboxReviewMinutesSetting(minutes))}
+                onToggleCloseUnusedThreads={() => setCloseUnusedThreads((enabled) => !enabled)}
+                onUnusedThreadDays={(days) => setUnusedThreadDays(unusedThreadDaysSetting(days))}
+                onToggleSleepIdleThreads={() => setSleepIdleThreads((enabled) => !enabled)}
+                onSleepIdleMinutes={(minutes) => setSleepIdleMinutes(sleepIdleMinutesSetting(minutes))}
                 onAutoApproveLockedRequests={setAutoApproveLockedRequests}
                 onAutomaticApproval={(setting) => {
                   automaticApprovalRef.current = setting;
@@ -3950,9 +4299,11 @@ export default function App() {
             (!booted ? (
               <div className="booting">starting shell…</div>
             ) : home ? (
-              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors} onOpen={path => openDirect({ path, agent: null })}
+              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors}
+                onOpen={openSelectedProject} onOpenTerminal={path => openDirect({ path, agent: null })}
+                agentLabel={projectLaunch ? agentPresentation(projectLaunch.agent, projectLaunch.program).label : undefined}
                 onBrowse={() => void openProject({ newTab: true }).catch(reportOpenError)}
-                busy={openingProject} error={threadError} />
+                onQuickTerminal={openQuickTerminal} busy={openingProject} error={threadError} />
             ) : activeNode ? (
               <TerminalPane key={activeNode.term} node={activeNode} active={!dailyLocked}
                 spawn={spawnFor(activeNode.term)} highlight={highlight}
@@ -3975,14 +4326,14 @@ export default function App() {
         {threadError}
         <button className="thread-btn" aria-label="Dismiss" onClick={() => setThreadError(null)}><ThreadIcon name="close" /></button>
       </div>}
-      {!settingsActive && !home && <StatusBar
-        project={displayProject}
-        activeTerm={activeTerm}
+      <StatusBar
+        project={home ? null : displayProject}
+        activeTerm={home || settingsActive ? null : activeTerm}
         fontSize={fontSize}
         onFontSize={applyFontSize}
         updater={updater}
         onProjectRefresh={() => void refreshProject(activeTab?.id)}
-      />}
+      />
 
       {dailyLocked && (
         <DailyLimitLockout
@@ -4000,12 +4351,18 @@ export default function App() {
       )}
       {paletteOpen && <CommandPalette actions={paletteActions} onClose={() => setPaletteOpen(false)} />}
 
-      {changesOpen && project?.is_git && (
+      {!onboarding.panels && !dailyLocked && (
+        <Onboarding autoNameThreads={autoNameThreads} onAutoNameThreads={setAutoNameThreads}
+          onFinish={finishOnboarding} />
+      )}
+      <Tour open={tourOpen && !dailyLocked} onClose={closeTour} onRequire={requireTourSurface} />
+
+      {reviewProject?.is_git && (
         <ChangesPanel
-          key={project.path}
-          project={project}
+          key={reviewProject.path}
+          project={reviewProject}
           onClose={() => {
-            setChangesOpen(false);
+            setReviewTarget(null);
             // Whatever happened in there — a commit, a discard — the chip is
             // one poll behind until it re-reads.
             changes.refresh();

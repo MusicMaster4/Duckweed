@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
+import { deliverDueMessageQueues, matchesScheduleDestination, scheduleDestination } from "../scheduledSend";
 import { workStatusLabel } from "../agentWorkDuration";
 import type { AgentFrame, AgentSpawnOptions } from "../ipc";
-import type { AgentLaunch } from "./launch";
+import { waitingForBackgroundWork } from "./activity";
+import { AGENT_PROGRAMS, parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./launch";
 import type { AgentImageAttachment } from "./types";
 import { startAutomaticApprovals } from "./automaticApproval";
 
@@ -734,7 +736,11 @@ describe("Custom agent UI sessions", () => {
     await session.start(termId, codexLaunch, "H:/project");
     await codexHandshake("not-persisted-yet");
     session.setDraft(termId, "My first prompt");
-    const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(termId)?.agent));
+    const destination = scheduleDestination(session.get(termId));
+    workspaceRecovery.update(termId, { timedMessages: [{ id: "draft", at: 100, destination }] });
+    session.flushRecovery();
+    const pane = parseRecovery(store.get(RECOVERY_KEY)!).panes[termId];
+    const saved = pane.agent!;
     expect(saved.sessionId).toBeNull();
     session.stop(termId);
     sent.length = 0;
@@ -743,6 +749,40 @@ describe("Custom agent UI sessions", () => {
     expect(sent.map(rpc).some((message) => message.method === "thread/resume")).toBe(false);
     expect(session.getDraft(termId)).toBe("My first prompt");
     expect(session.readyForScheduledSend(termId)).toBe(true);
+
+    const pending = deliverDueMessageQueues(new Map([[termId, pane.timedMessages!]]), 200, (id, send) => {
+      if (!matchesScheduleDestination(send, session.get(id))) return "paused";
+      return session.submit(id, session.getDraft(id));
+    });
+    await flush();
+    expect(pending.size).toBe(0);
+    const turns = sent.map(rpc).filter(message => message.method === "turn/start");
+    expect(turns).toHaveLength(1);
+    expect(turns[0].params).toMatchObject({ threadId: "fresh-thread", input: [{ type: "text", text: "My first prompt" }] });
+    expect(scheduleDestination(session.get(termId))).toEqual({
+      kind: "agent", agent: "codex", sessionId: "fresh-thread",
+    });
+  });
+
+  test("resuming another Codex conversation disconnects schedules from the blank composer", async () => {
+    const term = "resume-over-draft";
+    await session.start(term, codexLaunch, "H:/project");
+    const early = { at: 100, destination: scheduleDestination(session.get(term)) };
+    await codexHandshake("provisional");
+    const message = { at: 200, text: "First turn", destination: scheduleDestination(session.get(term)) };
+    expect(matchesScheduleDestination(early, session.get(term))).toBeTrue();
+
+    const resuming = session.resume(term, "other-chat");
+    await flush();
+    const request = sent.map(rpc).findLast(frame => frame.method === "thread/resume");
+    feed({ id: request?.id, result: { thread: { id: "other-chat", turns: [] } } });
+    await resuming;
+    expect(session.readyForScheduledSend(term)).toBeTrue();
+    expect(session.get(term)?.sessionId).toBe("other-chat");
+    expect(matchesScheduleDestination(early, session.get(term))).toBeFalse();
+    expect(matchesScheduleDestination(message, session.get(term))).toBeFalse();
+    session.flushRecovery();
+    expect(workspaceRecovery.get(term)?.agent?.draftThreadId).toBeUndefined();
   });
 
   test("a rejected Codex resume cannot release an overdue draft into a fresh thread", async () => {
@@ -795,6 +835,30 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  test("opening another project uses the submitted Claude model and effort in a fresh process", async () => {
+    const source = "project-source";
+    const target = "project-target";
+    await session.start(source, {
+      ...grokLaunch, agent: "claude", program: "claude", model: "claude-fable-5-2", effort: "medium",
+      accessMode: "full-access", env: { ONLY_IN_SOURCE: "private" },
+    }, "H:/old", undefined, { exactSettings: true });
+    feed({ type: "system", subtype: "init", session_id: "old-session", model: "claude-fable-5-2" });
+    expect(session.submit(source, "First project only")).toBeTrue();
+    const launch = projectAgentLaunch(session.freshLaunch(source)!)!;
+    await flush();
+    session.stop(source);
+    sent.length = 0;
+    await session.start(target, launch, "H:/new", undefined, { exactSettings: true });
+    await flush();
+    expect(spawn).toMatchObject({ program: "claude", cwd: "H:/new" });
+    expect(spawn?.args).toContain("claude-fable-5-2");
+    expect(spawn?.args).toContain("medium");
+    expect(spawn?.args).not.toContain("--resume");
+    expect(spawn?.env?.ONLY_IN_SOURCE).toBeUndefined();
+    expect(session.get(target)).toMatchObject({ model: "claude-fable-5-2", effort: "medium", accessMode: "default" });
+    expect(sent.some(line => line.includes("First project only"))).toBeFalse();
   });
 
   test("new threads keep the provider profile and isolate unsent drafts and conversation IDs", async () => {
@@ -869,6 +933,28 @@ describe("Custom agent UI sessions", () => {
     expect(workspaceRecovery.get(termId)?.timedMessages).toEqual(timedMessages);
   });
 
+  test("announces only the first submitted prompt, never restored history", async () => {
+    const termId = "first-prompt-announcement";
+    const seen: [string, string][] = [];
+    const off = session.subscribeFirstPrompt((term, text) => { if (term === termId) seen.push([term, text]); });
+    try {
+      await session.start(termId, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+      feed({ type: "system", subtype: "init", session_id: "first-prompt-session" });
+      expect(session.submit(termId, "/usage")).toBe(true);
+      expect(session.submit(termId, "  Name this thread  ")).toBe(true);
+      expect(session.submit(termId, "A follow-up")).toBe(true);
+      expect(seen).toEqual([[termId, "Name this thread"]]);
+      session.flushRecovery();
+      const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(termId)?.agent));
+      session.stop(termId);
+      await session.start(termId, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+      session.submit(termId, "After restart");
+      expect(seen).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+
   test("a failed recovery retains its draft and blocks scheduled delivery", async () => {
     const termId = "recover-failure";
     await session.start(termId, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
@@ -940,6 +1026,132 @@ describe("Custom agent UI sessions", () => {
       expect(session.get(termId)?.status).toBe("working");
       expect(workspaceRecovery.get(termId)?.agent?.runtime?.sequence).toBe(6);
     } finally { attachOverride = null; }
+  });
+
+  test("a background reply received during renderer reattachment is announced once", async () => {
+    const term = "reattach-background-reply";
+    await session.start(term, parseAgentLaunch("claude")!, "H:/project");
+    const native = (sequence: number, frame: unknown) => frameSink?.({ kind: "sequenced", sequence,
+      frame: { kind: "stdout", line: JSON.stringify(frame) } });
+    native(1, { type: "system", subtype: "init", session_id: "live-shell" });
+    session.submit(term, "Render");
+    await flush();
+    native(2, { type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job" });
+    native(3, { type: "result", is_error: false });
+    session.flushRecovery();
+    const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(term)?.agent));
+    session.stop(term);
+    await flush();
+
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    attachOverride = async (_id, sequence, channel) => {
+      expect(sequence).toBe(3);
+      frameSink = frame => channel.onmessage?.(frame);
+      native(4, { type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+      native(5, { type: "assistant", message: { id: "reply", stop_reason: "end_turn",
+        content: [{ type: "text", text: "Rendered." }] } });
+      native(6, { type: "result", is_error: false });
+      return true;
+    };
+    try {
+      await session.start(term, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+      expect(session.get(term)?.status).toBe("idle");
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(completions).toEqual([term]);
+    } finally {
+      attachOverride = null;
+      off();
+      session.stop(term);
+    }
+  });
+
+  test("opening sleeping Claude after restart waits for native attach before refreshing models or sending", async () => {
+    const termId = "sleeping-claude-after-restart";
+    const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    await session.start(termId, launch, "H:/project");
+    for (const subtype of ["initialize", "list_models"]) {
+      await flush();
+      const request = rpc(sent.at(-1));
+      expect(request).toMatchObject({ request: { subtype } });
+      feed({ type: "control_response", response: { subtype: "success", request_id: request.request_id } });
+    }
+    feed({ type: "system", subtype: "init", session_id: "saved-claude" });
+    session.submit(termId, "First message");
+    feed({ type: "result", subtype: "success", session_id: "saved-claude" });
+    await flush();
+    session.flushRecovery();
+    const saved = structuredClone(workspaceRecovery.get(termId)!.agent!);
+    // An idle thread left asleep at boot can still have the previous app's checkpoint.
+    expect(saved.runtime?.state.status).toBe("idle");
+    session.stop(termId);
+    await flush();
+    sent.length = 0;
+    const startsBefore = nativeStarts;
+    sendOverride = async () => {
+      if (nativeStarts === startsBefore) throw new Error("no agent process `" + termId + "`");
+    };
+    let finishAttach!: (attached: boolean) => void;
+    attachOverride = () => new Promise((resolve) => { finishAttach = resolve; });
+    const opening = session.start(termId, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+    try {
+      // The foreground composer requests the catalog on mount and window focus.
+      session.refreshModels(termId);
+      await flush();
+      expect(session.get(termId)?.error).toBeNull();
+      expect(session.get(termId)?.status).toBe("starting");
+      expect(session.readyForScheduledSend(termId)).toBe(false);
+      expect(session.submitSide(termId, "Too soon")).toBe(false);
+      expect(session.submit(termId, "During wake")).toBe(true);
+      await flush();
+      expect(sent).toEqual([]);
+      expect(workspaceRecovery.get(termId)?.agent?.runtime?.state.status).toBe("idle");
+      finishAttach(false);
+      await opening;
+      await flush();
+      expect(nativeStarts).toBe(startsBefore + 1);
+      expect(spawn?.args).toContain("saved-claude");
+      expect(sent.map(rpc)[0]).toMatchObject({ request: { subtype: "initialize" } });
+      expect(sent.map(rpc).filter((frame) => frame.type === "user")).toMatchObject([
+        { message: { content: [{ type: "text", text: "During wake" }] } },
+      ]);
+      expect(session.get(termId)?.items.filter((item) => item.kind === "user").map((item) => item.text))
+        .toEqual(["First message", "During wake"]);
+      expect(session.get(termId)).toMatchObject({ status: "working", error: null });
+    } finally {
+      finishAttach(false);
+      await opening;
+      attachOverride = null;
+      sendOverride = null;
+      session.stop(termId);
+    }
+  });
+
+  test("a late attach miss from a cancelled wake cannot stop the replacement process", async () => {
+    const termId = "cancelled-wake";
+    const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    await session.start(termId, launch, "H:/project");
+    session.flushRecovery();
+    const saved = structuredClone(workspaceRecovery.get(termId)!.agent!);
+    session.stop(termId);
+    await flush();
+    let finishAttach!: (attached: boolean) => void;
+    attachOverride = () => new Promise((resolve) => { finishAttach = resolve; });
+    const opening = session.start(termId, launch, saved.cwd, saved);
+    try {
+      session.stop(termId);
+      await session.start(termId, launch, saved.cwd);
+      const stopsBefore = nativeStops;
+      finishAttach(false);
+      await opening;
+      expect(nativeStops).toBe(stopsBefore);
+      expect(session.get(termId)?.status).toBe("idle");
+    } finally {
+      finishAttach(false);
+      await opening;
+      attachOverride = null;
+      session.stop(termId);
+    }
   });
 
   test("app restart resumes Claude on a fresh channel without overwriting old responses", async () => {
@@ -2345,15 +2557,41 @@ describe("Custom agent UI sessions", () => {
     }
   });
 
-  test("guards Antigravity Ctrl+C exits with a confirming second press", async () => {
-    const termId = "t-antigravity-exit-confirm";
-    const launch: AgentLaunch = { ...grokLaunch, agent: "antigravity", program: "agy" };
-    expect(await session.start(termId, launch, "H:/project")).toBeNull();
+  test.each([
+    ["antigravity", "agy"],
+    ["claude", "claude"],
+    ["codex", "codex"],
+    ["cursor", "cursor-agent"],
+    ["grok", "grok"],
+    ["opencode", "opencode"],
+  ] as const)("%s requires two Ctrl+C presses to exit", async (agent, program) => {
+    const termId = `t-${agent}-exit-confirm`;
+    expect(await session.start(termId, { ...grokLaunch, agent, program }, "H:/project")).toBeNull();
     try {
       expect(session.requestExit(termId)).toBe("armed");
       expect(session.get(termId)?.exitArmed).toBe(true);
       expect(session.requestExit(termId)).toBe("close");
     } finally {
+      session.stop(termId);
+    }
+    expect(session.requestExit(termId)).toBe("none");
+  });
+
+  test("Ctrl+C confirmation expires and resets when sending a prompt", async () => {
+    const termId = "t-codex-exit-timeout";
+    const originalNow = Date.now;
+    expect(await session.start(termId, codexLaunch, "H:/project")).toBeNull();
+    try {
+      await codexHandshake();
+      expect(session.requestExit(termId)).toBe("armed");
+      Date.now = () => originalNow() + 2000;
+      expect(session.requestExit(termId)).toBe("armed");
+
+      expect(session.submit(termId, "Keep going")).toBe(true);
+      expect(session.get(termId)?.exitArmed).toBe(false);
+      expect(session.requestExit(termId)).toBe("armed");
+    } finally {
+      Date.now = originalNow;
       session.stop(termId);
     }
   });
@@ -2438,6 +2676,374 @@ describe("Custom agent UI sessions", () => {
     } finally {
       unsubscribe();
       session.stop(termId);
+    }
+  });
+
+  test("registers a new session synchronously and reuses cached models while starting", async () => {
+    const firstTerm = "instant-start-first";
+    const secondTerm = "instant-start-second";
+    try {
+      const firstStart = session.start(firstTerm, grokLaunch, "H:/project");
+      // Available on the exact synchronous call before any await resolves.
+      expect(session.get(firstTerm)?.status).toBe("starting");
+      await firstStart;
+      await flush();
+      const init = sent.map(rpc).findLast((message) => message.method === "initialize");
+      feed({ jsonrpc: "2.0", id: init?.id, result: { protocolVersion: 1 } });
+      await flush();
+      const created = sent.map(rpc).findLast((message) => message.method === "session/new");
+      feed({
+        jsonrpc: "2.0",
+        id: created?.id,
+        result: {
+          sessionId: "s-cache",
+          models: {
+            currentModelId: "grok-4.6",
+            availableModels: [{ modelId: "grok-4.6", name: "Grok 4.6" }],
+          },
+        },
+      });
+      await flush();
+      expect(session.get(firstTerm)?.models).toEqual([
+        expect.objectContaining({ id: "grok-4.6", label: "Grok 4.6" }),
+      ]);
+
+      const secondStart = session.start(secondTerm, grokLaunch, "H:/project");
+      expect(session.get(secondTerm)?.status).toBe("starting");
+      expect(session.get(secondTerm)?.models).toEqual([
+        expect.objectContaining({ id: "grok-4.6", label: "Grok 4.6" }),
+      ]);
+      await secondStart;
+    } finally {
+      session.stop(firstTerm);
+      session.stop(secondTerm);
+    }
+  });
+
+  let scannedAt = 100_000;
+  test.each(AGENT_PROGRAMS)("%s protects a portless job if the provider sends no task events", async program => {
+    const launch = parseAgentLaunch(program)!;
+    const term = "native-job-" + program;
+    try {
+      await session.start(term, launch, "H:/project", undefined, { exactSettings: true });
+      if (launch.agent === "codex") await codexHandshake();
+      else if (launch.agent === "claude") feed({ type: "system", subtype: "init", session_id: term });
+      else await handshake({ loadSession: true });
+      await flush();
+      expect(session.canHibernate(term)).toBe(true);
+      const process = {
+        pid: 11, parent: 10, depth: 0, owner_kind: "agent" as const, owner_id: term,
+        owner_started_at: 500, started_at: 50_000, name: "python.exe", command: "python render.py",
+      };
+      const helper = { ...process, pid: 20, command: "python mcp-server.py" };
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [process, helper], ports: [] });
+      session.observeProcesses({ scanned_at: scannedAt - 1, processes: [], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.canHibernate(term)).toBeFalse();
+      expect(session.hibernate(term)).toBeFalse();
+      expect(nativeStops).toBe(0);
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [helper, { ...process, depth: 1, parent: 20 }], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.canHibernate(term)).toBeTrue();
+    } finally {
+      session.stop(term);
+      await flush();
+    }
+  });
+
+  test.each(["cursor-agent", "cursor", "opencode", "opencode-ai", "grok", "grok-build", "agy", "antigravity", "antigravity-cli"])(
+    "ACP %s follows a background job through a provider-initiated turn", async program => {
+      const launch = parseAgentLaunch(program)!;
+      const term = "acp-job-" + launch.agent;
+      const completions: string[] = [];
+      const off = session.subscribeTurnEnd(id => completions.push(id));
+      const update = (event: object) => feed({ method: "session/update", params: { sessionId: "s1", update: event } });
+      try {
+        await session.start(term, launch, "H:/project", undefined, { exactSettings: true });
+        await handshake({ loadSession: true });
+        session.submit(term, "Render");
+        await flush();
+        const prompt = sent.map(rpc).findLast(msg => msg.method === "session/prompt")!;
+        update({ sessionUpdate: "task_backgrounded", task_id: "render" });
+        feed({ id: prompt.id, result: { stopReason: "end_turn" } });
+        await flush();
+        expect(completions).toEqual([term]);
+        expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+        expect(session.hibernate(term)).toBeFalse();
+        update({ sessionUpdate: "task_completed", task_id: "render", will_wake: true });
+        expect(session.get(term)?.status).toBe("working");
+        expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Verified." } });
+        update({ sessionUpdate: "turn_completed" });
+        expect(completions).toEqual([term, term]);
+        expect(session.canHibernate(term)).toBeTrue();
+        update({ sessionUpdate: "background_tasks", tasks: [{ task_id: "another", status: "running" }] });
+        expect(session.canHibernate(term)).toBeFalse();
+        update({ sessionUpdate: "background_tasks", tasks: [] });
+        expect(session.canHibernate(term)).toBeTrue();
+        expect(completions).toHaveLength(2);
+      } finally {
+        off();
+        session.stop(term);
+      }
+    },
+  );
+
+  test.each(["codex", "omx"])("%s announces the automatic turn after a daemon job exactly once", async program => {
+    const term = "wait-" + program;
+    const threadId = "01900000-0000-7000-8000-000000000009";
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    const terminals = async (data: object[]) => {
+      const reading = session.refreshTasks(term);
+      await flush();
+      const list = sent.map(rpc).findLast(msg => msg.method === "thread/backgroundTerminals/list")!;
+      feed({ id: list.id, result: { data } });
+      expect(await reading).toBeTrue();
+    };
+    const complete = async (id: string) => {
+      feed({ method: "turn/completed", params: { threadId, turn: { id, status: "completed" } } });
+      feed({ method: "thread/status/changed", params: { threadId, status: { type: "idle" } } });
+      await new Promise(resolve => setTimeout(resolve, 850));
+    };
+    try {
+      await session.start(term, parseAgentLaunch(program)!, "H:/project", undefined, { exactSettings: true });
+      await codexHandshake(threadId);
+      session.submit(term, "Render");
+      await flush();
+      const start = sent.map(rpc).find(msg => msg.method === "turn/start");
+      feed({ id: start?.id, result: { turn: { id: "initial" } } });
+      await terminals([{ processId: "render" }]);
+      await complete("initial");
+      expect(completions).toEqual([term]);
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.hibernate(term)).toBeFalse();
+
+      await terminals([]);
+      feed({ method: "turn/started", params: { threadId, turn: { id: "callback", status: "inProgress" } } });
+      expect(session.get(term)?.status).toBe("working");
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.hibernate(term)).toBeFalse();
+      await complete("callback");
+      expect(completions).toEqual([term, term]);
+      expect(session.canHibernate(term)).toBeTrue();
+      expect(sent.map(rpc).filter(msg => msg.method === "turn/start")).toHaveLength(1);
+    } finally {
+      off();
+      session.stop(term);
+    }
+  });
+
+  test("Codex checks the daemon again before hibernation and defers on a failed probe", async () => {
+    const term = "codex-preflight";
+    await session.start(term, codexLaunch, "H:/project");
+    await codexHandshake();
+    for (const [response, safe] of [
+      [{ result: { data: [{ processId: "build" }] } }, false],
+      [{ error: { code: -32000, message: "Try again" } }, false],
+      [{ result: { data: [] } }, true],
+      [{ error: { code: -32601, message: "Unsupported" } }, true],
+    ] as const) {
+      const ready = session.confirmIdle(term);
+      await flush();
+      const request = sent.map(rpc).findLast(msg => msg.method === "thread/backgroundTerminals/list")!;
+      feed({ id: request.id, ...response });
+      expect(await ready).toBe(safe);
+    }
+  });
+
+  test.each(["claude", "claude-code", "claudex", "omc"])("%s stays live across a background shell wait and announces the automatic reply", async program => {
+    const term = "wait-" + program;
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    try {
+      await session.start(term, { ...grokLaunch, agent: "claude", program }, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: term });
+      session.submit(term, "Build the video");
+      feed({ type: "assistant", message: { content: [
+        { type: "tool_use", id: "shell", name: "Bash", input: { command: "render", run_in_background: true } },
+      ] } });
+      feed({ type: "user", tool_use_result: { backgroundTaskId: "job" },
+        message: { content: [{ type: "tool_result", tool_use_id: "shell", content: "Started" }] } });
+      feed({ type: "assistant", message: { id: "wait", stop_reason: "end_turn", content: [{ type: "text", text: "Waiting." }] } });
+      feed({ type: "result", subtype: "success" });
+      await flush();
+      expect(session.get(term)?.status).toBe("idle");
+      expect(completions).toEqual([term]);
+      expect(session.canHibernate(term)).toBe(false);
+      expect(session.hibernate(term)).toBe(false);
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.activeWork).toBe(true);
+
+      feed({ type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+      feed({ type: "stream_event", event: { type: "message_start" } });
+      expect(session.get(term)?.status).toBe("working");
+      expect(session.hibernate(term)).toBe(false);
+      // Automatic replies may have no second top-level result.
+      feed({ type: "assistant", message: { id: "answer", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } });
+      expect(session.get(term)?.status).toBe("idle");
+      expect(session.canHibernate(term)).toBe(true);
+      feed({ type: "result", subtype: "success" });
+      expect(completions).toEqual([term, term]);
+    } finally {
+      off();
+      session.stop(term);
+      workspaceRecovery.remove(term);
+    }
+  });
+
+  test("hibernates an idle Claude session without losing transcript, draft, or resume id, and wakes with --resume", async () => {
+    const termId = "hibernate-claude";
+    const claudeLaunch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
+    try {
+      await session.start(termId, claudeLaunch, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: "claude-sess-42", model: "claude-sonnet-4-6" });
+      session.submit(termId, "Fix the leak");
+      feed({
+        type: "assistant",
+        message: { id: "a1", content: [{ type: "text", text: "Done." }] },
+      });
+      feed({ type: "result", subtype: "success", session_id: "claude-sess-42" });
+      await flush();
+
+      session.setDraft(termId, "Follow-up draft");
+      session.setDraftImages(termId, [image]);
+      expect(session.canHibernate(termId)).toBe(true);
+
+      const stopsBefore = nativeStops;
+      expect(session.hibernate(termId)).toBe(true);
+      await flush();
+
+      expect(session.isActive(termId)).toBe(false);
+      expect(session.get(termId)).toBeNull();
+      expect(session.isHibernated(termId)).toBe(true);
+      expect(nativeStops).toBeGreaterThan(stopsBefore);
+      expect(session.getDraft(termId)).toBe("Follow-up draft");
+      expect(session.getDraftImages(termId)).toEqual([image]);
+
+      const saved = workspaceRecovery.get(termId)?.agent;
+      expect(saved?.runtime).toBeUndefined();
+      expect(saved?.sessionId).toBe("claude-sess-42");
+      expect(saved?.launch.resumeId).toBe("claude-sess-42");
+      expect(saved?.items.some((item) => item.kind === "user" && item.text === "Fix the leak")).toBe(true);
+      expect(session.hibernatedState(termId)?.sessionId).toBe("claude-sess-42");
+
+      // Reopening with the saved snapshot shows history immediately and spawns with --resume.
+      await session.start(
+        termId,
+        { ...saved!.launch, prompt: null, resume: false, resumeId: saved!.sessionId },
+        saved!.cwd,
+        saved!,
+      );
+      expect(session.isActive(termId)).toBe(true);
+      expect(session.isHibernated(termId)).toBe(false);
+      expect(spawn?.args).toContain("--resume");
+      expect(spawn?.args).toContain("claude-sess-42");
+      expect(session.get(termId)?.items.some((item) => item.kind === "user" && item.text === "Fix the leak")).toBe(true);
+      expect(session.getDraft(termId)).toBe("Follow-up draft");
+    } finally {
+      session.stop(termId);
+      workspaceRecovery.remove(termId);
+    }
+  });
+
+  test("hibernating a blank session drops provisional session ids so waking starts fresh", async () => {
+    const termId = "hibernate-blank-codex";
+    try {
+      await session.start(termId, codexLaunch, "H:/project");
+      await codexHandshake("provisional-empty-thread");
+      session.setDraft(termId, "Draft before first send");
+      expect(session.canHibernate(termId)).toBe(true);
+
+      expect(session.hibernate(termId)).toBe(true);
+      await flush();
+
+      const saved = workspaceRecovery.get(termId)?.agent;
+      expect(saved?.sessionId).toBeNull();
+      expect(saved?.launch.resumeId).toBeNull();
+      expect(saved?.draft).toBe("Draft before first send");
+      expect(nativeStopModes.at(-1)).toBe(false);
+    } finally {
+      session.stop(termId);
+      workspaceRecovery.remove(termId);
+    }
+  });
+
+  test("blank Codex schedules survive sleep but cannot follow a different chat in the same pane", async () => {
+    const term = "sleeping-schedules";
+    await session.start(term, codexLaunch, "H:/project");
+    await codexHandshake("temporary");
+    const destination = scheduleDestination(session.get(term));
+    const completion = { targetTermId: "other", targetLabel: "Other", destination };
+    const repeat = { agent: "codex", sessionId: "temporary", remaining: 2, minutes: 5 };
+    const timed = { at: 100, text: "Follow up", repeat, destination };
+
+    expect(session.hibernate(term)).toBeTrue();
+    const saved = workspaceRecovery.get(term)!.agent!;
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.hibernatedState(term))).toBeTrue();
+      expect(matchesScheduleDestination(send, null)).toBeFalse();
+    }
+    await session.start(term, saved.launch, saved.cwd, saved);
+    await codexHandshake("after-sleep");
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.get(term))).toBeTrue();
+    }
+
+    await session.newChat(term);
+    await codexHandshake("different");
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.get(term))).toBeFalse();
+    }
+  });
+
+  test("refuses to hibernate busy sessions or non-resumable ACP sessions with history", async () => {
+    const busyTerm = "hibernate-busy-claude";
+    const nonResumableAcp = "hibernate-nonresumable-acp";
+    const resumableAcp = "hibernate-resumable-acp";
+    try {
+      await session.start(busyTerm, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: "busy-1" });
+      session.submit(busyTerm, "Still running");
+      await flush();
+      expect(session.get(busyTerm)?.status).toBe("working");
+      expect(session.canHibernate(busyTerm)).toBe(false);
+      expect(session.hibernate(busyTerm)).toBe(false);
+
+      // ACP agent without loadSession: blank can hibernate, but once it has turns it stays awake.
+      await session.start(nonResumableAcp, cursorLaunch, "H:/project");
+      await handshake({ loadSession: false });
+      expect(session.canHibernate(nonResumableAcp)).toBe(true);
+      session.submit(nonResumableAcp, "Keep my unresumable context");
+      await flush();
+      const promptReq = sent.map(rpc).findLast((message) => message.method === "session/prompt");
+      feed({ jsonrpc: "2.0", id: promptReq?.id, result: { stopReason: "end_turn" } });
+      await flush();
+      expect(session.get(nonResumableAcp)?.status).toBe("idle");
+      expect(session.canHibernate(nonResumableAcp)).toBe(false);
+
+      // ACP agent with loadSession: idle with history CAN hibernate cleanly.
+      await session.start(resumableAcp, openCodeLaunch, "H:/project");
+      await handshake({ loadSession: true });
+      session.submit(resumableAcp, "Resumable turn");
+      await flush();
+      const resumableReq = sent.map(rpc).findLast((message) => message.method === "session/prompt");
+      feed({ jsonrpc: "2.0", id: resumableReq?.id, result: { stopReason: "end_turn" } });
+      await flush();
+      expect(session.get(resumableAcp)?.status).toBe("idle");
+      expect(session.canHibernate(resumableAcp)).toBe(true);
+      expect(session.hibernate(resumableAcp)).toBe(true);
+      expect(workspaceRecovery.get(resumableAcp)?.agent?.sessionId).toBe("s1");
+    } finally {
+      session.stop(busyTerm);
+      session.stop(nonResumableAcp);
+      session.stop(resumableAcp);
+      workspaceRecovery.remove(busyTerm);
+      workspaceRecovery.remove(nonResumableAcp);
+      workspaceRecovery.remove(resumableAcp);
     }
   });
 });

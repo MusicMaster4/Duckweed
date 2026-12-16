@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
-import { inboxRows } from "../lib/inbox";
+import { inboxRows, reviewRemaining } from "../lib/inbox";
 import { useThreads, type ThreadSource } from "../hooks/useThreads";
 import * as bus from "../lib/bus";
-import { matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
+import { completionLabel, completionTooltip, matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
@@ -16,14 +16,20 @@ import "./ThreadSidebar.css";
 
 interface Props extends ThreadSource {
   inboxOrder: MutableRefObject<readonly string[] | null>;
+  /** How long a read thread stays in the Inbox after you leave it. */
+  reviewMs: number;
   projects: ProjectControls;
   active: string | null;
   highlighted: string | null;
   colors: ProjectColors;
-  onRename: (id: string, title: string) => void;
+  /** Mark a finished thread as read and take it out of the Inbox. */
+  onSettle: (term: string) => void;
+  /** Put a read thread back in the Inbox as unread, to come back to later. */
+  onMarkUnread: (term: string) => void;
   onPin: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onNew: () => void;
+  onNewInProject: (path: string) => void;
   onBrowse: () => void;
   onQuickTerminal: () => void;
   onCommands: () => void;
@@ -46,6 +52,41 @@ function stateText(row: Thread) {
   if (row.status === "exited") return "Exited";
   if (row.unread) return "";
   return timeAgo(row.at).replace("just now", "").replace(" ago", "");
+}
+
+function minutesLeft(ms: number) {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+// Countdown for a read Inbox thread. It starts full when you leave the
+// thread and drains until the thread leaves the Inbox.
+function InboxTimer({ until, span }: { until: number; span: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!Number.isFinite(until)) return;
+    setNow(Date.now());
+    const step = Math.min(15_000, Math.max(1000, span / 200));
+    const timer = window.setInterval(() => setNow(Date.now()), step);
+    return () => window.clearInterval(timer);
+  }, [until, span]);
+  const remaining = reviewRemaining(until, now, span);
+  const label = Number.isFinite(until)
+    ? `Leaves the Inbox in ${minutesLeft(until - now)}`
+    : `Leaves the Inbox ${minutesLeft(span)} after you close it`;
+  return (
+    <span className="thread-inbox-timer" role="img" aria-label={label} title={label}
+      style={{ "--remaining": `${remaining * 100}%` } as CSSProperties}>
+      <svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true">
+        <circle className="thread-inbox-track" cx="6" cy="6" r="6" fill="currentColor" stroke="none" />
+        <circle cx="6" cy="6" r="3" strokeWidth="6" strokeLinecap="butt" transform="rotate(-90 6 6)"
+          pathLength="1" strokeDasharray={`${remaining} 1`} />
+      </svg>
+    </span>
+  );
 }
 
 function reveal(termId: string) {
@@ -96,7 +137,6 @@ function useInboxMotion(list: { current: HTMLDivElement | null }, terms: string[
 
 export function ThreadSidebar(props: Props) {
   const rows = useThreads(props);
-  const [editing, setEditing] = useState<string | null>(null);
   const appearance = props.projects.appearance;
   const [followUp, setFollowUp] = useState(false);
   const [query, setQuery] = useState("");
@@ -110,6 +150,8 @@ export function ThreadSidebar(props: Props) {
   const selected = useRef<HTMLButtonElement>(null);
   const previous = useRef<readonly string[]>([]);
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox")));
+  const running = rows.filter(row => inFilter(row, "Running")).length;
+  const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
   const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name);
   const list = useRef<HTMLDivElement>(null);
   const displayed = filter === "Inbox" ? groups.flatMap(([, group]) => group.map(row => row.term)) : null;
@@ -144,23 +186,21 @@ export function ThreadSidebar(props: Props) {
     const frame = requestAnimationFrame(() => selected.current?.scrollIntoView({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   }, [props.active, current?.tab.pinned, current?.project]);
-  const open = (mode: "new" | "history", folder = path) => bus.emit("thread:open", { mode, path: folder });
+  const openHistory = () => bus.emit("thread:open", { mode: "history", path });
 
   return (
-    <aside className="thread-sidebar" aria-label="Threads">
+    <aside className="thread-sidebar" aria-label="Threads" data-tour="sidebar">
       <div className="thread-actions">
-        <button className="thread-new" onClick={props.onNew} title={props.active ? "Choose a project (Ctrl+Shift+N)" : "New thread in the last project (Ctrl+Shift+D)"}>
+        <button className="thread-new" data-tour="new-thread" onClick={props.onNew} title={props.active ? "Choose a project (Ctrl+Shift+N)" : "New thread in the last project (Ctrl+Shift+D)"}>
           <ThreadIcon name="new" />New thread
         </button>
-        {rows.some(row => row.hasSubagents) && <button className="thread-btn" aria-label="Agent map" title="Agent map"
-          onClick={() => bus.emit("agent:map", { termId: current?.term })}><ThreadIcon name="network" /></button>}
-        {props.active !== null && <button className="thread-btn" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
+        {props.active !== null && <button className="thread-btn" data-tour="open-project" aria-label="Open project" title="Open project" onClick={props.onBrowse}>
           <ThreadIcon name="addFolder" />
         </button>}
         <button className="thread-btn" aria-label="Quick terminal" title="Quick terminal" onClick={props.onQuickTerminal}>
           <ThreadIcon name="terminal" />
         </button>
-        <button className="thread-btn" aria-label="Resume a conversation" title="Resume a conversation" onClick={() => open("history")}>
+        <button className="thread-btn" aria-label="Resume a conversation" title="Resume a conversation" onClick={openHistory}>
           <ThreadIcon name="history" />
         </button>
       </div>
@@ -174,11 +214,10 @@ export function ThreadSidebar(props: Props) {
           }} />
         {query && <button aria-label="Clear search" onClick={() => setQuery("")}><ThreadIcon name="close" /></button>}
       </div>
-      <div className="thread-filters">
+      <div className="thread-filters" data-tour="thread-filters">
         {filters.map(name => (
-          <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}
-            title={name === "Inbox" ? "Approvals, errors and completed threads. Read threads stay for 30 minutes after you leave." : undefined}>
-            {name}{name === "Inbox" && inbox.length > 0 && <i>{inbox.length}</i>}
+          <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}>
+            {name}{!!counts[name] && <i>{counts[name]}</i>}
           </button>
         ))}
       </div>
@@ -217,37 +256,39 @@ export function ThreadSidebar(props: Props) {
                 </button>
                 {project && !pinned && <ProjectActions path={project} controls={props.projects} />}
                 {project && !pinned && <button className="thread-btn" aria-label={`New thread in ${name}`}
-                  title="New thread in this project" onClick={() => open("new", project)}><ThreadIcon name="plus" /></button>}
+                  title="New thread in this project" onClick={() => props.onNewInProject(project)}><ThreadIcon name="plus" /></button>}
               </div>
               {expanded && group.map(row => {
                 const active = row.term === props.active;
-                const status = stateText(row);
-                const description = row.unread ? `${status || "Completed"}, unread` : status;
+                const until = props.reviews?.get(row.term);
+                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle" && !row.backgroundWait;
+                const status = timer || row.backgroundWait ? "" : stateText(row);
+                const label = row.backgroundWait ? "Waiting for background work (suspension paused)" : status;
+                const description = row.unread ? `${label || "Completed"}, unread` : label;
                 const scheduled = inFilter(row, "Scheduled");
-                const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
+                const conversation = row.agent
+                  ? { agent: row.agent, sessionId: row.sessionId, draftThreadId: row.draftThreadId }
+                  : null;
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
-                if (editing === row.term) return (
-                  <input key={row.term} className="thread-rename" autoFocus maxLength={110} aria-label="Rename thread"
-                    defaultValue={row.title} onFocus={e => e.target.select()}
-                    onBlur={e => {
-                      const title = e.target.value.trim();
-                      if (title && title !== row.title) props.onRename(row.tab.id, title);
-                      setEditing(null);
-                    }} onKeyDown={e => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                      if (e.key === "Escape") { e.currentTarget.value = ""; e.currentTarget.blur(); }
-                    }} />
-                );
+                // Waiting and failed threads stay in the Inbox until they are answered.
+                const reviewable = inFilter(row, "Inbox") && row.status !== "waiting" && row.status !== "error";
+                const settle = reviewable && !row.backgroundWait;
                 return (
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
-                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}>
+                    data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}
+                    data-sleeping={row.sleeping || undefined}
+                    data-settle={settle || undefined}>
                     <button className="thread-row" data-thread-term={row.term} ref={active ? selected : undefined}
                       aria-current={active ? "page" : undefined}
-                      aria-label={[pinned && row.project && appearance.name(row.project), row.title, description, scheduled && "Scheduled"].filter(Boolean).join(", ")}
-                      title={[row.title, row.label, row.project, description].filter(Boolean).join("\n")}
-                      onClick={() => reveal(row.term)} onDoubleClick={() => setEditing(row.term)}
-                      onKeyDown={e => { if (e.key === "F2") setEditing(row.term); }}>
+                      aria-label={[pinned && row.project && appearance.name(row.project), row.title, description, row.sleeping && "Suspended", scheduled && "Scheduled"].filter(Boolean).join(", ")}
+                      title={[row.title, row.label, row.project, description, row.sleeping && "Suspended to save memory (click to resume)"].filter(Boolean).join("\n")}
+                      onClick={() => reveal(row.term)}
+                      onKeyDown={e => {
+                        if (e.key !== "F2") return;
+                        reveal(row.term);
+                        bus.emit("thread:rename", { termId: row.term });
+                      }}>
                       {provider ? <AgentProviderIcon agent={provider} program={row.program} /> : <ThreadIcon name="terminal" />}
                       <span className="thread-row-title">
                         {pinned && row.tab.project && <small>{appearance.name(row.project)}</small>}
@@ -255,22 +296,33 @@ export function ThreadSidebar(props: Props) {
                       </span>
                       <span className="thread-row-state">
                         {scheduled && <ThreadIcon name="clock" />}{status}
+                        {row.backgroundWait && <svg className="thread-background-wait" width="15" height="15"
+                          viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                          <path d="M7 2.5a1.15 1.15 0 0 1 2 0l5.5 10a1.1 1.1 0 0 1-1 1.6h-11a1.1 1.1 0 0 1-1-1.6Z" />
+                          <path d="M8 6v3.4M8 11.6v.1" />
+                        </svg>}
+                        {timer && <InboxTimer until={until} span={props.reviewMs} />}
                       </span>
                     </button>
                     <div className="thread-row-actions">
-                      <button className="thread-btn" title="Rename thread (F2)" aria-label="Rename thread"
-                        onClick={() => setEditing(row.term)}><ThreadIcon name="new" /></button>
-                      <button className="thread-btn" title={row.tab.pinned ? "Unpin thread" : "Pin thread"}
-                        aria-label={row.tab.pinned ? "Unpin thread" : "Pin thread"} onClick={() => props.onPin(row.tab.id)}>
-                        <ThreadIcon name="pin" />
-                      </button>
+                      {settle && <button className="thread-btn" title="Settle: mark as read and remove from the Inbox"
+                        aria-label={"Settle " + row.title} onClick={() => props.onSettle(row.term)}><ThreadIcon name="check" /></button>}
+                      {filter === "Inbox"
+                        ? reviewable && !row.unread && <button className="thread-btn" title="Mark as unread"
+                          aria-label={"Mark " + row.title + " as unread"} onClick={() => props.onMarkUnread(row.term)}>
+                          <ThreadIcon name="unread" />
+                        </button>
+                        : <button className="thread-btn" title={row.tab.pinned ? "Unpin thread" : "Pin thread"}
+                          aria-label={row.tab.pinned ? "Unpin thread" : "Pin thread"} onClick={() => props.onPin(row.tab.id)}>
+                          <ThreadIcon name="pin" />
+                        </button>}
                       <button className="thread-btn" title="Close thread"
                         aria-label="Close thread" onClick={() => props.onClose(row.tab.id)}><ThreadIcon name="close" /></button>
                     </div>
                     {filter === "Scheduled" && <>
                       {row.after && <div className="thread-queue">
-                        <span title={row.after.targetLabel}>
-                          After {row.after.targetLabel}
+                        <span title={completionTooltip(row.after)}>
+                          After {completionLabel(row.after)}
                           {!matchesScheduleDestination(row.after, conversation, row.rawAgent)
                             ? <small>Paused until the original thread resumes</small>
                             : row.after.triggered && <small>Waiting to send</small>}
@@ -298,14 +350,14 @@ export function ThreadSidebar(props: Props) {
         {!groups.length && <div className="thread-none">
           {query ? "No matching threads." : filter === "Inbox" ? "You’re all caught up." :
             filter === "Scheduled" ? "No scheduled messages." : filter === "Running" ? "No running threads." : "No open threads."}
-          {query && <button onClick={() => open("history")}>Search history</button>}
+          {query && <button onClick={openHistory}>Search history</button>}
         </div>}
       </div>
       <div className="thread-bottom">
         <button aria-pressed={props.power} onClick={props.onPower}><ThreadIcon name="power" />{props.power ? "Power watch on" : "Power watch"}</button>
         {rows.some(canFollowUp) && <button className="thread-btn thread-multi" title="Schedule a follow-up for selected threads"
           onClick={() => setFollowUp(true)}><ThreadIcon name="send" />Follow up</button>}
-        <button className="thread-btn" title="Command palette (Ctrl+Shift+P)" aria-label="Command palette" onClick={props.onCommands}>
+        <button className="thread-btn" data-tour="command-palette" title="Command palette (Ctrl+Shift+P)" aria-label="Command palette" onClick={props.onCommands}>
           <ThreadIcon name="commands" />
         </button>
       </div>

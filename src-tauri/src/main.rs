@@ -8,6 +8,7 @@ mod agent_sessions;
 mod antigravity_subagents;
 mod automatic_approval;
 mod claude_subagents;
+mod codex_audio;
 mod codex_desktop;
 mod codex_transport;
 mod discord_presence;
@@ -16,6 +17,7 @@ mod git;
 mod launch;
 mod memory;
 mod mobile_push;
+mod openrouter;
 mod ports;
 mod power;
 mod process_tree;
@@ -46,7 +48,7 @@ use discord_presence::DiscordPresence;
 use fs::{DirEntry, FileContent, SearchGeneration, SearchProject, SearchResponse, WorkspacePath};
 use git::{Branches, Diff, DiffStats, FileDiff};
 use launch::{LaunchIntent, PendingLaunch};
-use ports::{ForwardInfo, PortManager, PortSnapshot};
+use ports::{ForwardInfo, PortManager, PortSnapshot, ProcessSnapshot};
 use project::ProjectInfo;
 use pty::{PtyManager, SpawnResult};
 use shells::ShellInfo;
@@ -157,7 +159,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 14] = [
+const DURABLE_SETTING_KEYS: [&str; 15] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
@@ -174,6 +176,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:cooldown-pools:v1",
     "duckweed:project-settings:v1",
     "duckweed:project-providers:v1",
+    "duckweed:onboarding:v1",
     COMMAND_HISTORY_KEY,
 ];
 
@@ -485,10 +488,21 @@ async fn read_dropped_image(path: String) -> Result<Vec<u8>, String> {
     blocking(move || fs::read_dropped_image(&path)).await
 }
 
-/// Save the popup editor's buffer back to disk.
+/// Save the editor buffer, or initialize a missing file for the Context tool.
 #[tauri::command]
-async fn write_file(path: String, content: String) -> Result<(), String> {
-    blocking(move || fs::write_file(&path, content)).await
+async fn write_file(
+    path: String,
+    content: String,
+    create_only: Option<bool>,
+) -> Result<(), String> {
+    blocking(move || {
+        if create_only.unwrap_or(false) {
+            fs::create_file_if_missing(&path, content)
+        } else {
+            fs::write_file(&path, content)
+        }
+    })
+    .await
 }
 
 /// Read a file requested by an agent after resolving filesystem links and
@@ -518,6 +532,18 @@ async fn git_branches(path: String) -> Result<Branches, String> {
 #[tauri::command]
 async fn git_create_worktree(path: String, name: String) -> Result<ProjectInfo, String> {
     blocking(move || git::create_worktree(&path, &name)).await
+}
+
+/// Every checkout of the repository, with what each one has uncommitted.
+#[tauri::command]
+async fn git_worktrees(path: String) -> Result<Vec<git::Worktree>, String> {
+    blocking(move || git::worktrees(&path)).await
+}
+
+/// Delete a linked worktree. Its branch and commits are kept.
+#[tauri::command]
+async fn git_remove_worktree(path: String, target: String, force: bool) -> Result<(), String> {
+    blocking(move || git::remove_worktree(&path, &target, force)).await
 }
 
 #[tauri::command]
@@ -610,6 +636,33 @@ async fn ports_list(
     let agents = agents.inner().clone();
     let ports = ports.inner().clone();
     blocking(move || Ok(ports::snapshot(&ptys, &agents, &ports))).await
+}
+
+/// Processes still running under Duckweed's threads, and their listeners.
+#[tauri::command]
+async fn processes_list(
+    ptys: State<'_, PtyManager>,
+    agents: State<'_, AgentProcManager>,
+    ports: State<'_, PortManager>,
+) -> Result<ProcessSnapshot, String> {
+    let ptys = ptys.inner().clone();
+    let agents = agents.inner().clone();
+    let ports = ports.inner().clone();
+    blocking(move || Ok(ports::processes(&ptys, &agents, &ports))).await
+}
+
+/// Stop one listed process tree, after rechecking its Duckweed ancestry.
+#[tauri::command]
+async fn process_stop(
+    ptys: State<'_, PtyManager>,
+    agents: State<'_, AgentProcManager>,
+    ports: State<'_, PortManager>,
+    pid: u32,
+) -> Result<(), String> {
+    let ptys = ptys.inner().clone();
+    let agents = agents.inner().clone();
+    let ports = ports.inner().clone();
+    blocking(move || ports::stop_process(pid, &ptys, &agents, &ports)).await
 }
 
 /// Stop the process that owns a listener, after rechecking its Duckweed ancestry.
@@ -739,6 +792,21 @@ async fn opencode_models_refresh() -> Result<(), String> {
     blocking(agent_proc::refresh_opencode_models).await
 }
 
+#[tauri::command]
+async fn codex_recover_audio(
+    codex_home: Option<String>,
+    path: std::path::PathBuf,
+    thread_id: String,
+    turn_id: String,
+) -> Result<codex_audio::RecoveredThread, String> {
+    blocking(move || {
+        let home = codex_home.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
+            .unwrap_or_else(|| std::path::PathBuf::from(home_dir()).join(".codex"));
+        codex_audio::recover(&home, &path, &thread_id, &turn_id).map_err(|e| e.to_string())
+    }).await
+}
+
 /// Browser and Computer Use connection settings for a new Codex provider thread.
 /// `None` means the ChatGPT desktop app is not running or not signed in.
 #[tauri::command]
@@ -788,6 +856,12 @@ fn agent_proc_health(manager: State<'_, AgentProcManager>, id: String) -> Option
     manager.health(&id)
 }
 
+/// Terminal ids with a currently live native agent process.
+#[tauri::command]
+fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Vec<String> {
+    manager.live_ids()
+}
+
 /// Global unattended permission policy, independent of window focus or visibility.
 #[tauri::command]
 fn agent_automatic_approval(manager: State<'_, AgentProcManager>, setting: serde_json::Value) {
@@ -830,19 +904,12 @@ async fn agent_codex_interrupt(manager: State<'_, AgentProcManager>, id: String)
 }
 
 #[tauri::command]
-async fn agent_proc_stop(
+fn agent_proc_stop(
     manager: State<'_, AgentProcManager>,
     id: String,
     preserve_codex_work: Option<bool>,
 ) -> Result<(), String> {
-    let manager = manager.inner().clone();
-    blocking(move || {
-        if preserve_codex_work.unwrap_or(false) {
-            manager.disconnect(&id)
-        } else {
-            manager.stop(&id)
-        }
-    }).await
+    manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))
 }
 
 fn home_path() -> PathBuf {
@@ -1066,15 +1133,50 @@ fn codex_desktop_url(thread_id: Option<&str>, cwd: &str, prompt: Option<&str>) -
     Ok(url.into())
 }
 
-/// Open an explicitly clicked local document from an agent response.
+/// Where the frontend should show a clicked agent link the OS must not run.
+#[derive(serde::Serialize)]
+struct AgentEditorTarget {
+    path: String,
+    line: Option<u32>,
+}
+
+/// Open an explicitly clicked local link from an agent response.
+///
+/// Documents, media and folders go to the OS default application. Anything
+/// else is returned so the frontend shows it in the built-in editor instead,
+/// since the OS default for scripts would execute them.
 #[tauri::command]
-async fn open_agent_document(path: String) -> Result<(), String> {
+async fn open_agent_document(path: String) -> Result<Option<AgentEditorTarget>, String> {
     blocking(move || {
-        let resolved = agent_documents::resolve_document(&path)?;
-        let path = resolved.to_string_lossy();
         // Windows canonical paths carry a device prefix the shell need not see.
-        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
-        open_with_default_handler(path)
+        let plain = |resolved: std::path::PathBuf| {
+            let path = resolved.to_string_lossy();
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
+        };
+        match agent_documents::resolve(&path)? {
+            agent_documents::Opening::External(resolved) => {
+                open_with_default_handler(&plain(resolved))?;
+                Ok(None)
+            }
+            agent_documents::Opening::Editor { path, line } => {
+                Ok(Some(AgentEditorTarget { path: plain(path), line }))
+            }
+        }
+    }).await
+}
+
+/// Show a folder in the system file manager (Explorer, Finder, ...).
+///
+/// Only existing directories are accepted, so this can never be used to launch
+/// a file through its default handler.
+#[tauri::command]
+async fn reveal_folder(path: String) -> Result<(), String> {
+    blocking(move || {
+        let folder = std::path::Path::new(&path);
+        if !folder.is_dir() {
+            return Err(format!("not a folder: {path}"));
+        }
+        open_with_default_handler(&path)
     }).await
 }
 
@@ -1521,8 +1623,9 @@ fn main() {
             project_catalog::project_digest,
             project_describe::project_describe,
             project_describe::project_describe_cancel,
-            project_embeddings::project_embedding_key_set,
-            project_embeddings::project_embedding_key_present,
+            openrouter::openrouter_key_set,
+            openrouter::openrouter_key_present,
+            openrouter::openrouter_complete,
             project_embeddings::project_embed,
             usage::project_usage,
             list_dir,
@@ -1537,6 +1640,8 @@ fn main() {
             git_branches,
             git_checkout,
             git_create_worktree,
+            git_worktrees,
+            git_remove_worktree,
             git_discard_all,
             git_diff_stats,
             git_diff,
@@ -1551,6 +1656,8 @@ fn main() {
             port_close,
             port_forward,
             port_forward_stop,
+            processes_list,
+            process_stop,
             agent_watch,
             agent_unwatch,
             agent_sessions_list,
@@ -1565,6 +1672,7 @@ fn main() {
             agent_proc_attach,
             agent_proc_sequence,
             agent_proc_health,
+            agent_proc_live_ids,
             agent_proc_send,
             agent_automatic_approval,
             agent_proc_set_runtime_roots,
@@ -1578,7 +1686,9 @@ fn main() {
             open_url,
             open_codex_desktop,
             codex_desktop_bridge,
+            codex_recover_audio,
             open_agent_document,
+            reveal_folder,
             play_completion_sound,
             power_action,
             take_launch_intent,

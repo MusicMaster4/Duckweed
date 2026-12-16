@@ -7,7 +7,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import { agentHasUnfinishedWork } from "./agents/activity";
+import { agentHasCloseBlockingWork } from "./agents/activity";
 import { AGENT_IDS } from "./agents/catalog";
 import { parseAgentLaunch, type AgentLaunch } from "./agents/launch";
 import * as agentSessions from "./agents/session";
@@ -109,6 +109,8 @@ interface Session extends TermMeta {
   spawned: boolean;
   /** Set once the spawn handshake starts; a second start would collide server-side. */
   starting: boolean;
+  /** Deferred shell start parameters for agent-first panes until they fall back to the shell. */
+  pendingShellOpts: TerminalStartOptions | null;
   /** When the hidden shell under an agent surface was last replaced after dying. */
   shellRespawns: number[];
   /** Bytes typed before the PTY was ready. */
@@ -735,7 +737,7 @@ export function openThread(
   options: agentSessions.ThreadLaunchOptions = {},
 ): void {
   if (!TAURI_RUNTIME || !opts.cwd) throw new Error("Open a project in the desktop app first.");
-  const session = sessions.get(id) ?? create(id, opts);
+  const session = sessions.get(id) ?? create(id, opts, true);
   if (session.agentUi || session.exited || session.busy || session.ran) {
     throw new Error("This terminal is in use. Open another thread.");
   }
@@ -761,6 +763,7 @@ export function closeAgentUi(id: string): void {
     session.ran = restore.ran;
     session.processStartedAt = restore.processStartedAt;
   }
+  ensureShellStarted(session);
   // Completion identity belongs to the terminal, across agent launches. The
   // phone retains its read sequence, so rewinding it would suppress new turns
   // as already read and let stale read receipts acknowledge later responses.
@@ -902,8 +905,12 @@ const TYPING_IDLE_MS = 600;
 
 /** Send bytes to the shell, queueing them if the PTY is not up yet. */
 function send(session: Session, data: string): void {
-  if (session.spawned) void ptyWrite(session.id, data);
-  else session.pending.push(data);
+  if (session.spawned) {
+    void ptyWrite(session.id, data);
+  } else {
+    ensureShellStarted(session);
+    session.pending.push(data);
+  }
 }
 
 function isTyping(session: Session): boolean {
@@ -1061,7 +1068,7 @@ interface TerminalStartOptions {
   command?: string | null;
 }
 
-function create(id: string, opts: TerminalStartOptions): Session {
+function create(id: string, opts: TerminalStartOptions, deferShell = false): Session {
   const recovery = workspaceRecovery.get(id);
   opts = { ...opts, cwd: recovery?.cwd || opts.cwd, shell: recovery?.shell ?? opts.shell };
   const metrics = metricsFor(fontSize);
@@ -1130,6 +1137,7 @@ function create(id: string, opts: TerminalStartOptions): Session {
     dataChannel: null,
     spawned: false,
     starting: false,
+    pendingShellOpts: null,
     shellRespawns: [],
     pending: [],
     decoder: new TextDecoder(),
@@ -1530,19 +1538,104 @@ function create(id: string, opts: TerminalStartOptions): Session {
       ...saved.launch, prompt: null, resume: false, resumeId: saved.sessionId,
     }, saved.cwd, saved);
   }
-  void start(session, opts);
+  const defer = deferShell || Boolean(recovery?.agent);
+  if (defer) {
+    session.pendingShellOpts = opts;
+  } else {
+    void start(session, opts);
+  }
   return session;
+}
+
+function ensureShellStarted(session: Session): void {
+  if (session.starting || session.spawned || session.exited || !session.pendingShellOpts) return;
+  const opts = session.pendingShellOpts;
+  session.pendingShellOpts = null;
+  void start(session, { ...opts, cwd: session.cwd || opts.cwd });
+}
+
+function wakeAgentFromRecovery(session: Session): boolean {
+  if (agentSessions.isActive(session.id)) return false;
+  const saved = workspaceRecovery.get(session.id)?.agent;
+  if (!saved) return false;
+  session.agentUi = saved.launch.agent;
+  session.agentUiRestore ??= { ran: false, processStartedAt: null, rawLaunchText: null };
+  hideVisualCursor(session);
+  void agentSessions.start(
+    session.id,
+    { ...saved.launch, prompt: null, resume: false, resumeId: saved.sessionId },
+    saved.cwd,
+    saved,
+  );
+  notifySession(session.id);
+  return true;
 }
 
 /** Restore background panes too, so their schedules do not depend on selection. */
 export function restore(id: string, opts: TerminalStartOptions): void {
-  if (!sessions.has(id)) create(id, opts);
+  const existing = sessions.get(id);
+  if (!existing) {
+    create(id, opts);
+    return;
+  }
+  if (existing.agentUi && !agentSessions.isActive(id)) {
+    wakeAgentFromRecovery(existing);
+  }
+}
+
+/** Wake a suspended thread without requiring its pane to mount on screen. */
+export function wake(id: string, opts: TerminalStartOptions): boolean {
+  const existing = sessions.get(id);
+  if (existing) {
+    if (existing.agentUi && !agentSessions.isActive(id)) return wakeAgentFromRecovery(existing);
+    if (!existing.agentUi && !existing.spawned && !existing.starting) {
+      ensureShellStarted(existing);
+      return true;
+    }
+    return false;
+  }
+  create(id, opts);
+  return true;
+}
+
+/**
+ * Suspend an idle background agent session and release its dormant xterm grid
+ * if the underlying shell was never started. Preserves recovery state and
+ * listener subscriptions so reopening resumes transparently.
+ */
+export function hibernate(id: string): boolean {
+  if (!agentSessions.hibernate(id)) return false;
+  const session = sessions.get(id);
+  if (!session) return true;
+  if (!session.container && !session.spawned && !session.starting && !session.ran && !session.busy) {
+    session.observer?.disconnect();
+    session.observer = null;
+    session.frames.dispose();
+    session.blocks.dispose();
+    clearTyping(session);
+    hideVisualCursor(session);
+    inputFocusers.delete(id);
+    inputPasters.delete(id);
+    unbindAgent(session);
+    for (const off of session.unlisten) off();
+    if (session.dataChannel) session.dataChannel.onmessage = () => {};
+    session.dataChannel = null;
+    session.pendingShellOpts = null;
+    session.term.dispose();
+    session.host.remove();
+    sessions.delete(id);
+    notifySession(id);
+    notifyOutput(id);
+    return true;
+  }
+  notifySession(id);
+  return true;
 }
 
 export function readyForScheduledSend(id: string): boolean {
   const session = sessions.get(id);
-  return !!session && session.spawned && !session.exited &&
-    (!session.agentUi || agentSessions.readyForScheduledSend(id));
+  return !!session && !session.exited &&
+    (session.agentUi ? agentSessions.readyForScheduledSend(id) : session.spawned);
 }
 
 async function start(session: Session, opts: TerminalStartOptions) {
@@ -1701,6 +1794,8 @@ export function attach(
   opts: TerminalStartOptions = {},
 ): void {
   const session = sessions.get(id) ?? create(id, opts);
+  if (session.agentUi && !agentSessions.isActive(id)) wakeAgentFromRecovery(session);
+  else if (!session.agentUi) ensureShellStarted(session);
 
   if (session.container !== container) {
     container.appendChild(session.host);
@@ -2070,7 +2165,8 @@ export function dispose(id: string): void {
   // its closure so late output cannot retain or write to a disposed terminal.
   if (session.dataChannel) session.dataChannel.onmessage = () => {};
   session.dataChannel = null;
-  if (TAURI_RUNTIME) void ptyKill(id);
+  session.pendingShellOpts = null;
+  if (TAURI_RUNTIME && (session.starting || session.spawned)) void ptyKill(id);
   session.term.dispose();
   session.host.remove();
   sessions.delete(id);
@@ -2125,7 +2221,7 @@ export async function anyHasRunningProcess(ids: string[]): Promise<boolean> {
  */
 export async function hasCloseBlockingWork(id: string): Promise<boolean> {
   const agent = agentSessions.get(id);
-  if (agent) return agentHasUnfinishedWork(agent.status, agent.items);
+  if (agent) return agentHasCloseBlockingWork(agent);
   const session = sessions.get(id);
   if (!session || session.exited || !session.spawned) return false;
   if (session.agent) return session.agentTurns.length > 0;
@@ -2141,7 +2237,7 @@ export async function anyHasCloseBlockingWork(ids: string[]): Promise<boolean> {
   if (
     ids.some((id) => {
       const agent = agentSessions.get(id);
-      return agent ? agentHasUnfinishedWork(agent.status, agent.items) : false;
+      return agent ? agentHasCloseBlockingWork(agent) : false;
     })
   ) {
     return true;
@@ -2166,7 +2262,7 @@ export async function anyHasCloseBlockingWork(ids: string[]): Promise<boolean> {
 export function runningAgentLabel(ids: string[]): string | null {
   for (const id of ids) {
     const state = agentSessions.get(id);
-    if (state && agentHasUnfinishedWork(state.status, state.items)) return state.label;
+    if (state && agentHasCloseBlockingWork(state)) return state.label;
   }
   return null;
 }

@@ -82,7 +82,17 @@ and choose **Refresh description**.
 ## Thread view
 
 **Projects** keeps every folder you open. Type a name, path or description
-and press Enter, click a folder, or drop a new folder to open a terminal.
+and press Enter, or click a folder. Once you send a message to an agent,
+selecting a project starts a fresh conversation with the agent, model and
+reasoning effort from your latest send in this app session. The same applies
+to **New thread** in a project or worktree. Messages, attachments and elevated
+permissions stay behind. If there is no available selection, a shell opens.
+
+For a plain shell, right-click a project and choose **Open terminal**, use
+**Open folder**, or drop a folder onto Projects. The **Open terminal** button
+beside **Open folder** opens Duckweed's own reusable `experiments` folder in
+the app data directory.
+
 Unavailable folders turn gray and keep their place. Right-click or press
 `Shift+F10` on a folder to open the [project preview](docs/images/duckweed-project-preview.png).
 It shows a description, file counts, open threads, local agent history
@@ -99,9 +109,16 @@ The sidebar remembers your last filter across launches. **Inbox** collects
 approvals, errors and recent completions, including the thread you already
 have open. Arrivals leave the current draft and selection alone. Clicking a
 result clears its red title. Focusing the window or scrolling keeps it unread. If you leave without
-replying, it stays in Inbox for 30 minutes. Sending a reply removes it
+replying, it stays in Inbox for 30 minutes by default. Sending a reply removes it
 immediately and opens the next visible item, prioritizing unread results.
 When nothing remains, you return to Projects.
+
+A yellow triangle replaces the Inbox timer while the agent is waiting for
+background work. Duckweed keeps the session awake, even under memory pressure.
+If the agent resumes, its thread moves to **Running** and the next reply
+returns to **Inbox** as unread. If the work ends without another turn, the
+review timer starts again when you leave the thread or when the job ends,
+whichever comes last. Keep Duckweed open to receive these updates.
 
 Click the folder icon in the sidebar or the edit button in a project preview
 to change its display name, icon and color. Renaming a project leaves the
@@ -163,11 +180,22 @@ unattached, every prompt and checklist item is fictional, and the port IDs and
 addresses are synthetic. No account, local path, repository content, credential,
 or real public tunnel appears in these images.
 
-### Start several threads together
+### Give every agent its own checkout
 
-**Presets** opens up to 16 new threads in the current project. Each entry is a
-shell command or an empty terminal. Existing threads keep running. Saved
-layouts open as presets, in the same order as their original commands.
+**Worktrees** shows each checkout's open threads and how many commits it is
+ahead of or behind the main checkout. Filter by branch, path, commit or thread.
+Click the changed file count to review that checkout's diff, or click the branch
+to copy it. You can also open the folder, copy its path or start a new thread.
+Close its threads before removing a checkout. Removal keeps the branch and asks
+for confirmation before discarding changes.
+
+### See what your agents are told
+
+**Context** gathers what each provider reads before it answers: instruction
+files such as `AGENTS.md` and `CLAUDE.md`, local skills, and configured MCP
+servers. Filter by **Project** or **User**, search the list, and expand the
+groups you need. Open a file or its relative imports in the editor, or copy
+its path. Server arguments, URL paths and environment values stay hidden.
 
 ### Keep the instructions and the finish line close
 
@@ -202,15 +230,17 @@ they clear themselves, and every list survives restarts and updates.
 
 ### Turn a local server into a shareable preview
 
-Ports shows servers in the current thread. Select **Include other threads in
-this project** when your frontend and backend run in separate threads. Open or
-copy a local address, stop the owning process, or create a
-temporary public HTTPS link without leaving Duckweed. Shared servers remain
+Processes shows what the project's threads left running: servers, watchers,
+builds and tests, grouped by thread, each with its command line, age and the
+ports it listens on. Search by thread, command, PID or port. Filter to
+**Listening** or **Shared**, click a thread name to jump to it, or expand
+**Details** to inspect child processes. Open or copy a local address, stop a process tree, or
+create a temporary public HTTPS link without leaving Duckweed. Shared servers remain
 clearly marked, and their tunnels stop when you stop sharing, close the process,
 or exit the app.
 
 <a href="docs/images/duckweed-tools-ports.png">
-  <img src="docs/images/duckweed-tools-ports.png" alt="Duckweed Ports tool showing a local development server and a second server with a synthetic public preview link" width="100%" />
+  <img src="docs/images/duckweed-tools-ports.png" alt="Duckweed port sharing showing a local development server and a second server with a synthetic public preview link" width="100%" />
 </a>
 
 <sub><strong>Local and public addresses.</strong> See which thread owns a server, copy its URL, and control sharing from the same workspace.</sub>
@@ -238,11 +268,11 @@ action runs. Restarting Duckweed always leaves the machine alone.
 | Tool | What it keeps within reach |
 | --- | --- |
 | **Files** | Browse the current project, search across open projects, open files in the built-in editor, and insert paths into a terminal or agent. |
-| **Presets** | Launch a set of terminal or agent threads with saved startup commands. |
+| **Worktrees** | List the repository's checkouts, see their changes and threads, start a thread in one, and remove finished worktrees. |
 | **Checklist** | Maintain a persistent task list for each thread, including progress and recently finished items. |
 | **Prompts** | Search, edit, copy, and drag reusable instructions into any shell or agent composer. |
-| **Statistics** | Follow session uptime, estimated agent cost, tokens, request counts, workspace size, listening ports, and saved commands. |
-| **Ports** | Inspect local servers, copy or open addresses, share a temporary public preview, and stop sharing or close the process. |
+| **Context** | Read the instruction files, local skills, and MCP servers each agent is configured with, and open any of them. |
+| **Processes** | See what each thread left running, open or copy server addresses, share a temporary public preview, and stop a process tree. |
 | **Power** | Sleep or shut down the computer after every thread has stayed idle for the selected cooldown. |
 
 ## Why Duckweed exists
@@ -252,7 +282,7 @@ tests in a shell. Each thread keeps its own draft and scrollback. **Running**
 and **Inbox** help you find work that needs attention across projects.
 
 Duckweed does not host your repository or wrap your coding tools in another
-service. It runs the shells and CLIs already installed on your computer. Presets
+service. It runs the shells and CLIs already installed on your computer. Prompts
 and settings are saved locally, and agent usage is calculated from the local
 session files those tools already keep.
 
@@ -405,14 +435,21 @@ commands, workspace file mentions, queued follow-ups, and image attachments
 where the provider accepts them. Model and reasoning controls appear when the
 agent protocol exposes those choices.
 
+If Codex ends a turn because the combined audio input is too large, Duckweed
+checks the saved error and continues once in a copy of the conversation.
+The copy replaces audio clips with text markers and keeps the other messages,
+images, and tool results. The original conversation remains in session history.
+Use **Stop** to cancel the continuation.
+
 In Codex sessions, delegated subagents appear as a live fleet above the
 conversation. Open one to inspect its status, prompt, child conversation, tool
 activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
-Open **Agent map** from the thread sidebar or the subagent list to see
-delegation and direct messages. Choose a project and thread at the top.
-Select a worker to read its exchanges or open **Transcript**. Select a line
+Click **Agents** in the thread header (or **Agent map** in the subagent list)
+to see delegation and direct messages for that thread. Select a worker to read
+its exchanges, open **Transcript**, or use **Open in thread** to focus it in the
+conversation with the agent list beside it. Select a line
 to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
 The map shows the child's working folder when reported and otherwise identifies
 the thread's project. Some providers report delivery without message text or
@@ -530,12 +567,12 @@ syncs encrypted workspace metadata and conversation history through the relay.
 Provider CLIs can contact their own services, and Claude quota cards can
 query Claude's official usage endpoint with the local Claude Code session.
 
-The Ports tool's **Share publicly** action creates a temporary HTTPS address
+The Processes tool's **Share publicly** action creates a temporary HTTPS address
 through an outbound SSH tunnel when OpenSSH is installed. Duckweed falls back
 to Cloudflare Quick Tunnels or ngrok when needed. Anyone with that address can reach
-the selected local HTTP server and its backend ports. Sharing starts with
-the current thread. Enable **Include other threads in this project** before
-sharing to include backend ports in other open threads for that project.
+the selected local HTTP server and the other ports of the thread it was shared
+from. Enable **Public links also reach the other threads' ports** before
+sharing when your frontend and backend run in separate threads of the project.
 Public links are intended for
 development and testing, not production. Duckweed shows the link only after an
 browser-style HTTPS check reaches its local proxy using normal DNS, without
@@ -548,7 +585,7 @@ keep the existing link. Ownership is checked again for incoming requests.
 
 Keep Duckweed and the servers running, and the computer awake and online. Stop
 sharing revokes access and closes existing connections. Closing the process from
-the Ports tool or exiting Duckweed also stops its tunnel. Links are temporary and
+the Processes tool or exiting Duckweed also stops its tunnel. Links are temporary and
 depend on the tunnel provider and the visitor's network. Cloudflare Quick Tunnels
 [do not support SSE](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/);
 Duckweed displays a notice when using that fallback. No tunnel can make every
@@ -566,6 +603,7 @@ ports belonging to the included threads are authorized.
 | `Ctrl+Shift+L` | Toggle the thread sidebar |
 | `Ctrl+Shift+D` | Start a thread with the current or last settings |
 | `Ctrl+Shift+E` or `Ctrl+Shift+T` | Open a terminal in the current directory |
+| `Ctrl+C` twice | Exit an integrated agent with an empty input. Confirm within 1.8 seconds. |
 | `Ctrl+Shift+W` or `Ctrl+Shift+Q` | Close the current thread |
 | `Ctrl+Shift+[` / `]` | Focus the previous / next thread |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle threads |

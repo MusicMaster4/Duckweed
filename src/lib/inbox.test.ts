@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import {
   inboxNavigation, inboxRows, inboxRowsToSave, inboxTransition, nextInboxThread,
-  restoreInbox, reviewWindow, updateReviews, type InboxProcess,
+  inboxReviewMinutes, restoreInbox, reviewRemaining, reviewWindow, stepInboxMinutes, updateReviews,
+  type InboxProcess,
 } from "./inbox";
 import { inFilter, type Thread } from "./threads";
 import type { Tab } from "./types";
@@ -121,4 +122,59 @@ test("invalid or contradictory receipts cannot acknowledge an unread completion"
   expect(restored.reviews.size).toBe(0);
   expect(restored.readSeqs.size).toBe(0);
   expect(restored.completionSeqs.size).toBe(1);
+});
+
+test("the Inbox review window follows the configured length", () => {
+  const span = 10 * 60_000;
+  const away = updateReviews(new Map([["a", Infinity]]), null, 1000, span);
+  expect(away.get("a")).toBe(1000 + span);
+  // Shortening the setting also shortens clocks that are already running.
+  const long = new Map([["a", 1000 + reviewWindow], ["b", Infinity]]);
+  const shorter = updateReviews(long, "b", 1000, span);
+  expect(shorter.get("a")).toBe(1000 + span);
+  expect(shorter.get("b")).toBe(Infinity);
+  const raw = JSON.stringify({ rows: [{ term: "a", unread: false, reviewUntil: 1000 + reviewWindow }] });
+  expect(restoreInbox(raw, ["a"], 1000, span).reviews.get("a")).toBe(1000 + span);
+});
+
+test("the Inbox timer drains from full to empty", () => {
+  const span = 30 * 60_000;
+  expect(reviewRemaining(Infinity, 0, span)).toBe(1);
+  expect(reviewRemaining(span, 0, span)).toBe(1);
+  expect(reviewRemaining(span, span / 2, span)).toBe(0.5);
+  expect(reviewRemaining(span, span * 2, span)).toBe(0);
+  expect(reviewRemaining(span * 3, 0, span)).toBe(1);
+});
+
+test("Inbox minutes are clamped and step through common durations", () => {
+  expect(inboxReviewMinutes(undefined)).toBe(30);
+  expect(inboxReviewMinutes(1)).toBe(5);
+  expect(inboxReviewMinutes(99_999)).toBe(1440);
+  expect(stepInboxMinutes(30, 1)).toBe(45);
+  expect(stepInboxMinutes(30, -1)).toBe(20);
+  expect(stepInboxMinutes(5, -1)).toBe(5);
+  expect(stepInboxMinutes(1440, 1)).toBe(1440);
+  expect(stepInboxMinutes(37, 1)).toBe(45);
+});
+
+test("a read background wait holds only its own review, even across expiry and a settings change", () => {
+  const jobs = new Set(["render"]);
+  const reviews = new Map([["render", Infinity], ["other", Infinity]]);
+  const away = updateReviews(reviews, null, 1000, reviewWindow, jobs);
+  expect(away.get("render")).toBe(Infinity);
+  expect(away.get("other")).toBe(1000 + reviewWindow);
+  const later = 1000 + 3 * reviewWindow;
+  const held = updateReviews(away, null, later, 300_000, jobs);
+  expect(held).toEqual(new Map([["render", Infinity]]));
+  expect(updateReviews(new Map([["render", 2000]]), null, later, 300_000, jobs)).toEqual(held);
+  const released = updateReviews(held, null, later, 300_000);
+  expect(released.get("render")).toBe(later + 300_000);
+  expect(updateReviews(released, null, later + 300_000).size).toBe(0);
+
+  const row = { status: "idle", backgroundWait: true, unread: false, reviewed: false } as Thread;
+  expect(inFilter(row, "Inbox")).toBeTrue();
+  expect(inFilter(row, "Running")).toBeFalse();
+  const resumed = { ...row, status: "working", reviewed: true, unread: true } as Thread;
+  expect(inFilter(resumed, "Running")).toBeTrue();
+  expect(inFilter(resumed, "Inbox")).toBeFalse();
 });

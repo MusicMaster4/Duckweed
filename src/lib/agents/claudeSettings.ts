@@ -13,9 +13,23 @@ export interface ClaudeSettingsDefaults {
   effort: string | null;
 }
 
+let cachedHomeDir: Promise<string> | null = null;
+let cachedChromeDefault: boolean | null = null;
+let chromeDefaultTask: Promise<boolean> | null = null;
+
+function resolveHomeDir(): Promise<string> {
+  if (!cachedHomeDir) {
+    cachedHomeDir = homeDir().catch((error) => {
+      cachedHomeDir = null;
+      throw error;
+    });
+  }
+  return cachedHomeDir;
+}
+
 export async function loadClaudeSettingsDefaults(): Promise<ClaudeSettingsDefaults> {
   try {
-    const home = await homeDir();
+    const home = await resolveHomeDir();
     const sep = home.includes("\\") ? "\\" : "/";
     const path = `${home}${sep}.claude${sep}settings.json`;
     const file = await readFile(path);
@@ -40,7 +54,7 @@ export async function loadClaudeSettingsDefaults(): Promise<ClaudeSettingsDefaul
 
 async function readClaudeGlobalConfig(): Promise<Record<string, unknown> | null> {
   try {
-    const home = await homeDir();
+    const home = await resolveHomeDir();
     const sep = home.includes("\\") ? "\\" : "/";
     const file = await readFile(`${home}${sep}.claude.json`);
     const raw = JSON.parse(file.content) as unknown;
@@ -48,6 +62,16 @@ async function readClaudeGlobalConfig(): Promise<Record<string, unknown> | null>
   } catch {
     return null;
   }
+}
+
+/** Return the last resolved Chrome default synchronously when already warm. */
+export function getCachedClaudeChromeDefault(): boolean | null {
+  return cachedChromeDefault;
+}
+
+/** Pre-warm `~/.claude.json` so switching to Claude never blocks on disk I/O before spawn. */
+export function warmClaudeSettings(): void {
+  void loadClaudeChromeDefault();
 }
 
 /**
@@ -58,8 +82,18 @@ async function readClaudeGlobalConfig(): Promise<Record<string, unknown> | null>
  * the custom UI drives) ignores it, so Claude in Chrome stays disconnected
  * unless the launch carries `--chrome` or CLAUDE_CODE_ENABLE_CFC=1.
  */
-export async function loadClaudeChromeDefault(): Promise<boolean> {
-  return (await readClaudeGlobalConfig())?.claudeInChromeDefaultEnabled === true;
+export async function loadClaudeChromeDefault(forceRefresh = false): Promise<boolean> {
+  if (!forceRefresh && cachedChromeDefault !== null) return cachedChromeDefault;
+  if (!forceRefresh && chromeDefaultTask) return chromeDefaultTask;
+  const task = readClaudeGlobalConfig().then((config) => {
+    const enabled = config?.claudeInChromeDefaultEnabled === true;
+    cachedChromeDefault = enabled;
+    return enabled;
+  }).finally(() => {
+    if (chromeDefaultTask === task) chromeDefaultTask = null;
+  });
+  chromeDefaultTask = task;
+  return task;
 }
 
 /**

@@ -14,15 +14,15 @@ export interface MapThread {
   title?: string;
   project?: string;
   color?: string;
-  running?: number;
 }
 
 interface MapProps {
-  threads: MapThread[];
-  initialTerm?: string;
+  thread?: MapThread;
   initialCall?: string;
   projectName?: (path: string) => string;
   inspect?: (termId: string, worker: SubagentSummary) => void;
+  /** Focus the selected subagent inside its thread. */
+  open?: (callId: string) => void;
   offline?: boolean;
   onClose: () => void;
 }
@@ -56,8 +56,8 @@ function Entry({ event, graph, lead, choose }: {
   </article>;
 }
 
-function NetworkView({ thread, initialCall, inspect, projectName = folderName, offline }: Pick<MapProps,
-  "initialCall" | "inspect" | "projectName" | "offline"> & { thread: MapThread }) {
+function NetworkView({ thread, initialCall, inspect, open, projectName = folderName, offline }: Pick<MapProps,
+  "initialCall" | "inspect" | "open" | "projectName" | "offline"> & { thread: MapThread }) {
   const { session } = thread;
   const graph = useMemo(() => agentGraph(session.items), [session.items]);
   const [selectedId, setSelected] = useState(initialCall ?? "root");
@@ -118,6 +118,8 @@ function NetworkView({ thread, initialCall, inspect, projectName = folderName, o
           <p>{[subagentStatusLabel(worker.status), worker.role, worker.model].filter(Boolean).join(" · ")}</p>
           <p title={path}><ThreadIcon name="folder" />{projectName(path) || "Workspace"}{worker.item.subagent?.cwd ? "" : " (thread)"}</p>
           <p className="map-activity">{worker.activity}</p>
+          {open && <button className="map-open" onClick={() => open(worker.callId)}>
+            <ThreadIcon name="threads" />Open in thread</button>}
           <nav aria-label="Agent details">
             <button aria-pressed={!transcript} onClick={() => setTranscript(false)}>Exchanges ({feed.length})</button>
             <button aria-pressed={transcript} onClick={() => setTranscript(true)}>Transcript</button>
@@ -139,39 +141,28 @@ function NetworkView({ thread, initialCall, inspect, projectName = folderName, o
   </div>;
 }
 
-export function SubagentMap({ threads, initialTerm, initialCall, projectName = folderName, inspect, offline, onClose }: MapProps) {
+export function SubagentMap({ thread, initialCall, projectName = folderName, inspect, open, offline, onClose }: MapProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [term, setTerm] = useState(() => threads.find(t => t.session.termId === initialTerm)?.session.termId
-    ?? threads.find(t => t.running)?.session.termId ?? threads[0]?.session.termId);
-  const current = threads.find(t => t.session.termId === term);
+  const close = useRef<HTMLButtonElement>(null);
+  const title = thread ? thread.title || thread.session.label : undefined;
   useLayoutEffect(() => {
     const el = dialog.current!;
     el.showModal();
+    // Keep the initial focus on a neutral control instead of the first interactive element.
+    close.current?.focus({ preventScroll: true });
     return () => el.close();
   }, []);
   return createPortal(<dialog className="subagent-map" ref={dialog} aria-label="Agent map"
-    style={{ "--map-project": current?.color ?? "var(--accent)", "--agent-accent": current?.session.accent } as CSSProperties}
+    style={{ "--map-project": thread?.color ?? "var(--accent)", "--agent-accent": thread?.session.accent } as CSSProperties}
     data-offline={!!offline} onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <header>
       <ThreadIcon name="network" /><h2>Agent map</h2>
-      {threads.length > 0 && <label className="map-source">
-        <span>{current ? current.title || current.session.label : "Choose a thread"}</span>
-        {(threads.length > 1 || !current) && <>
-          <ThreadIcon name="chevron" />
-          <select aria-label="Project and thread" value={current ? term : ""} onChange={e => setTerm(e.target.value)}>
-            {!current && <option value="" disabled>Choose a thread</option>}
-            {threads.map(({ session, project, title, running }) =>
-              <option key={session.termId} value={session.termId}>
-                {projectName(project || session.cwd)} / {title || session.label}{running ? " · " + running + " active" : ""}
-              </option>)}
-          </select>
-        </>}
-      </label>}
-      <button aria-label="Close agent map" onClick={onClose}><ThreadIcon name="close" /></button>
+      {title && <span className="map-thread" title={title}>{title}</span>}
+      <button ref={close} aria-label="Close agent map" onClick={onClose}><ThreadIcon name="close" /></button>
     </header>
-    {current ? <NetworkView key={current.session.termId + ":" + current.session.sessionId}
-      initialCall={current.session.termId === initialTerm ? initialCall : undefined} thread={current}
-      projectName={projectName} inspect={inspect} offline={offline} /> :
+    {thread ? <NetworkView key={thread.session.termId + ":" + thread.session.sessionId}
+      initialCall={initialCall} thread={thread}
+      projectName={projectName} inspect={inspect} open={open} offline={offline} /> :
       <p className="map-empty">No subagents available for this thread.</p>}
   </dialog>, document.body);
 }

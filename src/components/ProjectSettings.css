@@ -1,18 +1,19 @@
-.project-settings .settings-copy {
+/* Shared by Settings > Projects and Settings > AI. */
+:is(.project-settings, .ai-settings) .settings-copy {
   line-height: 1.5;
   max-width: 68ch;
 }
 
-.project-settings .settings-action:disabled {
+:is(.project-settings, .ai-settings) .settings-action:disabled {
   background: none;
   cursor: default;
 }
 
-.project-settings .settings-action:disabled .settings-switch {
+:is(.project-settings, .ai-settings) .settings-action:disabled .settings-switch {
   opacity: 0.5;
 }
 
-.project-settings p {
+:is(.project-settings, .ai-settings) p {
   max-width: 76ch;
   margin: 2px 10px 12px;
   color: var(--text-dim);
@@ -20,11 +21,11 @@
   line-height: 1.55;
 }
 
-.project-settings p[role="alert"] {
+:is(.project-settings, .ai-settings) p[role="alert"] {
   color: var(--rose);
 }
 
-.project-settings .project-setting-controls,
+:is(.project-settings, .ai-settings) .project-setting-controls,
 .project-key-form {
   display: flex;
   flex-wrap: wrap;
@@ -52,7 +53,7 @@
   font: 11px var(--font-mono);
 }
 
-.project-settings :is(button, input):focus-visible {
+:is(.project-settings, .ai-settings) :is(button, input):focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 2px;
 }

@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 import { agentMarkdownTarget } from "../../lib/agentMarkdownLinks";
 import { droppedImageMimeType } from "../../lib/agentComposer";
+import * as bus from "../../lib/bus";
 import { openAgentDocument, openUrl, readDroppedImage } from "../../lib/ipc";
 
 export const AgentMarkdownWorkspace = createContext("");
@@ -26,7 +27,11 @@ export function AgentMarkdownLink({ href, title, children }: {
         if (target.kind === "web" && !isTauri()) return;
         event.preventDefault();
         setError(null);
-        const opening = target.kind === "web" ? openUrl(target.href) : openAgentDocument(target.path);
+        const opening = target.kind === "web"
+          ? openUrl(target.href)
+          : openAgentDocument(target.path).then((editor) => {
+              if (editor) bus.emit("file:open", { path: editor.path, line: editor.line ?? undefined });
+            });
         void opening.catch(() => setError("Could not open this link."));
       }}>{children}</a>
     {error && <span className="official-markdown-link-error" role="status">{error}</span>}

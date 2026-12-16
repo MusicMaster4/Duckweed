@@ -517,7 +517,9 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
   const openSyncTaskCalls = new Set<string>();
   /** Grok background task_id -> originating ACP toolCallId. */
   const grokTaskCallById = new Map<string, string>();
-  const activeGrokTasks = new Set<string>();
+  // A list can stop showing a job before its task_completed notification
+  // arrives. Only the notification says whether the agent will resume.
+  const pendingTaskNotifications = new Set<string>();
   const antigravitySubagents = agent === "antigravity" ? createAntigravitySubagentTracker() : null;
   /** Whether AGY has already acknowledged starting each invoke_subagent call. */
   const antigravityInvocations = new Map<string, boolean>();
@@ -629,10 +631,27 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     );
   }
 
+  function beginAutomaticTurn(ctx: AdapterContext) {
+    if (turnOpen || loading || !sessionId) return;
+    turnSeq += 1;
+    resetContentSegments();
+    turnOpen = true;
+    ctx.emit({ type: "status", status: "working", continuation: true });
+  }
+
   function finishTurnWhenReady(ctx: AdapterContext, force = false) {
     if (!turnOpen || pendingTurnPrompts > 0) return;
     if (!force && activeWorkflows.size > 0) return;
     if (force) {
+      for (const id of [...activeWorkflows, ...pendingTaskNotifications]) {
+        const task = runtimeTasks.get(id);
+        if (task && (task.status === "running" || task.status === "blocked" || task.status === "pending")) {
+          runtimeTasks.set(id, { ...task, status: "stopped" });
+        }
+      }
+      if (activeWorkflows.size || pendingTaskNotifications.size) {
+        ctx.emit({ type: "runtime-tasks", tasks: [...runtimeTasks.values()] });
+      }
       activeWorkflows.clear();
       for (const callId of backgroundTaskCalls) {
         if (antigravityInvocations.has(callId)) continue;
@@ -646,7 +665,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         });
       }
       backgroundTaskCalls.clear();
-      activeGrokTasks.clear();
+      pendingTaskNotifications.clear();
     }
     for (const callId of openSyncTaskCalls) {
       ctx.emit({
@@ -693,10 +712,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       } else {
         lastStatusAt = Date.now();
         if (active && !turnOpen) {
-          turnOpen = true;
-          if (permissionRequests.size === 0 && questionRequests.size === 0) {
-            ctx.emit({ type: "status", status: "working" });
-          }
+          if (permissionRequests.size === 0 && questionRequests.size === 0) beginAutomaticTurn(ctx);
         } else if (!active) {
           finishTurnWhenReady(ctx);
         }
@@ -1256,7 +1272,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       }
     }
 
-    if (requestedModel) {
+    if (requestedModel && requestedModel !== currentModelId) {
       const model = requestedModel;
       await setModel(model, ctx).catch((error: unknown) => {
         const record = asRecord(error);
@@ -1282,7 +1298,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           tone: "error",
           text: `Unknown effort "${effort}". Pick ${efforts.join(", ")}.`,
         });
-      } else {
+      } else if (effort !== currentEffort) {
         await setEffort(effort, ctx).catch((error: unknown) => {
           const record = asRecord(error);
           ctx.emit({
@@ -1299,15 +1315,20 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       ctx.launch.accessMode !== "default"
     ) {
       const mode = ctx.launch.accessMode;
-      await setAccessMode(mode, ctx).catch((error: unknown) => {
-        const record = asRecord(error);
-        ctx.emit({ type: "session", accessMode: fallbackAccessMode ?? "default" });
-        ctx.emit({
-          type: "notice",
-          tone: "error",
-          text: `Could not set mode "${mode}": ${asString(record?.message) ?? "rejected"}.`,
+      if (mode === "full-access" && fallbackAccessMode === "auto") {
+        fullAccessBypass = true;
+        ctx.emit({ type: "session", accessMode: "full-access" });
+      } else if (mode !== fallbackAccessMode) {
+        await setAccessMode(mode, ctx).catch((error: unknown) => {
+          const record = asRecord(error);
+          ctx.emit({ type: "session", accessMode: fallbackAccessMode ?? "default" });
+          ctx.emit({
+            type: "notice",
+            tone: "error",
+            text: `Could not set mode "${mode}": ${asString(record?.message) ?? "rejected"}.`,
+          });
         });
-      });
+      }
     }
   }
 
@@ -1339,7 +1360,10 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     backgroundTaskCalls.clear();
     openSyncTaskCalls.clear();
     grokTaskCallById.clear();
-    activeGrokTasks.clear();
+    pendingTaskNotifications.clear();
+    activeWorkflows.clear();
+    runtimeTasks.clear();
+    ctx.emit({ type: "runtime-tasks", tasks: [] });
     ctx.emit({ type: "transcript" });
   }
 
@@ -1347,7 +1371,10 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     const update = asRecord(params.update);
     if (!update) return;
     if (antigravitySubagents || update.sessionUpdate === "config_option_update" ||
-        update.sessionUpdate === "available_models_update" || update.sessionUpdate === "model_changed") {
+        update.sessionUpdate === "available_models_update" || update.sessionUpdate === "model_changed" ||
+        update.sessionUpdate === "task_backgrounded" || update.sessionUpdate === "task_completed" ||
+        update.sessionUpdate === "background_tasks" || update.sessionUpdate === "turn_started" ||
+        update.sessionUpdate === "turn_completed") {
       const expectedSessionId = resumeSessionId ?? sessionId;
       const updateSessionId = asString(params.sessionId);
       if (expectedSessionId && updateSessionId && expectedSessionId !== updateSessionId) return;
@@ -1559,7 +1586,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           status === "completed" &&
           inputTaskId
         ) {
-          activeGrokTasks.delete(inputTaskId);
+          pendingTaskNotifications.delete(inputTaskId);
           const existingTask = runtimeTasks.get(inputTaskId);
           if (existingTask) {
             runtimeTasks.set(inputTaskId, { ...existingTask, status: "stopped" });
@@ -1621,6 +1648,14 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         });
         return;
       }
+      case "turn_started":
+        beginAutomaticTurn(ctx);
+        return;
+      case "turn_completed":
+        // A callback turn has no session/prompt RPC to resolve. A regular
+        // prompt still owns its end until its response arrives.
+        if (!loading) finishTurnWhenReady(ctx);
+        return;
       case "task_backgrounded": {
         const taskId = asString(update.task_id) ?? asString(update.taskId);
         const toolCallId = asString(update.tool_call_id) ?? asString(update.toolCallId);
@@ -1629,8 +1664,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           asString(update.monitor_description) ??
           asString(update.command) ??
           "Background task";
-        if (taskId) {
-          activeGrokTasks.add(taskId);
+        if (taskId && !loading) {
+          pendingTaskNotifications.add(taskId);
           if (toolCallId) grokTaskCallById.set(taskId, toolCallId);
           runtimeTasks.set(taskId, {
             id: taskId,
@@ -1672,7 +1707,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         const description =
           asString(snapshot.description) ?? asString(snapshot.command) ?? "";
         if (taskId) {
-          activeGrokTasks.delete(taskId);
+          if (pendingTaskNotifications.delete(taskId) && update.will_wake === true) beginAutomaticTurn(ctx);
           const existing = runtimeTasks.get(taskId);
           runtimeTasks.set(taskId, {
             id: taskId,
@@ -1706,12 +1741,11 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
             });
           }
         }
-        if (!loading && update.will_wake === false) {
-          finishTurnWhenReady(ctx);
-        }
+        // A silent job completion must not end another job's callback turn.
         return;
       }
       case "background_tasks": {
+        if (loading || !Array.isArray(update.tasks)) return;
         const tasks = asArray(update.tasks)
           .map((entry) => asRecord(entry))
           .filter((entry): entry is Record<string, unknown> => entry !== null);
@@ -1722,7 +1756,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
           const rawStatus = asString(task.status)?.toLowerCase() ?? "running";
           const signal = asString(task.signal);
           const exitCode = asNumber(task.exit_code);
-          const isRunning = rawStatus === "running" || rawStatus === "pending" || rawStatus === "in_progress";
+          const isRunning = rawStatus === "running" || rawStatus === "pending" ||
+            rawStatus === "in_progress" || rawStatus === "blocked";
           const failed =
             rawStatus === "failed" ||
             rawStatus === "error" ||
@@ -1736,7 +1771,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
             kind: "task",
             title: oneLine(description, 80),
             status: isRunning
-              ? "running"
+              ? rawStatus === "blocked" ? "blocked" : "running"
               : signal === "killed"
                 ? "stopped"
                 : failed
@@ -1766,10 +1801,13 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
             });
           }
         }
-        for (const taskId of [...activeGrokTasks]) {
-          if (!stillRunning.has(taskId)) activeGrokTasks.delete(taskId);
+        for (const [taskId, previous] of runtimeTasks) {
+          if (previous.kind !== "task" || stillRunning.has(taskId)) continue;
+          if (previous.status === "running" || previous.status === "blocked") {
+            runtimeTasks.set(taskId, { ...previous, status: "done" });
+          }
         }
-        for (const taskId of stillRunning) activeGrokTasks.add(taskId);
+        for (const taskId of stillRunning) pendingTaskNotifications.add(taskId);
         ctx.emit({ type: "runtime-tasks", tasks: [...runtimeTasks.values()] });
         return;
       }
@@ -2590,6 +2628,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         antigravitySubagents.dispose(ctx);
       },
     } : {}),
+    canResume: () => canLoadSession,
     refreshExtensions: () => extensions.map((extension) => ({ ...extension })),
     refreshTasks: () => [...runtimeTasks.values()].map((task) => ({ ...task })),
   };

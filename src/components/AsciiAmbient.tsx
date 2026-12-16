@@ -39,7 +39,7 @@ function assignmentFor(surfaceId: string, scene: AsciiSceneId, factory: PainterF
 /**
  * Quiet ASCII decoration for tool empty states and long waits.
  *
- * Unlike the agent startup loader, each call site names its scene so Ports
+ * Unlike the agent startup loader, each call site names its scene so Processes
  * always pings, PowerWatch always watches, and so on. The only random piece is
  * the agent pool; these surfaces are intentional.
  */

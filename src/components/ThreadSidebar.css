@@ -45,6 +45,8 @@
 }
 .thread-sidebar .thread-entry[data-unread=true] .thread-row-state { color: var(--text-faint); }
 .thread-sidebar .thread-entry[data-state="error"] .thread-row-state { color: var(--thread-rose); }
+.thread-sidebar .thread-entry[data-sleeping=true] .agent-provider-icon,
+.thread-sidebar .thread-entry[data-sleeping=true] .thread-row > .thread-icon { opacity: 0.62; }
 
 @keyframes thread-title-shimmer {
   from { background-position: 115% 50%; }
@@ -64,3 +66,17 @@
     }
   }
 }
+
+.thread-background-wait { color: var(--amber); flex: none; }
+
+.thread-inbox-timer {
+  display: flex;
+  flex: none;
+  --normal: color-mix(in srgb, var(--thread-project-color, var(--accent)) 55%, var(--text-dim));
+  /* Blend to amber from 75% to 15% remaining, then to red by 5%. */
+  --to-amber: clamp(0%, (75% - var(--remaining)) / 0.6, 100%);
+  --to-red: clamp(0%, (15% - var(--remaining)) / 0.1, 100%);
+  --warm: color-mix(in srgb, var(--normal), var(--amber) var(--to-amber));
+  color: color-mix(in srgb, var(--warm), var(--rose) var(--to-red));
+}
+.thread-inbox-track { opacity: calc(24% + var(--to-red) * 0.22); }

@@ -9,12 +9,21 @@ export interface ProjectEntry extends ProjectSearchEntry {
   status?: Availability;
   indexedAt?: number;
   attemptedAt?: number;
+  /** First scan that found the folder gone. Cleared once it reappears. */
+  missingSince?: number;
   agent?: string;
   model?: string;
   fileCount?: number;
   truncated?: boolean;
   embedding?: Float32Array;
   embeddingVersion?: string;
+}
+
+/** A folder greyed out for this long leaves the project list. */
+export const MISSING_PROJECT_TTL = 7 * 24 * 60 * 60 * 1000;
+
+export function projectExpired(entry: ProjectEntry | undefined, now = Date.now()) {
+  return !!entry?.missingSince && entry.status !== "available" && now - entry.missingSince >= MISSING_PROJECT_TTL;
 }
 
 export interface ProjectCatalog {

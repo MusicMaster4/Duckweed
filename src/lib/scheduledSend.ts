@@ -1,15 +1,31 @@
 import type { AgentImageAttachment } from "./agents/types";
 
-type Conversation = { agent: string; sessionId: string | null };
+type Conversation = { agent: string; sessionId: string | null; draftThreadId?: string };
 
 export type ScheduleDestination =
   | ({ kind: "agent" } & Conversation)
   | { kind: "cli"; agent: string }
   | { kind: "shell" };
 
-export function scheduleDestination(session: Conversation | null, rawAgent?: string | null): ScheduleDestination {
-  if (session) return { kind: "agent", agent: session.agent, sessionId: session.sessionId };
-  return rawAgent ? { kind: "cli", agent: rawAgent } : { kind: "shell" };
+export function scheduleDestination(
+  session: (Conversation & { items?: readonly { kind: string }[] }) | null,
+  rawAgent?: string | null,
+): ScheduleDestination {
+  if (!session) return rawAgent ? { kind: "cli", agent: rawAgent } : { kind: "shell" };
+  const { agent, sessionId, draftThreadId } = session;
+  // Once a turn exists, the provider id is durable and sufficient on its own.
+  if (draftThreadId && !session.items?.some(item => item.kind === "user")) {
+    return { kind: "agent", agent, sessionId, draftThreadId };
+  }
+  return { kind: "agent", agent, sessionId };
+}
+
+function matchesConversation(target: Conversation, session: Conversation | null) {
+  if (!session || session.agent !== target.agent) return false;
+  if (target.sessionId !== null && session.sessionId === target.sessionId) return true;
+  if (target.draftThreadId) return target.draftThreadId === session.draftThreadId;
+  // Older schedules made before the handshake only recorded the provider.
+  return target.sessionId === null;
 }
 
 /** A working agent that can be selected as a completion trigger. */
@@ -19,15 +35,31 @@ export interface AgentTarget {
   detail: string;
 }
 
-/** One pending message waiting for another terminal to finish its turn. */
-export interface ScheduledSend {
+interface CompletionTarget {
   targetTermId: string;
   targetLabel: string;
+}
+
+/** Keep the original single-agent format. For groups, only unfinished targets remain. */
+export type ScheduledSend = (CompletionTarget | { targets: CompletionTarget[] }) & {
   destination?: ScheduleDestination;
   /** Remote schedules own their content. Desktop triggers still use the live draft. */
   payload?: { text: string; images: AgentImageAttachment[] };
-  /** The target finished; delivery may still be waiting for the source to restore. */
+  /** All targets finished; delivery may still be waiting for the source to restore. */
   triggered?: boolean;
+};
+
+export function completionTargets(send: ScheduledSend): CompletionTarget[] {
+  return "targets" in send ? send.targets : [send];
+}
+
+export function completionLabel(send: ScheduledSend): string {
+  const targets = completionTargets(send);
+  return targets.length === 1 ? targets[0].targetLabel : `${targets.length} agents`;
+}
+
+export function completionTooltip(send: ScheduledSend): string {
+  return completionTargets(send).map(target => target.targetLabel).join("\n");
 }
 
 export const REPEAT_MINUTES = [5, 15, 30, 60, 120, 240, 1440] as const;
@@ -56,8 +88,13 @@ export function matchesRepeatDestination(
   send: TimedSend,
   session: Conversation | null,
 ) {
-  return !send.repeat || (validRepeat(send) && session?.agent === send.repeat.agent &&
-    session.sessionId === send.repeat.sessionId);
+  const { repeat, destination } = send;
+  if (!repeat) return true;
+  if (!validRepeat(send)) return false;
+  // A series may use the local identity only for its original recipient.
+  const target = destination?.kind === "agent" && destination.agent === repeat.agent &&
+    destination.sessionId === repeat.sessionId ? destination : repeat;
+  return matchesConversation(target, session);
 }
 
 /** An agent prompt must never fall through to the terminal underneath it. */
@@ -77,17 +114,19 @@ export function matchesScheduleDestination(
   }
   if (target?.kind === "shell") return !session && !rawAgent;
   if (target?.kind === "cli") return !session && !!rawAgent && rawAgent === target.agent;
-  return target?.kind === "agent" && !!session && session.agent === target.agent &&
-    (target.sessionId === null || session.sessionId === target.sessionId);
+  return target?.kind === "agent" && matchesConversation(target, session);
 }
 
 /** Only a real completion can arm new messages, even when another draft retries. */
 export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetTermId: string) {
   let next = sends;
   for (const [term, send] of sends) {
-    if (send.targetTermId !== targetTermId || send.triggered) continue;
+    if (send.triggered) continue;
+    const targets = completionTargets(send);
+    const remaining = targets.filter(target => target.targetTermId !== targetTermId);
+    if (remaining.length === targets.length) continue;
     if (next === sends) next = new Map(sends);
-    next.set(term, { ...send, triggered: true });
+    next.set(term, remaining.length ? { ...send, targets: remaining } : { ...send, triggered: true });
   }
   return next;
 }

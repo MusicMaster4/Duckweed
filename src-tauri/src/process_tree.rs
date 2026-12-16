@@ -4,7 +4,7 @@
 //! Direct children of the shell PID are enough: nested process trees still show
 //! up as at least one direct child of the shell.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -38,6 +38,184 @@ pub fn parents_with_children(pids: &[u32]) -> HashSet<u32> {
 /// Duckweed terminal or agent without adding another process-table dependency.
 pub fn process_snapshot() -> Vec<ProcessInfo> {
     platform_process_snapshot()
+}
+
+/// What the Processes tool shows beyond a name: how a process was started
+/// and when. Either can be missing for a process this user may not inspect.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcessDetails {
+    pub command: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub started_at: Option<u64>,
+}
+
+/// Long enough to tell two dev servers apart, short enough to stay a label.
+const MAX_COMMAND_CHARS: usize = 600;
+
+/// Command line and start time for a handful of known processes.
+///
+/// This is deliberately not part of `process_snapshot`: reading a command line
+/// opens the process, which is only worth doing for the few rows on screen.
+pub fn process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
+    let mut details = platform_process_details(pids);
+    for entry in details.values_mut() {
+        entry.command = entry
+            .command
+            .take()
+            .map(|command| command.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|command| !command.is_empty())
+            .map(|command| command.chars().take(MAX_COMMAND_CHARS).collect());
+    }
+    details
+}
+
+#[cfg(windows)]
+fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
+    use std::ffi::c_void;
+    use std::mem::zeroed;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // The documented way to read another process's command line without
+    // walking its memory. Available since Windows 8.1.
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: u32,
+            information: *mut c_void,
+            length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    /// 100 ns intervals between 1601 and 1970.
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    // A command line tops out at 32,767 UTF-16 units. `u64` storage keeps the
+    // leading UNICODE_STRING, which holds a pointer, correctly aligned.
+    let mut scratch = vec![0u64; (size_of::<UnicodeString>() + 2 * 32_768).div_ceil(8)];
+    let mut details = HashMap::new();
+    for &pid in pids {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                continue;
+            }
+            let mut entry = ProcessDetails::default();
+
+            let mut written = 0u32;
+            let status = NtQueryInformationProcess(
+                handle,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                scratch.as_mut_ptr().cast(),
+                (scratch.len() * 8) as u32,
+                &mut written,
+            );
+            if status >= 0 {
+                let text = &*(scratch.as_ptr() as *const UnicodeString);
+                if !text.buffer.is_null() {
+                    let units =
+                        std::slice::from_raw_parts(text.buffer, usize::from(text.length) / 2);
+                    entry.command = Some(String::from_utf16_lossy(units));
+                }
+            }
+
+            let mut created: FILETIME = zeroed();
+            let mut exited: FILETIME = zeroed();
+            let mut kernel: FILETIME = zeroed();
+            let mut user: FILETIME = zeroed();
+            if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                let ticks =
+                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+                entry.started_at = ticks
+                    .checked_sub(UNIX_EPOCH_AS_FILETIME)
+                    .map(|ticks| ticks / 10_000);
+            }
+            CloseHandle(handle);
+            details.insert(pid, entry);
+        }
+    }
+    details
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
+    use std::time::UNIX_EPOCH;
+
+    pids.iter()
+        .map(|&pid| {
+            let dir = format!("/proc/{pid}");
+            let command = std::fs::read(format!("{dir}/cmdline")).ok().map(|raw| {
+                String::from_utf8_lossy(&raw)
+                    .split('\0')
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            // The kernel creates the directory with the process.
+            let started_at = std::fs::metadata(&dir)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|elapsed| elapsed.as_millis() as u64);
+            (pid, ProcessDetails { command, started_at })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let Some(output) = std::process::Command::new("ps")
+        .args(["-o", "pid=,etime=,command=", "-p", &list])
+        .output()
+        .ok()
+    else {
+        return HashMap::new();
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let started_at = parse_elapsed(fields.next()?).map(|secs| now.saturating_sub(secs * 1000));
+            let command = fields.collect::<Vec<_>>().join(" ");
+            Some((pid, ProcessDetails { command: Some(command), started_at }))
+        })
+        .collect()
+}
+
+/// `ps` elapsed time: `[[dd-]hh:]mm:ss`, in seconds.
+#[cfg(any(target_os = "macos", test))]
+fn parse_elapsed(value: &str) -> Option<u64> {
+    let (days, clock) = match value.split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, value),
+    };
+    let mut seconds = 0u64;
+    for part in clock.split(':') {
+        seconds = seconds * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(days * 86_400 + seconds)
 }
 
 #[cfg(windows)]
@@ -235,6 +413,30 @@ mod tests {
     fn empty_pid_set_is_empty() {
         assert!(super::parents_with_children(&[]).is_empty());
         assert!(!super::has_child_processes(0));
+    }
+
+    #[test]
+    fn details_describe_the_current_process() {
+        let pid = std::process::id();
+        let details = super::process_details(&[pid, 0]);
+        let own = details.get(&pid).expect("the test runner can inspect itself");
+        let command = own.command.as_deref().unwrap_or_default();
+        assert!(!command.is_empty() && command.chars().count() <= super::MAX_COMMAND_CHARS);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let started = own.started_at.expect("a start time");
+        // Started before now, and not in some other epoch.
+        assert!(started <= now && now - started < 24 * 60 * 60 * 1000);
+    }
+
+    #[test]
+    fn elapsed_time_accepts_every_ps_shape() {
+        assert_eq!(super::parse_elapsed("00:07"), Some(7));
+        assert_eq!(super::parse_elapsed("01:02:03"), Some(3723));
+        assert_eq!(super::parse_elapsed("2-00:00:01"), Some(172_801));
+        assert_eq!(super::parse_elapsed("soon"), None);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

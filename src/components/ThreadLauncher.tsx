@@ -8,7 +8,8 @@ import { HANDOFFS, continuationPrompt, handoffContext, projectKey, promptTitle, 
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadIcon } from "./ThreadIcon";
 
-const providers: AgentId[] = ["claude", "codex", "antigravity", "grok", "opencode", "cursor"];
+const providers: AgentId[] = ["claude", "codex", "antigravity", "grok"];
+const historyProviders: AgentId[] = ["claude", "codex", "antigravity", "grok", "opencode", "cursor"];
 type PastThread = history.AgentSessionSummary & { agent: AgentId };
 interface Props {
   request: ThreadRequest;
@@ -71,7 +72,7 @@ export function ThreadLauncher({ request, projects, enabled, onStart, onClose }:
     setLoading(true);
     setFailed([]);
     setRows([]);
-    const ids = providers.filter(history.canResume);
+    const ids = historyProviders.filter(history.canResume);
     // Read one chosen folder on demand. Switching folders invalidates older results.
     void Promise.allSettled(ids.map(id => history.list(id, path))).then(results => {
       if (disposed) return;
@@ -143,7 +144,7 @@ export function ThreadLauncher({ request, projects, enabled, onStart, onClose }:
             <select aria-label="Filter history by agent" value={historyAgent}
               onChange={e => setHistoryAgent(e.target.value as AgentId | "")}>
               <option value="">All agents</option>
-              {providers.filter(history.canResume).map(id => <option key={id} value={id}>{AGENTS[id].label}</option>)}
+              {historyProviders.filter(history.canResume).map(id => <option key={id} value={id}>{AGENTS[id].label}</option>)}
             </select>
           </div>
           <div className="thread-history">

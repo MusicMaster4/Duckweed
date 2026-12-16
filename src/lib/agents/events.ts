@@ -56,7 +56,7 @@ export type AgentEvent =
       capabilities?: AgentCapabilities;
       desktopConnectionError?: string | null;
     }
-  | { type: "status"; status: AgentStatus; error?: string }
+  | { type: "status"; status: AgentStatus; error?: string; continuation?: boolean }
   | { type: "authentication"; required: boolean }
   /** A provider is loading a stored conversation, not running an agent turn. */
   | { type: "history-loading"; loading: boolean }

@@ -28,7 +28,12 @@ describe("thread navigation", () => {
     const b = row("Details", "/projects/two", { status: "waiting" });
     expect(threadGroups([a, b], "oNE claude review", "Running")[0][1]).toEqual([a]);
     expect(threadGroups([a, b], "claude", "Inbox")[0][1]).toEqual([b]);
-    expect(inFilter({ ...a, unread: true }, "Inbox")).toBeTrue();
+    // A thread that resumes on its own leaves Inbox until it stops again.
+    expect(inFilter({ ...a, unread: true }, "Inbox")).toBeFalse();
+    expect(inFilter({ ...a, reviewed: true, status: "starting" }, "Inbox")).toBeFalse();
+    expect(inFilter({ ...a, unread: true }, "Running")).toBeTrue();
+    expect(inFilter({ ...a, unread: true, status: "idle" }, "Inbox")).toBeTrue();
+    expect(inFilter({ ...a, reviewed: true, status: "idle" }, "Inbox")).toBeTrue();
     expect(inFilter({ ...a, status: "error" }, "Inbox")).toBeTrue();
     expect(inFilter({ ...b, scheduled: [{ at: 30 }] }, "Scheduled")).toBeTrue();
     expect(inFilter({ ...b, after: { targetTermId: "builder", targetLabel: "Build" } }, "Scheduled")).toBeTrue();

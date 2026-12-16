@@ -18,7 +18,10 @@ interface Props {
   paths: string[];
   colors: Record<string, string>;
   onOpen: (path: string) => void;
+  onOpenTerminal: (path: string) => void;
+  agentLabel?: string;
   onBrowse: () => void;
+  onQuickTerminal: () => void;
   error: string | null;
   busy: boolean;
 }
@@ -43,7 +46,9 @@ function FolderArt({ unavailable = false, icon }: { unavailable?: boolean; icon?
   );
 }
 
-export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse, error, busy }: Props) {
+export function ProjectHome({
+  catalog, projects, paths, colors, onOpen, onOpenTerminal, agentLabel, onBrowse, onQuickTerminal, error, busy,
+}: Props) {
   const home = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
@@ -58,8 +63,8 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
     const parent = projectLabels(paths[0]).parent;
     return paths.every(path => projectLabels(path).parent === parent);
   }, [paths]);
-  const open = useRef<Props["onOpen"] | null>(onOpen);
-  open.current = busy || preview ? null : onOpen;
+  const open = useRef<Props["onOpenTerminal"] | null>(onOpenTerminal);
+  open.current = busy || preview ? null : onOpenTerminal;
 
   useEffect(() => () => catalog.setQuery(""), [catalog.setQuery]);
 
@@ -133,13 +138,22 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
     }
   }
 
-  const browse = (
-    <button type="button" className="project-home-browse" disabled={busy} onClick={() => {
-      setDropError("");
-      onBrowse();
-    }}>
-      <ThreadIcon name="addFolder" />Open folder
-    </button>
+  const actions = (
+    <div className="project-home-actions">
+      <button type="button" className="project-home-browse" data-tour="open-project" disabled={busy} onClick={() => {
+        setDropError("");
+        onBrowse();
+      }}>
+        <ThreadIcon name="addFolder" />Open folder
+      </button>
+      <button type="button" className="project-home-browse" disabled={busy}
+        title="Start a shell in Duckweed's experiments folder" onClick={() => {
+          setDropError("");
+          onQuickTerminal();
+        }}>
+        <ThreadIcon name="terminal" />Open terminal
+      </button>
+    </div>
   );
   const notice = error || dropError;
 
@@ -161,7 +175,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
         const target = agentMarkdownTarget(file?.path || url || "");
         if (target?.kind === "file") {
           setDropError("");
-          onOpen(target.path);
+          onOpenTerminal(target.path);
         } else setDropError("This browser hid the folder path. Use Open folder instead.");
       }}
     >
@@ -170,7 +184,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
           <FolderArt />
           <h2>Open your first project</h2>
           <p>Drop a folder here to start a terminal.</p>
-          {browse}
+          {actions}
           {notice && <p role="alert">{notice}</p>}
         </div>
       ) : (
@@ -196,7 +210,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
                 search.current?.focus();
               }}><ThreadIcon name="close" /></button>}
             </div>
-            {browse}
+            {actions}
           </div>
           {notice && <p role="alert">{notice}</p>}
           <div className="project-home-grid" ref={grid} role="group" aria-label="Recent folders"
@@ -211,7 +225,8 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
               const name = projects.appearance.name(path);
               const entry = catalog.entries.get(key);
               const problem = folderProblem(entry);
-              const hint = (problem ? problem + " Click to retry. " : "") + "Right-click to preview.";
+              const hint = (problem ? problem + " Click to retry. " : "") +
+                (agentLabel ? "Start " + agentLabel + ". Right-click for a terminal or preview." : "Right-click to preview.");
               return (
                 <div className={"project-tile" + (problem ? " is-unavailable" : "")} key={key}
                   data-status={entry?.status} style={{ "--folder-color": colorFor(key) } as CSSProperties}
@@ -222,7 +237,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
                     setPreview(path);
                   }}>
                   <button className="project-open" type="button" title={path + "\n" + hint} disabled={busy}
-                    aria-label={"Open a terminal in " + path}
+                    aria-label={"Open " + (agentLabel ?? "a terminal") + " in " + path}
                     aria-description={hint} aria-keyshortcuts="Shift+F10"
                     onKeyDown={event => navigate(event, index)}
                     onClick={() => onOpen(path)}>
@@ -241,7 +256,7 @@ export function ProjectHome({ catalog, projects, paths, colors, onOpen, onBrowse
       {dragging && !busy && !preview && <div className="project-home-drop"><FolderArt />Drop to open a terminal</div>}
       {preview && <ProjectPreview path={preview} color={colorFor(projectKey(preview))} catalog={catalog}
         name={projects.appearance.name(preview)} onEdit={() => projects.appearance.edit(preview)}
-        onClose={() => setPreview(null)} onOpen={onOpen}>
+        onClose={() => setPreview(null)} onOpen={onOpenTerminal}>
         <FolderArt icon={projects.appearance.saved.get(projectKey(preview))?.icon} unavailable={!!folderProblem(catalog.entries.get(projectKey(preview)))} />
       </ProjectPreview>}
     </section>

@@ -3246,6 +3246,34 @@ describe("codex adapter", () => {
     await h.adapter.dispose?.(h.ctx);
   });
 
+  test("daemon jobs in a child block suspension and keep the right owner when ids overlap", async () => {
+    const h = harness();
+    await h.handshake();
+    h.notify("item/started", { threadId: "thread_1", item: {
+      id: "child-activity", type: "subAgentActivity", kind: "started",
+      agentThreadId: "child", agentPath: "/root/reviewer",
+    } });
+    const probe = h.adapter.hasBackgroundTerminals!(h.ctx);
+    const requests = () => h.sent.filter(msg => msg.method === "thread/backgroundTerminals/list").slice(-2);
+    const ids = requests().map(msg => msg.params.threadId);
+    expect(ids).toEqual(["thread_1", "child"]);
+    for (const msg of requests()) {
+      h.feed({ id: msg.id, result: { data: msg.params.threadId === "child" ? [{ processId: "build" }] : [] } });
+    }
+    expect(await probe).toBeTrue();
+    const reading = h.adapter.refreshTasks!(h.ctx);
+    for (const msg of requests()) h.feed({ id: msg.id, result: { data: [{ processId: "build" }] } });
+    const tasks = await reading;
+    expect(tasks).toHaveLength(2);
+    expect(tasks[0].id).not.toBe(tasks[1].id);
+    const stopping = h.adapter.stopTask!(tasks[1].id, h.ctx);
+    const stop = h.sent.at(-1)!;
+    expect(stop).toMatchObject({ method: "thread/backgroundTerminals/terminate", params: { threadId: "child", processId: "build" } });
+    h.feed({ id: stop.id, result: {} });
+    expect(await stopping).toBeTrue();
+    await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+  });
+
   test("reports daemon-owned terminal PIDs for local preview discovery", async () => {
     const h = harness({}, { completionQuietMs: 0, authPollIntervalMs: 10 });
     const roots: number[][] = [];
@@ -3256,6 +3284,14 @@ describe("codex adapter", () => {
     h.feed({ id: request.id, result: { data: [{ osPid: 123 }, { osPid: 123 }, { osPid: null }, { osPid: -1 }], nextCursor: null } });
     await Promise.resolve(); await Promise.resolve();
     expect(roots).toEqual([[123]]);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(h.state().runtimeTasks).toMatchObject([{ kind: "terminal", status: "running" }]);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const second = h.sent.findLast(frame => frame.method === "thread/backgroundTerminals/list")!;
+    expect(second.id).not.toBe(request.id);
+    h.feed({ id: second.id, result: { data: [], nextCursor: null } });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(h.state().runtimeTasks).toEqual([]);
     await h.adapter.dispose?.(h.ctx);
   });
 
@@ -5629,5 +5665,111 @@ describe("codex adapter", () => {
 
       expect(row(h, "call_lost")).toMatchObject({ status: "done", subagent: { label: "Curie" } });
     });
+  });
+});
+
+describe("Codex combined audio recovery", () => {
+  const error = { codexErrorInfo: "badRequest", message: "The combined audio input is too large. Please shorten the recordings or send fewer recordings together." };
+  const root = { threadId: "thread_1", turnId: "failed-audio" };
+  const failure = { ...root, error, willRetry: false };
+  const copy = { threadId: "copy", path: "copy.jsonl", removed: 20 };
+
+  async function active(recoverAudio = async () => copy) {
+    const h = harness({}, { recoverAudio, completionQuietMs: 0 });
+    await h.handshake();
+    h.adapter.prompt({ text: "Analyze this recording", images: [] }, h.ctx);
+    h.feed({ id: h.sent.at(-1)?.id, result: { turn: { id: root.turnId, status: "inProgress" } } });
+    h.notify("turn/started", { threadId: root.threadId, turn: { id: root.turnId } });
+    return h;
+  }
+
+  async function answerRead(h: Awaited<ReturnType<typeof active>>) {
+    expect(h.sent.at(-1)?.method).toBe("thread/read");
+    h.feed({ id: h.sent.at(-1)?.id, result: { thread: { id: root.threadId, path: "original.jsonl" } } });
+    await Bun.sleep(0);
+  }
+
+  test("systemError then terminal error and completion recover once and keep the same pane working", async () => {
+    const recover = jest.fn(async () => copy);
+    const h = await active(recover);
+    h.notify("thread/status/changed", { threadId: root.threadId, status: { type: "systemError" } });
+    h.notify("error", failure);
+    h.notify("error", failure);
+    h.notify("thread/status/changed", { threadId: root.threadId, status: { type: "idle" } });
+    h.notify("turn/completed", { threadId: root.threadId, turn: { id: root.turnId, status: "failed", error } });
+    await answerRead(h);
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(recover).toHaveBeenCalledWith({ ...root, path: "original.jsonl", codexHome: null });
+    expect(h.sent.at(-1)).toMatchObject({ method: "thread/resume", params: {
+      threadId: "copy", path: "copy.jsonl", excludeTurns: true,
+    } });
+    h.feed({ id: h.sent.at(-1)?.id, result: { thread: { id: "copy" } } });
+    await Bun.sleep(0);
+    expect(h.state()).toMatchObject({ status: "working", sessionId: "copy" });
+    expect(h.events.filter(e => e.type === "user")).toHaveLength(1);
+    expect(h.events.filter(e => e.type === "turn-end")).toHaveLength(0);
+    expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: {
+      threadId: "copy", model: "gpt-5.6-sol", effort: "high",
+      input: [{ type: "text", text: expect.stringContaining("Continue the latest user request") }],
+    } });
+    h.feed({ id: h.sent.at(-1)?.id, result: { turn: { id: "second", status: "inProgress" } } });
+    h.notify("turn/started", { threadId: "copy", turn: { id: "second" } });
+    h.notify("error", { ...failure, threadId: "copy", turnId: "second" });
+    expect(h.sent.filter(r => r.method === "thread/read")).toHaveLength(1);
+    expect(h.events.filter(e => e.type === "turn-end")).toHaveLength(1);
+    expect(h.state().status).toBe("idle");
+  });
+
+  test("normal activity, unrelated, stale, child and retryable errors never start recovery", async () => {
+    const h = await active();
+    h.notify("item/agentMessage/delta", { ...root, itemId: "text", delta: error.message });
+    h.notify("error", { ...failure, threadId: "other" });
+    h.notify("error", { ...failure, turnId: "previous" });
+    h.notify("error", { ...failure, willRetry: true });
+    expect(h.state().status).toBe("working");
+    h.notify("error", { ...failure, error: { ...error, message: "Invalid parameter." } });
+    expect(h.state().status).toBe("idle");
+    expect(h.sent.some(r => r.method === "thread/read")).toBe(false);
+    const normal = await active();
+    normal.notify("turn/completed", { threadId: root.threadId, turn: { id: root.turnId, status: "completed" } });
+    normal.notify("error", failure);
+    expect(normal.sent.some(r => r.method === "thread/read")).toBe(false);
+  });
+
+  test("a failed completion alone can recover, but Stop cancels the continuation", async () => {
+    const h = await active();
+    h.notify("turn/completed", { threadId: root.threadId, turn: { id: root.turnId, status: "failed", error } });
+    h.adapter.interrupt(h.ctx);
+    await answerRead(h);
+    expect(h.sent.some(r => r.method === "thread/resume")).toBe(false);
+    expect(h.state()).toMatchObject({ sessionId: "sess_1", status: "idle" });
+  });
+
+  test("another live turn on the original cancels a pending recovery", async () => {
+    const h = await active();
+    h.notify("error", failure);
+    h.notify("turn/started", { threadId: root.threadId, turn: { id: "already-running" } });
+    await answerRead(h);
+    expect(h.sent.some(r => r.method === "thread/resume")).toBe(false);
+    expect(h.state()).toMatchObject({ sessionId: "sess_1", status: "working" });
+  });
+
+  test("a mismatched resume never receives the continuation", async () => {
+    const h = await active();
+    h.notify("error", failure);
+    await answerRead(h);
+    h.feed({ id: h.sent.at(-1)?.id, result: { thread: { id: "another" } } });
+    await Bun.sleep(0);
+    expect(h.sent.filter(r => r.method === "turn/start")).toHaveLength(1);
+    expect(h.state()).toMatchObject({ sessionId: "sess_1", status: "idle" });
+  });
+
+  test("a copy failure leaves the original selected and ends the turn", async () => {
+    const h = await active(async () => { throw new Error("No saved audio"); });
+    h.notify("error", failure);
+    await answerRead(h);
+    expect(h.state()).toMatchObject({ sessionId: "sess_1", status: "idle" });
+    expect(h.events).toContainEqual(expect.objectContaining({ type: "notice", tone: "error", text: expect.stringContaining("No saved audio") }));
+    expect(h.sent.filter(r => r.method === "turn/start")).toHaveLength(1);
   });
 });
