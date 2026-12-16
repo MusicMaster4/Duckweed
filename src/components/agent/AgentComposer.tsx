@@ -1,6 +1,5 @@
 import { continuationPrompt } from "../../lib/threads";
 import { ThreadIcon } from "../ThreadIcon";
-import { FOLLOW_UPS } from "../../lib/threads";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDepartureFrame } from "../../hooks/useDepartureFrame";
@@ -1182,13 +1181,6 @@ export function AgentComposer({
           onSelect={(kind, value) => agents.configure(session.termId, kind, value)}
           onRefreshModels={() => agents.refreshModels(session.termId)}
         />
-        {!target && !ended && !loadingHistory && !value && !images.length && session.items.some(item => item.kind === "user") && (
-          <FollowupDrafts onPick={text => {
-            leaveHistoryBrowse();
-            change(text, text.length);
-            ref.current?.focus();
-          }} />
-        )}
         <button type="button" className="thread-btn thread-send"
           disabled={ended || subagentCopy?.disabled || (!value.trim() && !images.length && !continuation?.text.trim())}
           onClick={() => { commit(value); ref.current?.focus(); }}
@@ -1197,32 +1189,6 @@ export function AgentComposer({
           <ThreadIcon name="send" />
         </button>
       </div>
-    </div>
-  );
-}
-
-function FollowupDrafts({ onPick }: { onPick: (text: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  return (
-    <div className="thread-followups" onBlur={e => {
-      if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-    }} onKeyDown={e => {
-      if (e.key === "Escape" && open) {
-        e.stopPropagation();
-        setOpen(false);
-        button.current?.focus();
-      }
-    }}>
-      <button ref={button} type="button" className="thread-btn" aria-expanded={open}
-        title="Follow-up drafts" aria-label="Follow-up drafts" onClick={() => setOpen(prev => !prev)}>
-        <ThreadIcon name="reply" />
-      </button>
-      {open && <div>
-        {Object.entries(FOLLOW_UPS).map(([label, text]) => (
-          <button type="button" key={label} title={text} onClick={() => onPick(text)}>{label}</button>
-        ))}
-      </div>}
     </div>
   );
 }

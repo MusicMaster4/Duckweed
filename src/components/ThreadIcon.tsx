@@ -17,7 +17,6 @@ const paths = {
   power: "M12 2v10 M6 5a9 9 0 1 0 12 0",
   diff: "M5 3h14v18H5z M12 6v6 M9 9h6 M9 16h6",
   tools: "M3 3h18v18H3z M15 3v18",
-  reply: "M10 5 3 12l7 7 M3 12h10q8 0 8 8",
   back: "M20 12H4m7-7-7 7 7 7",
   branch: "M7 3v13 M17 8q0 5-5 5t-5 4 M20 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M10 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   commands: "M4 7l5 5-5 5 M12 17h8",

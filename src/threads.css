@@ -10,7 +10,7 @@
 .thread-new, .thread-search, .thread-filters, .thread-group, .thread-group > button,
 .thread-row-state, .thread-row-actions, .thread-bottom, .thread-bottom button,
 .thread-dialog-head, .thread-dialog button, .thread-dialog-actions, .thread-project,
-.thread-history-search, .thread-goals, .thread-starters, .thread-starters button, .thread-followups {
+.thread-history-search, .thread-goals, .thread-starters, .thread-starters button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -46,7 +46,7 @@
 }
 .thread-btn:hover, .thread-btn[aria-pressed=true] { background: var(--hover); color: var(--text); }
 .thread-btn:focus-visible, .thread-sidebar button:focus-visible,
-.thread-starters button:focus-visible, .thread-followups button:focus-visible,
+.thread-starters button:focus-visible,
 .thread-dialog button:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -289,9 +289,9 @@
 .thread-bottom button:first-child:hover { background: var(--hover); }
 .thread-bottom button[aria-pressed=true] { color: var(--amber); }
 
-/* Project landing, conversation and follow-up drafts */
+/* Project landing and conversation */
 .thread-starters { flex-wrap: wrap; margin: 14px 0 5px; pointer-events: auto; }
-.thread-starters button, .thread-followups > div button {
+.thread-starters button {
   border-radius: 7px;
   border: 1px solid var(--border);
   padding: 7px 10px;
@@ -299,7 +299,7 @@
   color: var(--text-dim);
   font-size: 12px;
 }
-.thread-starters button:hover, .thread-followups button:hover {
+.thread-starters button:hover {
   color: var(--text);
   border-color: var(--accent-line);
   background: var(--bg-elevated);
@@ -367,8 +367,6 @@
   color: var(--text-faint);
 }
 .thread-view .agent-composer-input::placeholder { color: var(--text-faint); }
-.thread-view .thread-followups > div button { background: transparent; border: 0; }
-.thread-view .thread-followups > div button:hover { background: var(--hover); }
 .thread-view .thread-starters button { border: 0; }
 
 .thread-view .agent-turn:not(.is-pending) {
@@ -381,17 +379,6 @@
 }
 .thread-view .agent-turn:not(.is-pending) .agent-turn-mark { display: none; }
 .thread-view :is(.agent-turn-text, .agent-prose) { font-size: 13.5px; color: var(--text); }
-.thread-followups { position: relative; flex: none; }
-.thread-followups > div {
-  position: absolute;
-  bottom: calc(100% + 7px);
-  right: 0;
-  width: 148px;
-  padding: 4px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-}
-.thread-followups > div button { display: block; text-align: left; width: 100%; padding: 7px 10px; }
 @container agent-pane (max-width: 525px) {
   .thread-view .agent-composer-shell { width: calc(100% - 12px); margin: 3px auto 6px; }
   .thread-view .agent-composer { padding: 2px; }
@@ -401,9 +388,6 @@
   .thread-view .agent-control-next { display: none; }
   .thread-view .agent-composer-footer { gap: 2px; }
   .thread-view .agent-control-chip { min-width: 0; padding-inline: 3px; gap: 3px; }
-}
-@container agent-pane (max-width: 305px) {
-  .thread-view .thread-followups { display: none; }
 }
 
 /* Worktrees, handoffs and local conversation history */
@@ -485,7 +469,6 @@
   .thread-filters button { font-size: 11px; padding-inline: 2px; }
 }
 @media (max-height: 490px) {
-  .thread-view .thread-followups { display: none; }
   .thread-view .pane-welcome:not(.is-compact) { padding-bottom: 8px; }
 }
 
