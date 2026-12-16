@@ -20,6 +20,10 @@
  * running with the tools panel closed, which is the whole point of walking away.
  */
 
+import { hasBackgroundWork } from "./agents/activity";
+import { hasActiveSubagents } from "./agents/subagents";
+import type { AgentSessionState } from "./agents/types";
+
 export type PowerAction = "suspend" | "shutdown";
 
 export type PowerWatchPhase =
@@ -40,6 +44,7 @@ export type BusyReason =
   | "agent-starting"
   | "agent-working"
   | "agent-subagents"
+  | "agent-background"
   | "agent-waiting";
 
 export interface BusyEntry {
@@ -92,9 +97,36 @@ export const BUSY_REASON_LABELS: Record<PowerWatchBusyReason, string> = {
   "agent-starting": "starting",
   "agent-working": "working",
   "agent-subagents": "subagents",
+  "agent-background": "background work",
   "agent-waiting": "needs you",
   "scheduled-message": "scheduled",
 };
+
+/**
+ * Why a structured agent session still counts as working, or null when it is
+ * done.
+ *
+ * An idle agent waiting on a background process (the amber triangle in the
+ * thread list) counts: its turn has ended, but the command it started has not,
+ * and suspending under it would kill the very work the user walked away from.
+ */
+export function agentBusyReason(state: AgentSessionState): BusyReason | null {
+  switch (state.status) {
+    case "working":
+      return "agent-working";
+    case "starting":
+      return "agent-starting";
+    case "waiting":
+      return "agent-waiting";
+    case "idle":
+      if (hasActiveSubagents(state.items)) return "agent-subagents";
+      // Wider than the triangle on purpose: a login prompt hides the marker,
+      // but the process underneath keeps running all the same.
+      return hasBackgroundWork(state) ? "agent-background" : null;
+    default:
+      return null;
+  }
+}
 
 // ------------------------------------------------------------------ machine
 

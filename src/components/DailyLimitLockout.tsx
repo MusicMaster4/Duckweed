@@ -19,6 +19,8 @@ function statusLabel(reason: BusyReason): string {
       return "Working";
     case "agent-subagents":
       return "Subagents";
+    case "agent-background":
+      return "Background work";
     case "process":
       return "Running";
   }

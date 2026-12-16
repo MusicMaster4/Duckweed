@@ -60,6 +60,7 @@ const BUSY_REASON_HINTS: Record<PowerWatchBusyReason, string> = {
   "agent-starting": "The agent is still coming up.",
   "agent-working": "The agent is working on a turn you asked for.",
   "agent-subagents": "Subagents are still working in this thread.",
+  "agent-background": "The agent is waiting on a process it started in the background.",
   "agent-waiting":
     "The agent is blocked on you, most likely a permission prompt. It will not clear on its own.",
   "scheduled-message": "This thread has a message waiting to send.",

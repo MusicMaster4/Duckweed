@@ -2156,7 +2156,8 @@ export default function App() {
    * - A pane the custom agent UI owns reports its own status, so `working`,
    *   `starting` and `waiting` are read straight off the session. `waiting`
    *   counts as busy: an agent blocked on a permission prompt has not finished,
-   *   and suspending the machine under it would strand the turn.
+   *   and suspending the machine under it would strand the turn. So does an
+   *   idle agent still waiting on a background process (the amber triangle).
    * - A pane running an agent CLI in the terminal stays "busy" for as long as
    *   the CLI is open, so outstanding turns are what count instead.
    * - Anything else is an ordinary command: `busy` means a child process.
@@ -2166,25 +2167,19 @@ export default function App() {
     for (const tab of tabsRef.current) {
       const panes = leaves(tab.root);
       panes.forEach(node => {
-        const meta = terminals.getMeta(node.term);
-        if (!meta || meta.exited) return;
         const where = threadName(tab, node.term);
 
+        // The session speaks for itself, so read it before the terminal meta:
+        // a live agent waiting on background work must never be skipped.
         const agent = agentSessions.get(node.term);
         if (agent) {
-          const reason =
-            agent.status === "working"
-              ? "agent-working"
-              : agent.status === "starting"
-                ? "agent-starting"
-                : agent.status === "waiting"
-                  ? "agent-waiting"
-                  : agent.status === "idle" && hasActiveSubagents(agent.items)
-                    ? "agent-subagents"
-                    : waitingForBackgroundWork(agent) ? "process" : null;
+          const reason = powerWatch.agentBusyReason(agent);
           if (reason) entries.push({ termId: node.term, label: `${where} · ${agent.label}`, reason });
           return;
         }
+
+        const meta = terminals.getMeta(node.term);
+        if (!meta || meta.exited) return;
 
         if (meta.agent) {
           if (terminals.hasPendingAgentTurn(node.term)) {

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
+import type { AgentSessionState } from "./agents/types";
 import {
+  agentBusyReason,
   arm,
   connect,
   formatCountdown,
@@ -193,5 +195,33 @@ describe("subagents", () => {
     } finally {
       disconnect();
     }
+  });
+});
+
+describe("agentBusyReason", () => {
+  const idle = (extra: Partial<AgentSessionState> = {}) =>
+    ({ agent: "codex", status: "idle", items: [], ...extra }) as AgentSessionState;
+  const build = { kind: "terminal", status: "running", id: "build", title: "Running build" } as const;
+
+  test("an idle agent waiting on a background process keeps the machine awake", () => {
+    expect(agentBusyReason(idle({ runtimeTasks: [build] }))).toBe("agent-background");
+    expect(agentBusyReason(idle({ hasBackgroundProcess: true }))).toBe("agent-background");
+  });
+
+  test("background work counts even while a login prompt hides the marker", () => {
+    expect(agentBusyReason(idle({ hasBackgroundProcess: true, authenticationRequired: true })))
+      .toBe("agent-background");
+  });
+
+  test("an idle agent with nothing running is done", () => {
+    expect(agentBusyReason(idle())).toBeNull();
+    expect(agentBusyReason(idle({ runtimeTasks: [{ ...build, status: "done" }] }))).toBeNull();
+  });
+
+  test("foreground states map to their own reasons", () => {
+    expect(agentBusyReason(idle({ status: "working" }))).toBe("agent-working");
+    expect(agentBusyReason(idle({ status: "starting" }))).toBe("agent-starting");
+    expect(agentBusyReason(idle({ status: "waiting" }))).toBe("agent-waiting");
+    expect(agentBusyReason(idle({ status: "exited", hasBackgroundProcess: true }))).toBeNull();
   });
 });
