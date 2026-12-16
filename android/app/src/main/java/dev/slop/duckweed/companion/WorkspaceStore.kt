@@ -161,6 +161,7 @@ class WorkspaceStore(private val context: Context) {
                         .put("unreadOnDesktop", terminal.unreadOnDesktop)
                         .put("pinned", terminal.pinned)
                         .put("inbox", terminal.inbox)
+                        .put("backgroundWait", terminal.backgroundWait)
                         .put("completionSeq", terminal.completionSeq)
                         .put("readCompletionSeq", terminal.readCompletionSeq)
                         .put("commands", commands)

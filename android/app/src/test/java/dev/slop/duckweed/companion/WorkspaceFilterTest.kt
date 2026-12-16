@@ -37,6 +37,31 @@ class WorkspaceFilterTest {
         assertTrue(WorkspaceFilter.inInbox(working.copy(terminal = working.terminal.copy(status = "idle"))))
     }
 
+    @Test fun backgroundWorkStaysInRunningUnlessTheDesktopSendsItToTheInbox() {
+        val waiting = target.copy(terminal = terminal.copy(status = "idle", backgroundWait = true, inbox = false))
+        assertTrue(WorkspaceFilter.backgroundWait(waiting.terminal))
+        assertTrue(WorkspaceFilter.conversation(waiting, "", ConversationFilter.RUNNING))
+        assertFalse(WorkspaceFilter.inInbox(waiting))
+        val inbox = waiting.copy(terminal = waiting.terminal.copy(inbox = true))
+        assertFalse(WorkspaceFilter.running(inbox.terminal))
+        assertTrue(WorkspaceFilter.inInbox(inbox))
+        assertFalse(WorkspaceFilter.canSettle(inbox))
+        // A new turn or an exit ends the background wait marker.
+        assertFalse(WorkspaceFilter.backgroundWait(waiting.terminal.copy(status = "exited")))
+    }
+
+    @Test fun settleAndMarkUnreadFollowTheDesktopSidebar() {
+        val idle = terminal.copy(status = "idle", inbox = true)
+        val read = target.copy(unread = false, terminal = idle)
+        assertTrue(WorkspaceFilter.canSettle(read))
+        assertTrue(WorkspaceFilter.canSettle(read.copy(unread = true)))
+        assertFalse(WorkspaceFilter.canSettle(read.copy(terminal = idle.copy(inbox = false))))
+        assertFalse(WorkspaceFilter.canSettle(read.copy(terminal = idle.copy(status = "waiting"))))
+        assertTrue(WorkspaceFilter.canMarkUnread(read))
+        assertFalse(WorkspaceFilter.canMarkUnread(read.copy(unread = true)))
+        assertFalse(WorkspaceFilter.canMarkUnread(read.copy(terminal = idle.copy(status = "working"))))
+    }
+
     @Test fun searchCombinesFolderBranchAliasAndProviderWithStatusFilters() {
         val running = target.copy(projectPath = "C:/tools/lake", projectBranch = "feature/notifications",
             terminal = terminal.copy(status = "starting", scheduled = """{"at":10}"""))

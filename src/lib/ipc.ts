@@ -122,6 +122,8 @@ export interface MobileTerminalSnapshot {
   pinned?: boolean;
   /** Desktop Inbox membership, including its grace period after reading. */
   inbox?: boolean;
+  /** The reply is ready but the agent is still waiting on a background process. */
+  backgroundWait?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */
   mode: "terminal" | "conversation";
   terminalColumns?: number;
@@ -281,7 +283,7 @@ export interface MobileRemoteCommand {
   deviceId: string;
   commandId: string;
   expectedMode?: "conversation" | "terminal" | null;
-  kind: "input" | "refresh" | "approval" | "question" | "read" | "create_terminal" | "close_terminal" | "agent_control";
+  kind: "input" | "refresh" | "approval" | "question" | "read" | "inbox" | "create_terminal" | "close_terminal" | "agent_control";
   terminalId: string | null;
   projectId: string | null;
   text: string | null;
@@ -297,7 +299,12 @@ export interface MobileRemoteCommand {
     dataUrl: string;
     size: number;
   }>;
-  action?: "interrupt" | "new_chat" | "model" | "effort" | "history" | "resume" | "schedule" | "cancel_schedule";
+  /**
+   * Actions for `agent_control`, plus `settle` and `unread` for `inbox`.
+   * `side` sends `text` to the side chat and `close_side` closes it.
+   */
+  action?: "interrupt" | "new_chat" | "model" | "effort" | "history" | "resume" | "schedule" | "cancel_schedule" |
+    "side" | "close_side" | "settle" | "unread";
   value?: string | null;
   scheduledAt?: number | null;
   targetTerminalId?: string | null;

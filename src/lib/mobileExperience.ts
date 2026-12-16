@@ -1,4 +1,4 @@
-import type { AgentItem, AgentSessionState } from "./agents/types";
+import type { AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
 import { truncateUtf8, utf8ByteLength } from "./mobileWorkspace";
 
 export type MobileAgentExperience = Pick<AgentSessionState,
@@ -8,6 +8,8 @@ export type MobileAgentExperience = Pick<AgentSessionState,
 > & {
   items: AgentItem[];
   focused: boolean;
+  /** The open `/side` chat, so the phone can read and continue it. */
+  sideConversation?: AgentSideConversation | null;
   conversationEpoch: string;
   totalItems?: number;
   startIndex?: number;
@@ -42,6 +44,39 @@ function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMed
   };
 }
 
+const SIDE_TURNS = 8;
+const SIDE_BUDGET_BYTES = 32_000;
+
+/**
+ * Keep the newest side chat turns readable on the phone, within a fixed
+ * budget so a long side chat never crowds out the main transcript. Images
+ * stay on the desktop because their data URLs are large.
+ */
+export function mobileSideConversation(
+  conversation: AgentSideConversation | null | undefined,
+  budgetBytes = SIDE_BUDGET_BYTES,
+): AgentSideConversation | null {
+  if (!conversation) return null;
+  const turns: AgentSideConversation["turns"] = [];
+  let remaining = budgetBytes;
+  for (const turn of conversation.turns.slice(-SIDE_TURNS).reverse()) {
+    if (remaining <= 0) break;
+    const question = truncateUtf8(turn.question, Math.min(4_000, remaining));
+    remaining -= utf8ByteLength(question);
+    const answer = truncateUtf8(turn.answer, Math.max(0, Math.min(16_000, remaining)));
+    remaining -= utf8ByteLength(answer);
+    turns.unshift({
+      id: turn.id,
+      conversationId: turn.conversationId,
+      command: turn.command,
+      question,
+      answer,
+      status: turn.status,
+    });
+  }
+  return { id: conversation.id, command: conversation.command, turns };
+}
+
 /** Budget entire encoded items, preserving IDs and provider-specific structure. */
 export function mobileAgentExperience(
   session: AgentSessionState,
@@ -55,6 +90,10 @@ export function mobileAgentExperience(
     termId, agent, program, label, mark, accent, status, workStartedAt,
     lastWorkedForMs, cwd, model, effort, nextModel, nextEffort, sessionId, goal, usage, started,
     loadingHistory, error, serviceTier, items: [], focused,
+    // Only the conversation open on the phone shows the side chat.
+    ...(focused && session.sideConversation
+      ? { sideConversation: mobileSideConversation(session.sideConversation) }
+      : {}),
     conversationEpoch: session.items[0]?.id ?? "empty",
     totalItems,
     startIndex: totalItems,

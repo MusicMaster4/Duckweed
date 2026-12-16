@@ -187,6 +187,9 @@ pub struct WorkspaceTerminal {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<bool>,
+    /// The reply is ready but the agent still waits on a background process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_wait: bool,
     #[serde(default)]
     pub completion_seq: u64,
     #[serde(default)]
@@ -521,7 +524,18 @@ impl PlainRemoteCommand {
                     .as_deref()
                     .is_some_and(|id| !id.trim().is_empty())
                     && match self.action.as_deref() {
-                        Some("interrupt" | "new_chat" | "history" | "cancel_schedule") => true,
+                        Some("interrupt" | "new_chat" | "history" | "cancel_schedule" | "close_side") => {
+                            true
+                        }
+                        Some("side") => {
+                            (self
+                                .text
+                                .as_deref()
+                                .is_some_and(|text| !text.trim().is_empty() && text.len() <= 16_000)
+                                || !self.images.is_empty())
+                                && self.images.len() <= 1
+                                && self.images.iter().all(RemoteImageAttachment::is_valid)
+                        }
                         Some("model" | "effort" | "resume") => self
                             .value
                             .as_deref()
@@ -551,6 +565,12 @@ impl PlainRemoteCommand {
                 .terminal_id
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty()),
+            "inbox" => {
+                self.terminal_id
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                    && matches!(self.action.as_deref(), Some("settle" | "unread"))
+            }
             "input" => {
                 if !matches!(
                     self.expected_mode.as_deref(),
@@ -2402,7 +2422,7 @@ mod tests {
             command.is_valid()
         };
         let base = serde_json::json!({ "version": 1, "id": "control", "kind": "agent_control", "terminalId": "term" });
-        for action in ["interrupt", "history", "new_chat", "cancel_schedule"] {
+        for action in ["interrupt", "history", "new_chat", "cancel_schedule", "close_side"] {
             let mut fields = base.clone();
             fields["action"] = action.into();
             assert!(valid(fields));
@@ -2422,8 +2442,36 @@ mod tests {
         assert!(valid(fields.clone()));
         fields["terminalId"] = "".into();
         assert!(!valid(fields));
+        let mut fields = base.clone();
+        fields["action"] = "side".into();
+        assert!(!valid(fields.clone()));
+        fields["text"] = "   ".into();
+        assert!(!valid(fields.clone()));
+        fields["text"] = "Which file was that?".into();
+        assert!(valid(fields));
         let mut fields = base;
         fields["action"] = "arbitrary-action".into();
+        assert!(!valid(fields));
+    }
+
+    #[test]
+    fn inbox_commands_require_a_target_and_a_known_action() {
+        let valid = |fields: serde_json::Value| {
+            serde_json::from_value::<PlainRemoteCommand>(fields)
+                .unwrap()
+                .is_valid()
+        };
+        let base = serde_json::json!({ "version": 1, "id": "inbox", "kind": "inbox", "terminalId": "term" });
+        for action in ["settle", "unread"] {
+            let mut fields = base.clone();
+            fields["action"] = action.into();
+            assert!(valid(fields.clone()));
+            fields["terminalId"] = "".into();
+            assert!(!valid(fields));
+        }
+        assert!(!valid(base.clone()));
+        let mut fields = base;
+        fields["action"] = "close".into();
         assert!(!valid(fields));
     }
 
@@ -2470,7 +2518,9 @@ mod tests {
                 "icon": "rocket", "available": true, "pinned": true,
                 "terminals": [{
                     "id": "term", "title": "Thread", "shell": "sh", "status": "idle",
-                    "pinned": true, "inbox": true, "unreadOnDesktop": false
+                    "pinned": true, "inbox": true, "unreadOnDesktop": false, "backgroundWait": true
+                }, {
+                    "id": "other", "title": "Other", "shell": "sh", "status": "idle"
                 }]
             }]
         }))
@@ -2483,6 +2533,8 @@ mod tests {
         assert_eq!(project["terminals"][0]["inbox"], true);
         assert_eq!(project["terminals"][0]["pinned"], true);
         assert_eq!(project["terminals"][0]["unreadOnDesktop"], false);
+        assert_eq!(project["terminals"][0]["backgroundWait"], true);
+        assert!(project["terminals"][1].get("backgroundWait").is_none());
     }
 
     #[test]

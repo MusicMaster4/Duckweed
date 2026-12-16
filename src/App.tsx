@@ -169,6 +169,7 @@ import {
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
+  mobileInboxMembership,
   mobileTerminalStatus,
   mobileUsageLimits,
   truncateUtf8,
@@ -653,8 +654,8 @@ export default function App() {
       available: status && status !== "available" ? false : undefined,
     };
   }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
-  const mobileView = useRef({ mobileInfo, projectPaths, reviews });
-  mobileView.current = { mobileInfo, projectPaths, reviews };
+  const mobileView = useRef({ mobileInfo, projectPaths, reviews, backgroundWaitInInbox });
+  mobileView.current = { mobileInfo, projectPaths, reviews, backgroundWaitInInbox };
   const toggleProjectPin = useCallback((path: string) => {
     const key = projectKey(path);
     setProjectPins(prev => prev.some(item => projectKey(item) === key)
@@ -1468,6 +1469,7 @@ export default function App() {
             const experience = session
               ? mobileAgentExperience(session, isFocused, experienceBudget)
               : undefined;
+            const backgroundWait = waitingForBackgroundWork(liveSession);
             if (session && experience && isFocused) {
               focusedExperienceByTerm.set(node.term, { session, experience });
             }
@@ -1477,9 +1479,14 @@ export default function App() {
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
                 session?.label ?? rawAgent, meta?.shellLabel || savedPane?.shell || undefined),
               pinned: !!tab.pinned,
-              inbox: status === "waiting" || status === "error" || waitingForBackgroundWork(liveSession) ||
-                (status !== "working" && status !== "starting" &&
-                  (unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term))),
+              inbox: mobileInboxMembership({
+                status,
+                backgroundWait,
+                unread: unreadTermIdsRef.current.has(node.term),
+                reviewed: mobileView.current.reviews.has(node.term),
+                backgroundWaitInInbox: mobileView.current.backgroundWaitInInbox,
+              }),
+              backgroundWait: backgroundWait || undefined,
               shell: shellLabel,
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
@@ -1731,7 +1738,7 @@ export default function App() {
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, backgroundWaitInInbox]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1795,6 +1802,7 @@ export default function App() {
                 const liveSession = agentSessions.get(command.terminalId);
                 const session = liveSession ?? agentSessions.hibernatedState(command.terminalId);
                 if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
+                if (!session && command.action === "side") reject("The agent is unavailable. Open the thread and try the side chat again.");
                 if (!liveSession && (command.action === "model" || command.action === "effort")) {
                   if (session) wakeTerm(command.terminalId);
                   reject("The agent is waking up. Reopen the picker in a moment and try again.");
@@ -1821,6 +1829,15 @@ export default function App() {
                       mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
                       await agentSessions.resume(command.terminalId, selected.id, selected.title);
                     }
+                  } else if (action === "side" && (command.text?.trim() || command.images.length > 0)) {
+                    if (!liveSession) {
+                      wakeTerm(command.terminalId);
+                      reject("The agent is waking up. Send the side message again in a moment.");
+                    } else if (!agentSessions.submitSide(command.terminalId, command.text ?? "", command.images)) {
+                      reject("The side chat is not available yet. Try again in a moment.");
+                    }
+                  } else if (action === "close_side") {
+                    agentSessions.dismissSideQuestion(command.terminalId);
                   } else if (action === "cancel_schedule") {
                     cancelSchedule(command.terminalId);
                     cancelTimedSend(command.terminalId);
@@ -1853,6 +1870,14 @@ export default function App() {
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "read" && command.terminalId) {
                 acknowledgeTermFromMobile(command.terminalId, command.completionSeq);
+              } else if (command.kind === "inbox" && command.terminalId) {
+                // Same as the sidebar's Settle and Mark as unread buttons.
+                const termId = command.terminalId;
+                if (tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === termId))) {
+                  if (command.action === "settle") resolveInbox(termId);
+                  else if (command.action === "unread") markUnread(termId);
+                }
+                triggerWorkspaceRefresh = true;
               } else if (
                 command.kind === "approval" &&
                 command.terminalId &&
@@ -1964,7 +1989,7 @@ export default function App() {
       stopped = true;
       void syncTick.then((off) => off());
     };
-  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
+  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, resolveInbox, markUnread, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
 
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.

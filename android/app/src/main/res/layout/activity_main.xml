@@ -931,6 +931,14 @@
                 android:accessibilityLiveRegion="polite" android:textColor="@color/duckweed_error"
                 android:visibility="gone" />
 
+            <TextView android:id="@+id/conversation_background_notice"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"
+                android:drawableStart="@drawable/ic_background_wait" android:drawablePadding="8dp"
+                android:gravity="center_vertical" android:accessibilityLiveRegion="polite"
+                android:text="Waiting for background work. The reply is ready, but a process the agent started is still running."
+                android:visibility="gone" />
+
             <TextView android:id="@+id/conversation_schedule_notice"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"

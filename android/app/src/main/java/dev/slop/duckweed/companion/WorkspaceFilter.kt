@@ -28,12 +28,25 @@ object WorkspaceFilter {
     fun needsAction(terminal: RemoteTerminal) =
         terminal.permission != null || terminal.status == "waiting" || terminal.status == "error"
 
-    fun running(terminal: RemoteTerminal) = terminal.status == "working" || terminal.status == "starting"
+    // The reply is ready but a background process the agent started still runs.
+    fun backgroundWait(terminal: RemoteTerminal) = terminal.backgroundWait && terminal.status == "idle"
+
+    // Like the desktop, a background wait counts as Running unless the desktop
+    // setting sends it to the Inbox, which the desktop reports as `inbox`.
+    fun running(terminal: RemoteTerminal) = terminal.status == "working" || terminal.status == "starting" ||
+        (backgroundWait(terminal) && terminal.inbox != true)
 
     // Completion messages can arrive before the next workspace. New unread
     // work still belongs in Inbox, unless the agent already resumed on its own.
     fun inInbox(target: ConversationTarget) = needsAction(target.terminal) ||
         (!running(target.terminal) && (target.unread || target.terminal.inbox == true))
+
+    // The desktop sidebar offers Settle on read or unread Inbox items that do
+    // not wait for an answer or for background work.
+    fun canSettle(target: ConversationTarget) = inInbox(target) && !needsAction(target.terminal) &&
+        !backgroundWait(target.terminal)
+
+    fun canMarkUnread(target: ConversationTarget) = !target.unread && !running(target.terminal)
 
     // Snapshot order at send, re-check membership at delivery. A new
     // completion during the network request must not take focus.

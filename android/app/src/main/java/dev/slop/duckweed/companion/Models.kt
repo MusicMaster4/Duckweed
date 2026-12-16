@@ -126,6 +126,8 @@ data class RemoteTerminal(
     val pinned: Boolean = false,
     // Null means the paired desktop predates explicit Inbox membership.
     val inbox: Boolean? = null,
+    // The reply is ready but the agent still waits on a background process.
+    val backgroundWait: Boolean = false,
 ) {
     val isWorking: Boolean get() = status == "working" || status == "waiting"
 }

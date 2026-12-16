@@ -241,6 +241,19 @@ object RelayClient {
         commandId,
     )
 
+    /** Settle a thread or mark it unread, like the desktop sidebar buttons. */
+    fun inboxAction(
+        credentials: PairCredentials,
+        terminalId: String,
+        action: String,
+    ): SentCommand = sendEncryptedCommand(
+        credentials,
+        JSONObject()
+            .put("kind", "inbox")
+            .put("terminalId", terminalId)
+            .put("action", action),
+    )
+
     fun createTerminal(
         credentials: PairCredentials,
         projectId: String,
