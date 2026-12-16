@@ -5500,6 +5500,28 @@ body.is-dragging-prompt * {
   min-width: 0;
 }
 
+.status-changes {
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font: 10.5px var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.status-changes i {
+  color: var(--rose);
+  font-style: normal;
+}
+
+.status-changes:hover {
+  background: var(--hover);
+}
+
 .status-branch {
   display: inline-flex;
   align-items: center;

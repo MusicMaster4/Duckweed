@@ -1,6 +1,6 @@
 import type { Updater } from "../hooks/useUpdater";
 import * as terminals from "../lib/terminals";
-import type { ProjectInfo } from "../lib/types";
+import type { DiffStats, ProjectInfo } from "../lib/types";
 import { BranchMenu } from "./BranchMenu";
 
 interface Props {
@@ -11,6 +11,9 @@ interface Props {
   updater: Updater;
   /** Re-read the active project after switching branches. */
   onProjectRefresh: () => void;
+  /** Uncommitted changes in the active project, shown beside the branch. */
+  changes?: DiffStats | null;
+  onChanges?: () => void;
 }
 
 /** What the version chip says — it doubles as the update indicator. */
@@ -36,6 +39,8 @@ export function StatusBar({
   onFontSize,
   updater,
   onProjectRefresh,
+  changes,
+  onChanges,
 }: Props) {
   const meta = activeTerm ? terminals.getMeta(activeTerm) : null;
   const alert = updater.status.kind === "available" || updater.status.kind === "installing";
@@ -50,6 +55,11 @@ export function StatusBar({
       {project?.is_git && (
         <div className="status-git">
           <BranchMenu project={project} onSwitched={onProjectRefresh} />
+          {!!changes?.files && (
+            <button type="button" className="status-changes" title="Review changes (Ctrl+Shift+G)" onClick={onChanges}>
+              +{changes.insertions} <i>-{changes.deletions}</i>
+            </button>
+          )}
         </div>
       )}
       <span className="status-spacer" />

@@ -4164,7 +4164,7 @@ export default function App() {
             <ThreadIcon name="back" />Back to workspace
           </button>
         ) : activeTab && activeTerm && (
-          <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects} changes={changes.stats}
+          <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects}
             color={tabColorHex(projectColor)} scheduled={timedSends.has(activeTerm) || scheduledSends.has(activeTerm)}
             onChanges={() => setReviewTarget("active")}
             onTerminal={() => openSibling("terminal")}
@@ -4390,6 +4390,8 @@ export default function App() {
         onFontSize={applyFontSize}
         updater={updater}
         onProjectRefresh={() => void refreshProject(activeTab?.id)}
+        changes={home || settingsActive ? null : changes.stats}
+        onChanges={() => setReviewTarget("active")}
       />
 
       {dailyLocked && (

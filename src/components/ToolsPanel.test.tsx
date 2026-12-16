@@ -374,7 +374,7 @@ describe("tools activity indicator", () => {
       <ThreadHeader
         tab={{ id: "alpha", title: "Project", root: { kind: "leaf", term: "t", id: "1" },
           activeLeaf: "1", project: null }}
-        term="t" title="Project" color={null} scheduled={false} changes={null}
+        term="t" title="Project" color={null} scheduled={false}
         onChanges={() => undefined} onTerminal={() => undefined}
         toolsOpen={toolsOpen} toolsActive={toolsActive} onTools={() => undefined}
       />,
