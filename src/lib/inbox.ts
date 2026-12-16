@@ -100,10 +100,14 @@ export function restoreInbox(raw: string | null, terms: readonly string[], now: 
 // re-entry, and let the next completion replace it with a fresh unread item.
 // A shorter window from Settings also shortens clocks that are already running.
 export function updateReviews(reviews: InboxReviews, active: string | null, now: number,
-  span = reviewWindow): InboxReviews {
+  span = reviewWindow, background?: ReadonlySet<string>): InboxReviews {
   let next: Map<string, number> | undefined;
   for (const [term, until] of reviews) {
-    if (until <= now) {
+    if (background?.has(term)) {
+      // A process can start just as the old review would expire. Give the
+      // reader a fresh window if it ends without another foreground turn.
+      if (until !== Infinity) (next ??= new Map(reviews)).set(term, Infinity);
+    } else if (until <= now) {
       (next ??= new Map(reviews)).delete(term);
     } else if (term === active && until !== Infinity) {
       (next ??= new Map(reviews)).set(term, Infinity);

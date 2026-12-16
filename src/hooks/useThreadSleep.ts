@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import * as agents from "../lib/agents/session";
-import { agentHasUnfinishedWork } from "../lib/agents/activity";
-import { portsList, systemMemoryStatus } from "../lib/ipc";
+import { agentHasUnfinishedWork, hasRuntimeWork } from "../lib/agents/activity";
+import { processesList, systemMemoryStatus } from "../lib/ipc";
 import { leaves } from "../lib/layout";
 import type { ScheduledSend, TimedSend } from "../lib/scheduledSend";
 import * as terminals from "../lib/terminals";
@@ -122,11 +122,7 @@ export function useThreadSleep({
           session.permission !== null ||
           session.goal?.status === "active" ||
           Boolean(session.sideConversation?.turns.some((turn) => turn.status === "asking")) ||
-          Boolean(
-            session.runtimeTasks?.some(
-              (task) => task.status === "running" || task.status === "pending" || task.status === "blocked",
-            ),
-          );
+          hasRuntimeWork(session);
 
         const nextTimed = timed.get(termId)?.[0]?.at ?? null;
         const hasImminentSchedule =
@@ -175,14 +171,18 @@ export function useThreadSleep({
       });
       if (initial.length === 0) return 0;
 
-      // Take a fresh port snapshot before stopping any agent so a server that
-      // started seconds ago is never terminated by a stale cache.
+      // Recheck only the original candidates, then verify local children
+      // and ports immediately before stopping anything. Failed scans defer
+      // the sweep rather than treating an unknown process tree as empty.
+      const safe = await Promise.all(initial.map(term => agents.confirmIdle(term).catch(() => false)));
+      const checked = new Set(initial.filter((_, index) => safe[index]));
+      if (!checked.size) return 0;
       let freshPorts = cachedPorts;
       if (TAURI_RUNTIME) {
-        const snapshot = await portsList().catch(() => null);
-        if (snapshot) {
-          freshPorts = new Set(snapshot.ports.map((port) => port.owner_id));
-        }
+        const snapshot = await processesList().catch(() => null);
+        if (!snapshot) return 0;
+        agents.observeProcesses(snapshot);
+        freshPorts = new Set(snapshot.ports.map((port) => port.owner_id));
       }
       if (!force && !latest.current.enabled) return 0;
 
@@ -194,7 +194,7 @@ export function useThreadSleep({
       });
       let suspended = 0;
       for (const termId of confirmed) {
-        if (terminals.hibernate(termId)) suspended += 1;
+        if (checked.has(termId) && terminals.hibernate(termId)) suspended += 1;
       }
       return suspended;
     } finally {

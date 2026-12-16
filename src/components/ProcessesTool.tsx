@@ -9,6 +9,7 @@ import {
   type AppPort,
   type AppProcess,
 } from "../lib/ipc";
+import { isAgentTooling } from "../lib/agentProcesses";
 import { writeClipboardText } from "../lib/clipboard";
 import { AsciiAmbient } from "./AsciiAmbient";
 
@@ -47,30 +48,7 @@ export interface ProcessGroup {
   jobs: ProcessJob[];
 }
 
-/** Agents bring their helpers up with themselves, within this long. */
-const TOOLING_GRACE_MS = 20_000;
-
-/**
- * True for a process an agent runs for its own use rather than for the user.
- *
- * Every agent starts a few MCP servers and runtime helpers. They are real
- * processes, but they are the agent, not work it left behind, and a dozen of
- * them bury the one dev server the list exists to show. A name gives most of
- * them away. The rest start in the same moment as the agent, which work never
- * does, since work needs a prompt first.
- */
-export function isAgentTooling(process: AppProcess, listening: boolean): boolean {
-  if (process.owner_kind !== "agent" || process.depth !== 0) return false;
-  const text = `${process.name} ${process.command ?? ""}`;
-  if (/(^|[^a-z])mcp([^a-z]|$)|modelcontextprotocol|app-server/i.test(text)) return true;
-  // A server someone can open is worth showing however early it started.
-  if (listening) return false;
-  return (
-    process.started_at !== null &&
-    process.owner_started_at !== null &&
-    process.started_at - process.owner_started_at < TOOLING_GRACE_MS
-  );
-}
+export { isAgentTooling } from "../lib/agentProcesses";
 
 /** `node.exe` reads as `node` in a list of commands. */
 export function processLabel(name: string): string {

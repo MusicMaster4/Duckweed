@@ -8,6 +8,7 @@ mod agent_sessions;
 mod antigravity_subagents;
 mod automatic_approval;
 mod claude_subagents;
+mod codex_audio;
 mod codex_desktop;
 mod codex_transport;
 mod discord_presence;
@@ -789,6 +790,21 @@ async fn agent_proc_probe(names: Vec<String>) -> Result<Vec<AgentAvailability>, 
 #[tauri::command]
 async fn opencode_models_refresh() -> Result<(), String> {
     blocking(agent_proc::refresh_opencode_models).await
+}
+
+#[tauri::command]
+async fn codex_recover_audio(
+    codex_home: Option<String>,
+    path: std::path::PathBuf,
+    thread_id: String,
+    turn_id: String,
+) -> Result<codex_audio::RecoveredThread, String> {
+    blocking(move || {
+        let home = codex_home.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
+            .unwrap_or_else(|| std::path::PathBuf::from(home_dir()).join(".codex"));
+        codex_audio::recover(&home, &path, &thread_id, &turn_id).map_err(|e| e.to_string())
+    }).await
 }
 
 /// Browser and Computer Use connection settings for a new Codex provider thread.
@@ -1670,6 +1686,7 @@ fn main() {
             open_url,
             open_codex_desktop,
             codex_desktop_bridge,
+            codex_recover_audio,
             open_agent_document,
             reveal_folder,
             play_completion_sound,

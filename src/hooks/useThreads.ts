@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer } from "react";
 import * as agents from "../lib/agents/session";
+import { waitingForBackgroundWork } from "../lib/agents/activity";
 import { hasActiveSubagents } from "../lib/agents/subagents";
 import { leaves } from "../lib/layout";
 import * as terminals from "../lib/terminals";
@@ -46,6 +47,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       status: liveSession?.authenticationRequired ? "waiting" : status,
       unread: unread.has(term),
       reviewed: reviews?.has(term),
+      backgroundWait: waitingForBackgroundWork(liveSession),
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
       sessionId: session?.sessionId ?? null,
       scheduled: timed.get(term) ?? [],

@@ -1,3 +1,4 @@
+import { backgroundProcessOwners } from "../agentProcesses";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { workspaceRecovery, type AgentRecovery } from "../workspaceRecovery";
 
@@ -16,6 +17,7 @@ import {
   openCodexDesktop,
   openUrl,
   type AgentFrame,
+  type ProcessSnapshot,
   type SystemMemory,
 } from "../ipc";
 import type { AdapterContext, AgentAdapter, AntigravitySubagentUpdate, ClaudeSubagentSnapshot } from "./adapter";
@@ -45,6 +47,7 @@ import {
   type TurnAnnounceInput,
 } from "./events";
 import { hasActiveSubagents } from "./subagents";
+import { hasBackgroundWork, hasRuntimeWork } from "./activity";
 import { latest as latestSession, transcript as sessionTranscript } from "./history";
 import { AGENT_PROGRAMS, freshAgentLaunch, type AgentLaunch } from "./launch";
 import {
@@ -238,9 +241,7 @@ function sessionHasActiveWork(state: AgentSessionState): boolean {
     state.status === "waiting" ||
     hasActiveSubagents(state.items) ||
     state.goal?.status === "active" ||
-    (state.runtimeTasks?.some(
-      (task) => task.status === "running" || task.status === "pending" || task.status === "blocked",
-    ) ?? false)
+    hasRuntimeWork(state)
   );
 }
 
@@ -573,6 +574,29 @@ export function hibernatedState(termId: string): AgentSessionState | null {
   };
 }
 
+// The periodic scan and the pre-suspension scan can finish out of order.
+let lastProcessScan = 0;
+export function observeProcesses(snapshot: ProcessSnapshot): void {
+  if (snapshot.scanned_at < lastProcessScan) return;
+  lastProcessScan = snapshot.scanned_at;
+  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items);
+  for (const session of sessions.values()) {
+    const active = owners.has(session.termId);
+    if (session.disposed || !!session.state.hasBackgroundProcess === active) continue;
+    session.state = { ...session.state, hasBackgroundProcess: active };
+    session.lastActivityAt = Date.now();
+    notifyNow(session);
+  }
+}
+
+/** Check daemon-owned jobs that a local process-tree snapshot cannot see. */
+export async function confirmIdle(termId: string): Promise<boolean> {
+  const session = sessions.get(termId);
+  if (!session || !canHibernate(termId)) return false;
+  if (await session.adapter.hasBackgroundTerminals?.(session.context)) return false;
+  return sessions.get(termId) === session && canHibernate(termId);
+}
+
 /** Last observed user interaction or live agent update timestamp (ms). */
 export function lastActivityAt(termId: string): number | null {
   return sessions.get(termId)?.lastActivityAt ?? null;
@@ -602,9 +626,7 @@ export function canHibernate(termId: string): boolean {
     session.state.goal?.status === "active" ||
     hasActiveSubagents(session.state.items) ||
     session.state.sideConversation?.turns.some((turn) => turn.status === "asking") ||
-    session.state.runtimeTasks?.some(
-      (task) => task.status === "running" || task.status === "pending" || task.status === "blocked",
-    )
+    hasRuntimeWork(session.state)
   ) {
     return false;
   }
@@ -764,7 +786,10 @@ function createAdapter(agent: AgentId): AgentAdapter {
     case "claude-stream-json":
       return createClaudeAdapter();
     case "codex-app-server":
-      return createCodexAdapter(TAURI_RUNTIME ? { desktopBridge: codexDesktopBridge } : {});
+      return createCodexAdapter(TAURI_RUNTIME ? {
+        desktopBridge: codexDesktopBridge,
+        recoverAudio: (source) => invoke("codex_recover_audio", source),
+      } : {});
     case "acp":
       return createAcpAdapter(agent);
   }
@@ -1226,8 +1251,11 @@ function emitNow(session: Session, event: AgentEvent): void {
       accessMode: next.accessMode ?? "default",
     });
   }
+  const backgroundChanged = event.type === "runtime-tasks" &&
+    hasBackgroundWork(session.state) !== hasBackgroundWork(next);
   session.state = next;
   if (
+    backgroundChanged ||
     event.type === "user" ||
     event.type === "turn-end" ||
     event.type === "permission" ||
@@ -1275,6 +1303,13 @@ function emitNow(session: Session, event: AgentEvent): void {
       !beforeHadActiveSubagents &&
       afterHasActiveSubagents);
   if (startedWork && !next.loadingHistory) {
+    // A live provider callback continues the original request, even though
+    // the previous foreground reply already consumed its completion receipt.
+    // This includes new frames buffered while reattaching to a live CLI.
+    // The history guard above excludes replayed conversations.
+    if (event.type === "status" && event.continuation) {
+      session.userInitiatedTurn = true;
+    }
     announceTurnStart(session);
   }
 
@@ -1341,6 +1376,8 @@ function emitNow(session: Session, event: AgentEvent): void {
   if (
     event.type === "turn-end" ||
     event.type === "permission" ||
+    backgroundChanged ||
+    (event.type === "status" && event.continuation) ||
     beforeHadActiveSubagents !== afterHasActiveSubagents ||
     (event.type === "status" &&
       (event.status === "idle" ||
@@ -1386,6 +1423,11 @@ const ORPHANED_WORK_OUTPUT =
  * reports on the old agents. Left alone, those rows read "working" forever.
  */
 function settleOrphanedWork(session: Session): void {
+  const tasks = session.state.runtimeTasks;
+  if (tasks?.some(task => task.kind === "terminal" && task.status === "running")) {
+    emit(session, { type: "runtime-tasks", tasks: tasks.map(task =>
+      task.kind === "terminal" && task.status === "running" ? { ...task, status: "stopped" } : task) });
+  }
   for (const item of session.state.items) {
     if (item.kind !== "tool" || (item.status !== "running" && item.status !== "pending")) continue;
     emit(session, {
@@ -1731,7 +1773,8 @@ function handleExit(session: Session, code: number | null, reconnectRequested: b
   const exitCode = code === null ? "" : ` with code ${code}`;
   // Mid-turn, with background work still running, or with a failing exit
   // code: the agent did not finish, it died. Say so instead of "ended".
-  const busy = status === "working" || status === "waiting" || hasActiveSubagents(session.state.items);
+  const busy = status === "working" || status === "waiting" || hasActiveSubagents(session.state.items) ||
+    hasBackgroundWork(session.state);
   if (!ready) {
     // Never got going: the stderr tail is the only explanation there is.
     emit(session, {

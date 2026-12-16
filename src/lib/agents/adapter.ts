@@ -222,6 +222,8 @@ export interface AgentAdapter {
   desktopThreadId?: () => string | null;
   /** Refresh provider-owned skills, apps, plugins, MCP servers and hooks. */
   refreshExtensions?: (ctx: AdapterContext) => Promise<AgentExtension[]> | AgentExtension[];
+  /** Fresh daemon-side check before stopping a session for idle suspension. */
+  hasBackgroundTerminals?: (ctx: AdapterContext) => Promise<boolean>;
   /** Refresh provider-owned background terminals, tasks and worktrees. */
   refreshTasks?: (ctx: AdapterContext) => Promise<AgentRuntimeTask[]> | AgentRuntimeTask[];
   /** Stop one provider-owned long-running task when the protocol supports it. */

@@ -78,7 +78,7 @@ import * as bus from "./lib/bus";
 import * as checklist from "./lib/checklist";
 import * as powerWatch from "./lib/powerWatch";
 import type { BusyEntry } from "./lib/powerWatch";
-import { agentHasUnfinishedWork } from "./lib/agents/activity";
+import { agentHasUnfinishedWork, waitingForBackgroundWork } from "./lib/agents/activity";
 import { hasActiveSubagents } from "./lib/agents/subagents";
 import { AGENTS, AGENT_IDS, agentPresentation } from "./lib/agents/catalog";
 import { warmClaudeSettings } from "./lib/agents/claudeSettings";
@@ -130,6 +130,7 @@ import {
   mobileSendWorkspace,
   mobileStatus,
   portsList,
+  processesList,
   powerAction,
   projectInfo,
   shellIntegrationSet,
@@ -503,6 +504,7 @@ export default function App() {
   const [completionFlashes, setCompletionFlashes] = useState<Map<string, CompletionFlash>>(
     () => new Map(),
   );
+  const [backgroundWaits, setBackgroundWaits] = useState(() => new Set<string>());
   const [workingAgentTermIds, setWorkingAgentTermIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -593,7 +595,7 @@ export default function App() {
   const {
     reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
     mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
-  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000);
+  } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000, backgroundWaits);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
     () => (activeChecklistScope ? checklist.openCount(activeChecklistScope) : 0),
@@ -1442,7 +1444,7 @@ export default function App() {
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
                 session?.label ?? rawAgent, meta?.shellLabel || savedPane?.shell || undefined),
               pinned: !!tab.pinned,
-              inbox: status === "waiting" || status === "error" ||
+              inbox: status === "waiting" || status === "error" || waitingForBackgroundWork(liveSession) ||
                 (status !== "working" && status !== "starting" &&
                   (unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term))),
               shell: shellLabel,
@@ -1941,6 +1943,9 @@ export default function App() {
         const meta = terminals.getMeta(termId);
         return agentSessions.isActive(termId) || meta?.agent != null || meta?.agentUi != null;
       }).length;
+      const waits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+      setBackgroundWaits(prev =>
+        prev.size === waits.size && [...prev].every(id => waits.has(id)) ? prev : waits);
       const next = new Set(termIds.filter(isAgentWorking));
       setWorkingAgentTermIds((previous) => {
         if (
@@ -2142,7 +2147,7 @@ export default function App() {
                   ? "agent-waiting"
                   : agent.status === "idle" && hasActiveSubagents(agent.items)
                     ? "agent-subagents"
-                    : null;
+                    : waitingForBackgroundWork(agent) ? "process" : null;
           if (reason) entries.push({ termId: node.term, label: `${where} · ${agent.label}`, reason });
           return;
         }
@@ -3433,16 +3438,20 @@ export default function App() {
   useEffect(() => {
     if (!TAURI_RUNTIME) return;
     let disposed = false;
+    let nextProcessScan = 0;
     const refresh = () => {
-      void portsList().then(
-        (snapshot) => {
-          if (!disposed) observePorts(snapshot.ports);
-        },
-        () => {
-          // Keep the last known state if a scan fails. A public share should
-          // not look inactive merely because one background poll was refused.
-        },
-      );
+      // Every fourth port poll also checks for jobs without a listening port.
+      const scan = Date.now() >= nextProcessScan && agentSessions.activeTermIds().length > 0;
+      if (scan) nextProcessScan = Date.now() + 10_000;
+      const request = scan ? processesList().then(snapshot => {
+        if (!disposed) agentSessions.observeProcesses(snapshot);
+        return snapshot;
+      }) : portsList();
+      void request.then(snapshot => {
+        if (!disposed) observePorts(snapshot.ports);
+      }).catch(() => {
+        // Keep the last known state if a scan fails.
+      });
     };
     refresh();
     const timer = window.setInterval(refresh, 2500);

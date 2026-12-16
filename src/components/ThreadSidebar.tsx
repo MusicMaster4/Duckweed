@@ -261,15 +261,17 @@ export function ThreadSidebar(props: Props) {
               {expanded && group.map(row => {
                 const active = row.term === props.active;
                 const until = props.reviews?.get(row.term);
-                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle";
-                const status = timer ? "" : stateText(row);
-                const description = row.unread ? `${status || "Completed"}, unread` : status;
+                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle" && !row.backgroundWait;
+                const status = timer || row.backgroundWait ? "" : stateText(row);
+                const label = row.backgroundWait ? "Waiting for background work (suspension paused)" : status;
+                const description = row.unread ? `${label || "Completed"}, unread` : label;
                 const scheduled = inFilter(row, "Scheduled");
                 const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
                 // Waiting and failed threads stay in the Inbox until they are answered.
-                const settle = inFilter(row, "Inbox") && row.status !== "waiting" && row.status !== "error";
+                const reviewable = inFilter(row, "Inbox") && row.status !== "waiting" && row.status !== "error";
+                const settle = reviewable && !row.backgroundWait;
                 return (
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
                     data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}
@@ -292,6 +294,11 @@ export function ThreadSidebar(props: Props) {
                       </span>
                       <span className="thread-row-state">
                         {scheduled && <ThreadIcon name="clock" />}{status}
+                        {row.backgroundWait && <svg className="thread-background-wait" width="15" height="15"
+                          viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                          <path d="M7 2.5a1.15 1.15 0 0 1 2 0l5.5 10a1.1 1.1 0 0 1-1 1.6h-11a1.1 1.1 0 0 1-1-1.6Z" />
+                          <path d="M8 6v3.4M8 11.6v.1" />
+                        </svg>}
                         {timer && <InboxTimer until={until} span={props.reviewMs} />}
                       </span>
                     </button>
@@ -299,7 +306,7 @@ export function ThreadSidebar(props: Props) {
                       {settle && <button className="thread-btn" title="Settle: mark as read and remove from the Inbox"
                         aria-label={"Settle " + row.title} onClick={() => props.onSettle(row.term)}><ThreadIcon name="check" /></button>}
                       {filter === "Inbox"
-                        ? settle && !row.unread && <button className="thread-btn" title="Mark as unread"
+                        ? reviewable && !row.unread && <button className="thread-btn" title="Mark as unread"
                           aria-label={"Mark " + row.title + " as unread"} onClick={() => props.onMarkUnread(row.term)}>
                           <ThreadIcon name="unread" />
                         </button>

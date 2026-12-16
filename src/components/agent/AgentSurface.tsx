@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { agentHasUnfinishedWork } from "../../lib/agents/activity";
+import { agentHasCloseBlockingWork } from "../../lib/agents/activity";
 import { conversationText } from "../../lib/agents/conversation";
 import { canResume } from "../../lib/agents/history";
 import * as agents from "../../lib/agents/session";
@@ -558,7 +558,7 @@ export function AgentSurface({
 
   /** Warn only while closing would interrupt an unfinished turn. */
   const requestClose = () => {
-    if (!agentHasUnfinishedWork(session.status, session.items)) {
+    if (!agentHasCloseBlockingWork(session)) {
       onClose();
       return;
     }

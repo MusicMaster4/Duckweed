@@ -2463,6 +2463,25 @@ describe("acp adapter", () => {
     expect(h.state().accessMode).toBe("read-only");
   });
 
+  test("a late Grok wake survives an empty task list and another job ending silently", async () => {
+    const h = harness();
+    await h.handshake();
+    h.update({ sessionUpdate: "task_backgrounded", task_id: "render" });
+    h.update({ sessionUpdate: "task_backgrounded", task_id: "logs" });
+    h.update({ sessionUpdate: "background_tasks", tasks: [] });
+    const wake = { sessionUpdate: "task_completed", will_wake: true, task_snapshot: { task_id: "render" } };
+    h.update(wake, "different-session");
+    expect(h.state().status).toBe("idle");
+    h.update(wake);
+    expect(h.state().status).toBe("working");
+    h.update({ sessionUpdate: "task_completed", will_wake: false, task_id: "logs" });
+    expect(h.state().status).toBe("working");
+    h.update({ sessionUpdate: "turn_completed" });
+    h.update(wake);
+    expect(h.state().status).toBe("idle");
+    expect(h.events.filter(event => event.type === "turn-end")).toHaveLength(1);
+  });
+
   test("tracks Grok task_backgrounded, task_completed, background_tasks, and KillTask", async () => {
     const h = harness({ agent: "grok", program: "grok" });
     await h.handshake();

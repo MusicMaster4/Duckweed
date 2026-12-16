@@ -27,6 +27,7 @@ import {
   type AgentImageAttachment,
   type AgentItem,
   type AgentQuestionAnswer,
+  type AgentPrompt,
   type AgentRuntimeTask,
   type AgentSessionState,
   type AgentSideQuestion,
@@ -127,6 +128,8 @@ function pickSideAnswer(messages: Map<string, CodexSideMessage>): string {
 }
 
 interface CodexAdapterOptions {
+  recoverAudio?: (source: { codexHome: string | null; path: string; threadId: string; turnId: string }) =>
+    Promise<{ threadId: string; path: string; removed: number }>;
   /** Test seam; account notifications are backed up by a periodic read. */
   authPollIntervalMs?: number;
   /** Test seam; production uses the same 800 ms quiet window as raw Codex. */
@@ -446,6 +449,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   const stopTimeoutMs = options.stopTimeoutMs ?? STOP_RPC_TIMEOUT_MS;
   const rpcTimeoutMs = options.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
   let stoppedByUser = false;
+  let recoveringAudio = false;
+  let audioRecoveryAttempted = false;
   let currentGoal: CodexGoal | null = null;
   let stopRecovery: { generation: number; promise: Promise<boolean> } | null = null;
   let disposed = false;
@@ -667,7 +672,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     rootTurnStatusConfirmed = true;
     rootTurnWasSteered = false;
     rootCompletionSeenDuringSteer = undefined;
-    ctx.emit({ type: "status", status: "working" });
+    ctx.emit({ type: "status", status: "working", continuation: !hydratingResume && rootThreadMaterialized });
   }
 
   /**
@@ -1861,25 +1866,47 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     );
   }
 
+  // Include child terminals in the same snapshot used by the task panel,
+  // PID attribution and idle suspension. Process ids are scoped to a thread.
+  const terminalTargets = new Map<string, { threadId: string; processId: string }>();
+  let terminalScan = 0;
+  let lastTerminalTasks: AgentRuntimeTask[] = [];
   async function listRuntimeTasks(ctx: AdapterContext): Promise<AgentRuntimeTask[]> {
     if (!threadId) return [];
-    const result = await requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId, limit: 100 }, stopTimeoutMs);
-    return asArray(result.data)
-      .map((raw) => asRecord(raw))
-      .filter((row): row is Record<string, unknown> => row !== null)
-      .map((row) => ({
-        id: asString(row.processId) ?? asString(row.itemId) ?? "",
-        kind: "terminal" as const,
-        title: asString(row.command) ?? "Background terminal",
-        status: "running" as const,
-        command: asString(row.command) ?? undefined,
-        cwd: asString(row.cwd) ?? undefined,
-        detail:
-          typeof row.osPid === "number"
-            ? `PID ${row.osPid}${typeof row.cpuPercent === "number" ? `, ${row.cpuPercent.toFixed(1)}% CPU` : ""}`
-            : undefined,
-      }))
-      .filter((task) => Boolean(task.id));
+    const parent = threadId;
+    const scan = ++terminalScan;
+    const threads = [parent, ...children.keys()];
+    const results = await Promise.all(threads.map(id =>
+      requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId: id, limit: 100 }, stopTimeoutMs)));
+    if (disposed || parent !== threadId || scan !== terminalScan) return lastTerminalTasks;
+    const pids = new Set<number>();
+    const tasks: AgentRuntimeTask[] = [];
+    terminalTargets.clear();
+    for (const [index, result] of results.entries()) {
+      const owner = threads[index];
+      for (const item of asArray(result.data)) {
+        const row = asRecord(item);
+        if (!row) continue;
+        const pid = typeof row.osPid === "number" && Number.isInteger(row.osPid) && row.osPid > 0 ? row.osPid : null;
+        if (pid) pids.add(pid);
+        const processId = asString(row.processId) ?? asString(row.itemId);
+        if (!processId && !pid) continue;
+        const key = processId ?? `pid:${pid}`;
+        const id = owner === parent ? key : JSON.stringify([owner, key]);
+        if (terminalTargets.has(id)) continue;
+        terminalTargets.set(id, { threadId: owner, processId: processId ?? "" });
+        tasks.push({
+          id, kind: "terminal", status: "running",
+          title: asString(row.command) ?? "Background terminal",
+          command: asString(row.command) ?? undefined,
+          cwd: asString(row.cwd) ?? undefined,
+          detail: pid ? `PID ${pid}${typeof row.cpuPercent === "number" ? `, ${row.cpuPercent.toFixed(1)}% CPU` : ""}` : undefined,
+        });
+      }
+    }
+    lastTerminalTasks = tasks;
+    void ctx.runtimeProcesses?.([...pids]).catch(() => {});
+    return lastTerminalTasks;
   }
 
   function emitSide(side: CodexSideThread, ctx: AdapterContext): void {
@@ -2587,15 +2614,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   function refreshRuntimeProcesses(ctx: AdapterContext): Promise<void> {
     if (!ctx.runtimeProcesses || disposed || !threadId || !runtimeProcessesSupported) return Promise.resolve();
     if (runtimeProcessRead) return runtimeProcessRead;
-    const parent = threadId;
-    const threads = [parent, ...children.keys()];
-    runtimeProcessRead = Promise.all(threads.map((threadId) =>
-      requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId, limit: 100 }, 5_000)
-    )).then(async (results) => {
-      if (disposed || parent !== threadId) return;
-      const pids = results.flatMap((result) => asArray(result.data).map((row) => asRecord(row)?.osPid))
-        .filter((pid): pid is number => typeof pid === "number" && Number.isInteger(pid) && pid > 0);
-      await ctx.runtimeProcesses?.([...new Set(pids)]);
+    const previous = lastTerminalTasks;
+    runtimeProcessRead = listRuntimeTasks(ctx).then(tasks => {
+      if (disposed || tasks !== lastTerminalTasks) return;
+      if (tasks.length !== previous.length || tasks.some((task, i) => task.id !== previous[i].id)) {
+        ctx.emit({ type: "runtime-tasks", tasks });
+      }
     }).catch((error) => {
       if (asRecord(error)?.code === -32601) runtimeProcessesSupported = false;
     }).finally(() => { runtimeProcessRead = null; });
@@ -3237,6 +3261,90 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     }
   }
 
+  // Only a live, terminal root error can start recovery. A replay, a retryable
+  // notice, or text in a tool result must never create a new conversation.
+  function recoverAudioError(error: Record<string, unknown> | null, turn: string | null, ctx: AdapterContext): boolean {
+    const recover = options.recoverAudio;
+    const source = threadId;
+    if (!recover || !source || !turn || !error || stoppedByUser || disposed ||
+        !rootTurnMayBeActive || audioRecoveryAttempted || rootTurnSignalIsStale(turn)) return false;
+    const isAudioError = error.code === "audio_too_large" ||
+      (error.codexErrorInfo === "badRequest" &&
+        asString(error.message)?.startsWith("The combined audio input is too large."));
+    if (!isAudioError) return false;
+
+    audioRecoveryAttempted = true;
+    const generation = ++rootTurnGeneration;
+    recoveringAudio = true;
+    rememberRootTurnFinished(turn);
+    cancelPendingRootCompletion();
+    settleRootTurn(turn);
+    const current = () => recoveringAudio && !disposed && !stoppedByUser &&
+      generation === rootTurnGeneration && source === threadId;
+    ctx.emit({ type: "notice", tone: "info", transient: true,
+      text: "Codex rejected the combined audio. Preparing a copy without audio." });
+    void (async () => {
+      const metadata = await requestWithTimeout(ctx, nextId++, "thread/read", {
+        threadId: source, includeTurns: false,
+      }, rpcTimeoutMs);
+      if (!current()) return;
+      const saved = asRecord(metadata.thread);
+      if (saved?.id !== source || (saved.activeTurnId && saved.activeTurnId !== turn)) {
+        throw new Error("The saved conversation changed during recovery.");
+      }
+      const path = asString(saved.path);
+      if (!path) throw new Error("Codex did not provide a saved history path.");
+      const copy = await recover({ codexHome, path, threadId: source, turnId: turn });
+      if (!current()) return;
+      if (!copy.threadId || copy.threadId === source || !copy.path || !copy.removed) {
+        throw new Error("No separate audio-free history was created.");
+      }
+      const bridge = options.desktopBridge ? await currentDesktopBridge() : null;
+      if (!current()) return;
+      const result = await requestWithTimeout(ctx, nextId++, "thread/resume", {
+        threadId: copy.threadId, path: copy.path, excludeTurns: true,
+        ...desktopBridgeParams(bridge), ...threadAccessParams(currentAccess),
+        ...(currentModel ? { model: currentModel } : {}),
+      });
+      if (!current()) {
+        if (!disposed && threadId !== copy.threadId) unsubscribe(copy.threadId, ctx);
+        return;
+      }
+      const resumed = asRecord(result.thread);
+      if (resumed?.id !== copy.threadId || resumed.activeTurnId ||
+          (resumed.status && threadStatus(resumed.status) !== "idle")) {
+        throw new Error("Codex could not confirm an idle recovery copy.");
+      }
+      threadId = copy.threadId;
+      boundDesktopBridge = bridge?.fingerprint ?? null;
+      desktopBridgeUnverified = false;
+      recoveringAudio = false;
+      unsubscribe(source, ctx);
+      ctx.emit({ type: "session", sessionId: copy.threadId });
+      ctx.emit({ type: "notice", tone: "info",
+        text: "Continuing in a copy without audio. The original conversation is still available." });
+      sendPrompt({
+        text: "Duckweed recovered this conversation after Codex rejected the combined audio input. " +
+          "Earlier audio clips were omitted from this copy. Continue the latest user request from the saved progress. " +
+          "Check completed work before repeating actions. Prefer transcripts or local analysis and avoid accumulating audio clips.",
+        images: [],
+      }, ctx, true);
+    })().catch((cause: unknown) => {
+      if (!current()) return;
+      recoveringAudio = false;
+      const reason = typeof cause === "string" ? cause : asString(asRecord(cause)?.message);
+      ctx.emit({ type: "notice", tone: "error",
+        text: "Codex rejected the combined audio. Recovery failed. The original conversation is intact." +
+          (reason ? " " + reason : "") });
+      ctx.emit({ type: "turn-end" });
+    });
+    return true;
+  }
+
+  function unsubscribe(id: string, ctx: AdapterContext) {
+    void requestWithTimeout(ctx, nextId++, "thread/unsubscribe", { threadId: id }, rpcTimeoutMs).catch(() => {});
+  }
+
   function handleNotification(method: string, params: Record<string, unknown>, ctx: AdapterContext) {
     const notificationTurnId = asString(params.turnId);
     if (
@@ -3260,6 +3368,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     switch (method) {
       case "error": {
         if (stoppedByUser || rootTurnSignalIsStale(notificationTurnId)) return;
+        if (params.willRetry === true && rootCompletionTimer !== null && !rootPendingCompletion) {
+          cancelPendingRootCompletion();
+        }
+        if (params.willRetry === false &&
+            recoverAudioError(asRecord(params.error), notificationTurnId ?? currentTurnId, ctx)) return;
         ctx.emit({ type: "notice", tone: "error", text: codexErrorDetail(params) });
         // Retry-After can be hours. Keep Stop and steering attached to the
         // provider-owned turn, but make its wait visible instead of hiding it.
@@ -3301,6 +3414,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         const turn = asRecord(params.turn);
         const startedTurnId = asString(turn?.id);
         if (startedTurnId && completedRootTurnIds.has(startedTurnId)) return;
+        // Another client may already have continued the original thread.
+        recoveringAudio = false;
         if (
           startedTurnId && threadId && (stoppedByUser || (!rootTurnMayBeActive &&
           stopRequestedForGeneration === rootTurnGeneration))
@@ -3323,13 +3438,14 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         currentTurnId = startedTurnId;
         rootTurnMayBeActive = true;
         rootTurnStatusConfirmed = true;
-        ctx.emit({ type: "status", status: "working" });
+        ctx.emit({ type: "status", status: "working", continuation: !hydratingResume && rootThreadMaterialized });
         return;
       }
       case "turn/completed": {
         const turn = asRecord(params.turn);
         const completedTurnId = asString(turn?.id);
         if (rootTurnSignalIsStale(completedTurnId)) return;
+        if (turn?.status === "failed" && recoverAudioError(asRecord(turn.error), completedTurnId, ctx)) return;
         rememberRootTurnFinished(completedTurnId);
         if (stoppedByUser) return;
         rootTurnCompletionObserved = true;
@@ -3356,7 +3472,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           cancelPendingRootCompletion();
           rootTurnMayBeActive = true;
           rootTurnStatusConfirmed = true;
-          ctx.emit({ type: "status", status: "working" });
+          ctx.emit({ type: "status", status: "working", continuation: !hydratingResume && rootThreadMaterialized });
         } else if (status === "idle") {
           if (stoppedByUser) return;
           // This is Codex's thread-level reconciliation channel. It closes the
@@ -3378,6 +3494,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           }
         } else if (status === "error") {
           cancelPendingRootCompletion();
+          // Codex emits systemError just before the actual error and failed
+          // turn. Allow those frames to supply the reason before retiring it.
+          if (options.recoverAudio && rootTurnMayBeActive && !stoppedByUser) {
+            rootCompletionTimer = setTimeout(() => {
+              rootCompletionTimer = null;
+              settleRootTurn(null);
+              ctx.emit({ type: "status", status: "error" });
+            }, ROOT_COMPLETION_QUIET_MS);
+            return;
+          }
           settleRootTurn(null);
           ctx.emit({ type: "status", status: "error" });
         }
@@ -4346,12 +4472,151 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       work.push(requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/clean", { threadId: target }, stopTimeoutMs)
         .then(() => {
           if (!disposed && generation === rootTurnGeneration && target === threadId) {
+            terminalScan++;
+            lastTerminalTasks = [];
+            terminalTargets.clear();
             ctx.emit({ type: "runtime-tasks", tasks: [] });
           }
           return true;
         }).catch(() => recoverStop(ctx, generation)));
     }
     return work;
+  }
+
+  function sendPrompt(prompt: AgentPrompt, ctx: AdapterContext, recovery = false) {
+    if (!threadId || authenticationRequired || disposed) return;
+    recoveringAudio = false;
+    audioRecoveryAttempted = recovery;
+    stoppedByUser = false;
+    cancelPendingRootCompletion();
+    rootTurnCompletionObserved = false;
+    rootTurnWasSteered = false;
+    rootCompletionSeenDuringSteer = undefined;
+    // Retire the previous turn immediately. Leaving its id current while
+    // this request is unconfirmed makes every item from the new turn look
+    // stale, which freezes the transcript on the empty Thinking stage.
+    if (currentTurnId) rememberRootTurnCompleted(currentTurnId);
+    currentTurnId = null;
+    if (!recovery) ctx.emit({ type: "user", text: prompt.text, images: prompt.images });
+    ctx.emit({ type: "status", status: "working" });
+    rootTurnMayBeActive = true;
+    // The request is optimistic. A start response/notification, live item,
+    // or active thread status must confirm it before thread-idle is allowed
+    // to close this turn.
+    rootTurnStatusConfirmed = false;
+    const generation = ++rootTurnGeneration;
+    const requestId = nextId++;
+    rootStartRequestId = requestId;
+    rootThreadMaterialized = true;
+    const startTurn = () => requestWithTimeout(ctx, requestId, "turn/start", {
+      threadId,
+      input: [
+        ...(prompt.text ? [{ type: "text", text: prompt.text }] : []),
+        ...prompt.images.map((image) => ({
+          type: "image",
+          url: imagePayloadDataUrl(image),
+        })),
+        ...(prompt.parts ?? []).flatMap((part) => {
+          if (part.type === "skill") {
+            return part.path ? [{ type: "skill", name: part.name, path: part.path }] : [];
+          }
+          if (part.type === "app") {
+            return [{ type: "mention", name: part.name, path: part.uri ?? `app://${part.id}` }];
+          }
+          if (part.type === "file") {
+            return [{ type: "mention", name: part.name ?? part.path, path: part.path }];
+          }
+          if (part.type === "resource") {
+            return [{ type: "mention", name: part.name ?? part.uri, path: part.uri }];
+          }
+          return [];
+        }),
+      ],
+      ...turnAccessParams(currentAccess),
+      ...(currentModel ? { model: currentModel } : {}),
+      // Same sticky override semantics as `model`, and the same casing
+      // discipline: `effort` is the exact field name in TurnStartParams.
+      ...(currentEffort ? { effort: currentEffort } : {}),
+      ...serviceTierParamsFor(currentModel),
+    }, rpcTimeoutMs);
+    const pendingRebind = desktopRebind;
+    if (pendingRebind) {
+      ctx.emit({ type: "notice", tone: "info", transient: true, text: "Reconnecting browser and Computer Use before sending…" });
+    }
+    // The request stays synchronous unless a reconnect has released the thread.
+    void (pendingRebind ? pendingRebind.then(startTurn) : startTurn())
+      .then((result) => {
+        const responseTurn = asRecord(result.turn);
+        const responseTurnId = asString(responseTurn?.id);
+        if (!responseTurnId?.trim()) {
+          if (generation !== rootTurnGeneration || !rootTurnMayBeActive ||
+              (currentTurnId && rootTurnStatusConfirmed)) return;
+          throw { code: "duckweed_invalid_turn", message: "Codex did not confirm the start of this message. Your message has been kept for retry." };
+        }
+        if (generation !== rootTurnGeneration || !rootTurnMayBeActive) {
+          // A completion/status fallback won the race. Remember the late
+          // response's id so it cannot be mistaken for a later fast turn.
+          rememberRootTurnCompleted(responseTurnId);
+          if (
+            stopRequestedForGeneration === generation &&
+            generation === rootTurnGeneration &&
+            !finishedRootTurnIds.has(responseTurnId) &&
+            threadId
+          ) {
+            // Stop arrived before the id did. Without this the turn kept
+            // running unseen and swallowed the next prompt.
+            stopRequestedForGeneration = null;
+            void stopTurn(threadId, responseTurnId, ctx, generation)
+              .then((stopped) => { if (stopped) rememberRootTurnFinished(responseTurnId); });
+          }
+          return;
+        }
+        if (finishedRootTurnIds.has(responseTurnId)) return;
+        if (["completed", "interrupted", "failed"].includes(asString(responseTurn?.status) ?? "")) {
+          currentTurnId = responseTurnId;
+          rootTurnStatusConfirmed = true;
+          handleNotification("turn/completed", { threadId, turn: responseTurn }, ctx);
+          return;
+        }
+        if (completedRootTurnIds.has(responseTurnId)) {
+          // On a busy thread Codex steers this input into the running turn
+          // and answers with that turn's id, without a new turn/started.
+          // Duckweed had closed it early, so it must become live again.
+          adoptRootTurn(responseTurnId, ctx);
+          return;
+        }
+        // The response is a second authoritative source for the ID. This
+        // keeps interrupt and completion matching correct if the matching
+        // `turn/started` notification was missed.
+        currentTurnId ??= responseTurnId;
+        rootTurnStatusConfirmed = true;
+      })
+      .catch((error: unknown) => {
+        if (disposed || generation !== rootTurnGeneration || stoppedByUser || !rootTurnMayBeActive) return;
+        // Coarse thread status does not prove this message was accepted. A
+        // turn identity with live notifications does, even if its reply was lost.
+        if (resumeErrorCode(error) === "duckweed_rpc_timeout" &&
+            asRecord(error)?.cancelledBeforeDelivery !== true && currentTurnId && rootTurnStatusConfirmed) return;
+        stoppedByUser = true;
+        stopRequestedForGeneration = generation;
+        cancelPendingRootCompletion();
+        settleRootTurn(null);
+        const record = asRecord(error);
+        // Capacity errors confirm delivery and have their own optional follow-up flow.
+        if (!recovery && !isCodexCapacityError(asString(record?.message) ?? "")) {
+          ctx.emit({ type: "prompt-failed", prompt });
+        }
+        ctx.emit({
+          type: "notice",
+          tone: "error",
+          text: asString(record?.message) ?? "Codex could not start the turn.",
+        });
+        ctx.emit({ type: "turn-end" });
+        if (["duckweed_rpc_timeout", "duckweed_invalid_turn"].includes(resumeErrorCode(error) ?? "") && ctx.interruptFallback) {
+          void recoverStop(ctx, generation);
+        }
+      })
+      .finally(() => { if (rootStartRequestId === requestId) rootStartRequestId = null; });
   }
 
   return {
@@ -4365,6 +4630,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     authenticate,
 
     connectionLost: () => {
+      recoveringAudio = false;
       for (const waiting of [...pending.values()]) {
         waiting.reject({ code: "duckweed_connection_closed", message: "Codex disconnected. Your message has been kept for retry." });
       }
@@ -4556,6 +4822,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       // A notification from the conversation Duckweed just switched away
       // from is neither the new root nor one of its children.
       if (eventThreadId && threadId && eventThreadId !== threadId) return;
+      // The failed turn can emit idle and completion after its error. The
+      // recovery owns this boundary until the replacement turn starts.
+      if (recoveringAudio && method === "thread/status/changed") return;
       // A continuation can emit items before turn/started (or lose that frame).
       // Reconcile its identity before the stale-turn filter discards live work.
       // A user prompt also clears the previous completion flags, so an
@@ -4608,139 +4877,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       }
     },
 
-    prompt: (prompt, ctx) => {
-      if (!threadId || authenticationRequired || disposed) return;
-      stoppedByUser = false;
-      cancelPendingRootCompletion();
-      rootTurnCompletionObserved = false;
-      rootTurnWasSteered = false;
-      rootCompletionSeenDuringSteer = undefined;
-      // Retire the previous turn immediately. Leaving its id current while
-      // this request is unconfirmed makes every item from the new turn look
-      // stale, which freezes the transcript on the empty Thinking stage.
-      if (currentTurnId) rememberRootTurnCompleted(currentTurnId);
-      currentTurnId = null;
-      ctx.emit({ type: "user", text: prompt.text, images: prompt.images });
-      ctx.emit({ type: "status", status: "working" });
-      rootTurnMayBeActive = true;
-      // The request is optimistic. A start response/notification, live item,
-      // or active thread status must confirm it before thread-idle is allowed
-      // to close this turn.
-      rootTurnStatusConfirmed = false;
-      const generation = ++rootTurnGeneration;
-      const requestId = nextId++;
-      rootStartRequestId = requestId;
-      rootThreadMaterialized = true;
-      const startTurn = () => requestWithTimeout(ctx, requestId, "turn/start", {
-        threadId,
-        input: [
-          ...(prompt.text ? [{ type: "text", text: prompt.text }] : []),
-          ...prompt.images.map((image) => ({
-            type: "image",
-            url: imagePayloadDataUrl(image),
-          })),
-          ...(prompt.parts ?? []).flatMap((part) => {
-            if (part.type === "skill") {
-              return part.path ? [{ type: "skill", name: part.name, path: part.path }] : [];
-            }
-            if (part.type === "app") {
-              return [{ type: "mention", name: part.name, path: part.uri ?? `app://${part.id}` }];
-            }
-            if (part.type === "file") {
-              return [{ type: "mention", name: part.name ?? part.path, path: part.path }];
-            }
-            if (part.type === "resource") {
-              return [{ type: "mention", name: part.name ?? part.uri, path: part.uri }];
-            }
-            return [];
-          }),
-        ],
-        ...turnAccessParams(currentAccess),
-        ...(currentModel ? { model: currentModel } : {}),
-        // Same sticky override semantics as `model`, and the same casing
-        // discipline: `effort` is the exact field name in TurnStartParams.
-        ...(currentEffort ? { effort: currentEffort } : {}),
-        ...serviceTierParamsFor(currentModel),
-      }, rpcTimeoutMs);
-      const pendingRebind = desktopRebind;
-      if (pendingRebind) {
-        ctx.emit({ type: "notice", tone: "info", transient: true, text: "Reconnecting browser and Computer Use before sending…" });
-      }
-      // The request stays synchronous unless a reconnect has released the thread.
-      void (pendingRebind ? pendingRebind.then(startTurn) : startTurn())
-        .then((result) => {
-          const responseTurn = asRecord(result.turn);
-          const responseTurnId = asString(responseTurn?.id);
-          if (!responseTurnId?.trim()) {
-            if (generation !== rootTurnGeneration || !rootTurnMayBeActive ||
-                (currentTurnId && rootTurnStatusConfirmed)) return;
-            throw { code: "duckweed_invalid_turn", message: "Codex did not confirm the start of this message. Your message has been kept for retry." };
-          }
-          if (generation !== rootTurnGeneration || !rootTurnMayBeActive) {
-            // A completion/status fallback won the race. Remember the late
-            // response's id so it cannot be mistaken for a later fast turn.
-            rememberRootTurnCompleted(responseTurnId);
-            if (
-              stopRequestedForGeneration === generation &&
-              generation === rootTurnGeneration &&
-              !finishedRootTurnIds.has(responseTurnId) &&
-              threadId
-            ) {
-              // Stop arrived before the id did. Without this the turn kept
-              // running unseen and swallowed the next prompt.
-              stopRequestedForGeneration = null;
-              void stopTurn(threadId, responseTurnId, ctx, generation)
-                .then((stopped) => { if (stopped) rememberRootTurnFinished(responseTurnId); });
-            }
-            return;
-          }
-          if (finishedRootTurnIds.has(responseTurnId)) return;
-          if (["completed", "interrupted", "failed"].includes(asString(responseTurn?.status) ?? "")) {
-            currentTurnId = responseTurnId;
-            rootTurnStatusConfirmed = true;
-            handleNotification("turn/completed", { threadId, turn: responseTurn }, ctx);
-            return;
-          }
-          if (completedRootTurnIds.has(responseTurnId)) {
-            // On a busy thread Codex steers this input into the running turn
-            // and answers with that turn's id, without a new turn/started.
-            // Duckweed had closed it early, so it must become live again.
-            adoptRootTurn(responseTurnId, ctx);
-            return;
-          }
-          // The response is a second authoritative source for the ID. This
-          // keeps interrupt and completion matching correct if the matching
-          // `turn/started` notification was missed.
-          currentTurnId ??= responseTurnId;
-          rootTurnStatusConfirmed = true;
-        })
-        .catch((error: unknown) => {
-          if (disposed || generation !== rootTurnGeneration || stoppedByUser || !rootTurnMayBeActive) return;
-          // Coarse thread status does not prove this message was accepted. A
-          // turn identity with live notifications does, even if its reply was lost.
-          if (resumeErrorCode(error) === "duckweed_rpc_timeout" &&
-              asRecord(error)?.cancelledBeforeDelivery !== true && currentTurnId && rootTurnStatusConfirmed) return;
-          stoppedByUser = true;
-          stopRequestedForGeneration = generation;
-          cancelPendingRootCompletion();
-          settleRootTurn(null);
-          const record = asRecord(error);
-          // Capacity errors confirm delivery and have their own optional follow-up flow.
-          if (!isCodexCapacityError(asString(record?.message) ?? "")) {
-            ctx.emit({ type: "prompt-failed", prompt });
-          }
-          ctx.emit({
-            type: "notice",
-            tone: "error",
-            text: asString(record?.message) ?? "Codex could not start the turn.",
-          });
-          ctx.emit({ type: "turn-end" });
-          if (["duckweed_rpc_timeout", "duckweed_invalid_turn"].includes(resumeErrorCode(error) ?? "") && ctx.interruptFallback) {
-            void recoverStop(ctx, generation);
-          }
-        })
-        .finally(() => { if (rootStartRequestId === requestId) rootStartRequestId = null; });
-    },
+    prompt: sendPrompt,
 
     steer: async (prompt, ctx) => {
       if (!threadId || !currentTurnId) return false;
@@ -4901,6 +5038,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
      * arrived so the composer does not sit on "Loading conversation" forever.
      */
     resume: (sessionId, ctx, resumeOptions) => {
+      recoveringAudio = false;
+      audioRecoveryAttempted = false;
       stoppedByUser = false;
       currentGoal = null;
       cancelPendingRootCompletion();
@@ -5125,6 +5264,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     },
 
     interrupt: (ctx) => {
+      if (recoveringAudio) {
+        stoppedByUser = true;
+        recoveringAudio = false;
+        ctx.emit({ type: "turn-end" });
+        return;
+      }
       cancelPendingRootCompletion();
       if (rootStartRequestId !== null && ctx.cancelPendingSend?.(rootStartRequestId)) {
         const id = rootStartRequestId;
@@ -5287,10 +5432,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       }
       return listExtensions(ctx, true);
     },
+    hasBackgroundTerminals: async ctx => !!threadId && hasBackgroundTerminals(ctx, threadId),
     refreshTasks: listRuntimeTasks,
     stopTask: async (processId, ctx) => {
       if (!threadId) return false;
-      await requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/terminate", { threadId, processId }, stopTimeoutMs);
+      const target = terminalTargets.get(processId) ?? { threadId, processId };
+      if (!target.processId) return false;
+      await requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/terminate", target, stopTimeoutMs);
       return true;
     },
   };

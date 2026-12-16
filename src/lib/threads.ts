@@ -86,6 +86,8 @@ export interface Thread {
   status: AgentStatus;
   unread: boolean;
   reviewed?: boolean;
+  /** The foreground reply is ready but an owned process is still running. */
+  backgroundWait?: boolean;
   at: number;
   sessionId: string | null;
   scheduled: readonly TimedSend[];
@@ -106,7 +108,7 @@ export function inFilter(row: Thread, filter: ThreadFilter): boolean {
   switch (filter) {
     // An agent that resumes on its own belongs in Running until it stops again.
     case "Inbox": return row.status === "waiting" || row.status === "error" ||
-      (!isRunning(row.status) && (row.unread || !!row.reviewed));
+      (!isRunning(row.status) && (row.unread || !!row.reviewed || !!row.backgroundWait));
     case "Running": return isRunning(row.status);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
     default: return true;

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import { workStatusLabel } from "../agentWorkDuration";
 import type { AgentFrame, AgentSpawnOptions } from "../ipc";
-import { projectAgentLaunch, type AgentLaunch } from "./launch";
+import { waitingForBackgroundWork } from "./activity";
+import { AGENT_PROGRAMS, parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./launch";
 import type { AgentImageAttachment } from "./types";
 import { startAutomaticApprovals } from "./automaticApproval";
 
@@ -986,6 +987,44 @@ describe("Custom agent UI sessions", () => {
       expect(session.get(termId)?.status).toBe("working");
       expect(workspaceRecovery.get(termId)?.agent?.runtime?.sequence).toBe(6);
     } finally { attachOverride = null; }
+  });
+
+  test("a background reply received during renderer reattachment is announced once", async () => {
+    const term = "reattach-background-reply";
+    await session.start(term, parseAgentLaunch("claude")!, "H:/project");
+    const native = (sequence: number, frame: unknown) => frameSink?.({ kind: "sequenced", sequence,
+      frame: { kind: "stdout", line: JSON.stringify(frame) } });
+    native(1, { type: "system", subtype: "init", session_id: "live-shell" });
+    session.submit(term, "Render");
+    await flush();
+    native(2, { type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job" });
+    native(3, { type: "result", is_error: false });
+    session.flushRecovery();
+    const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(term)?.agent));
+    session.stop(term);
+    await flush();
+
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    attachOverride = async (_id, sequence, channel) => {
+      expect(sequence).toBe(3);
+      frameSink = frame => channel.onmessage?.(frame);
+      native(4, { type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+      native(5, { type: "assistant", message: { id: "reply", stop_reason: "end_turn",
+        content: [{ type: "text", text: "Rendered." }] } });
+      native(6, { type: "result", is_error: false });
+      return true;
+    };
+    try {
+      await session.start(term, { ...saved.launch, resumeId: saved.sessionId }, saved.cwd, saved);
+      expect(session.get(term)?.status).toBe("idle");
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(completions).toEqual([term]);
+    } finally {
+      attachOverride = null;
+      off();
+      session.stop(term);
+    }
   });
 
   test("opening sleeping Claude after restart waits for native attach before refreshing models or sending", async () => {
@@ -2639,6 +2678,179 @@ describe("Custom agent UI sessions", () => {
     } finally {
       session.stop(firstTerm);
       session.stop(secondTerm);
+    }
+  });
+
+  let scannedAt = 100_000;
+  test.each(AGENT_PROGRAMS)("%s protects a portless job if the provider sends no task events", async program => {
+    const launch = parseAgentLaunch(program)!;
+    const term = "native-job-" + program;
+    try {
+      await session.start(term, launch, "H:/project", undefined, { exactSettings: true });
+      if (launch.agent === "codex") await codexHandshake();
+      else if (launch.agent === "claude") feed({ type: "system", subtype: "init", session_id: term });
+      else await handshake({ loadSession: true });
+      await flush();
+      expect(session.canHibernate(term)).toBe(true);
+      const process = {
+        pid: 11, parent: 10, depth: 0, owner_kind: "agent" as const, owner_id: term,
+        owner_started_at: 500, started_at: 50_000, name: "python.exe", command: "python render.py",
+      };
+      const helper = { ...process, pid: 20, command: "python mcp-server.py" };
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [process, helper], ports: [] });
+      session.observeProcesses({ scanned_at: scannedAt - 1, processes: [], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.canHibernate(term)).toBeFalse();
+      expect(session.hibernate(term)).toBeFalse();
+      expect(nativeStops).toBe(0);
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [helper, { ...process, depth: 1, parent: 20 }], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.canHibernate(term)).toBeTrue();
+    } finally {
+      session.stop(term);
+      await flush();
+    }
+  });
+
+  test.each(["cursor-agent", "cursor", "opencode", "opencode-ai", "grok", "grok-build", "agy", "antigravity", "antigravity-cli"])(
+    "ACP %s follows a background job through a provider-initiated turn", async program => {
+      const launch = parseAgentLaunch(program)!;
+      const term = "acp-job-" + launch.agent;
+      const completions: string[] = [];
+      const off = session.subscribeTurnEnd(id => completions.push(id));
+      const update = (event: object) => feed({ method: "session/update", params: { sessionId: "s1", update: event } });
+      try {
+        await session.start(term, launch, "H:/project", undefined, { exactSettings: true });
+        await handshake({ loadSession: true });
+        session.submit(term, "Render");
+        await flush();
+        const prompt = sent.map(rpc).findLast(msg => msg.method === "session/prompt")!;
+        update({ sessionUpdate: "task_backgrounded", task_id: "render" });
+        feed({ id: prompt.id, result: { stopReason: "end_turn" } });
+        await flush();
+        expect(completions).toEqual([term]);
+        expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+        expect(session.hibernate(term)).toBeFalse();
+        update({ sessionUpdate: "task_completed", task_id: "render", will_wake: true });
+        expect(session.get(term)?.status).toBe("working");
+        expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Verified." } });
+        update({ sessionUpdate: "turn_completed" });
+        expect(completions).toEqual([term, term]);
+        expect(session.canHibernate(term)).toBeTrue();
+        update({ sessionUpdate: "background_tasks", tasks: [{ task_id: "another", status: "running" }] });
+        expect(session.canHibernate(term)).toBeFalse();
+        update({ sessionUpdate: "background_tasks", tasks: [] });
+        expect(session.canHibernate(term)).toBeTrue();
+        expect(completions).toHaveLength(2);
+      } finally {
+        off();
+        session.stop(term);
+      }
+    },
+  );
+
+  test.each(["codex", "omx"])("%s announces the automatic turn after a daemon job exactly once", async program => {
+    const term = "wait-" + program;
+    const threadId = "01900000-0000-7000-8000-000000000009";
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    const terminals = async (data: object[]) => {
+      const reading = session.refreshTasks(term);
+      await flush();
+      const list = sent.map(rpc).findLast(msg => msg.method === "thread/backgroundTerminals/list")!;
+      feed({ id: list.id, result: { data } });
+      expect(await reading).toBeTrue();
+    };
+    const complete = async (id: string) => {
+      feed({ method: "turn/completed", params: { threadId, turn: { id, status: "completed" } } });
+      feed({ method: "thread/status/changed", params: { threadId, status: { type: "idle" } } });
+      await new Promise(resolve => setTimeout(resolve, 850));
+    };
+    try {
+      await session.start(term, parseAgentLaunch(program)!, "H:/project", undefined, { exactSettings: true });
+      await codexHandshake(threadId);
+      session.submit(term, "Render");
+      await flush();
+      const start = sent.map(rpc).find(msg => msg.method === "turn/start");
+      feed({ id: start?.id, result: { turn: { id: "initial" } } });
+      await terminals([{ processId: "render" }]);
+      await complete("initial");
+      expect(completions).toEqual([term]);
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.hibernate(term)).toBeFalse();
+
+      await terminals([]);
+      feed({ method: "turn/started", params: { threadId, turn: { id: "callback", status: "inProgress" } } });
+      expect(session.get(term)?.status).toBe("working");
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.hibernate(term)).toBeFalse();
+      await complete("callback");
+      expect(completions).toEqual([term, term]);
+      expect(session.canHibernate(term)).toBeTrue();
+      expect(sent.map(rpc).filter(msg => msg.method === "turn/start")).toHaveLength(1);
+    } finally {
+      off();
+      session.stop(term);
+    }
+  });
+
+  test("Codex checks the daemon again before hibernation and defers on a failed probe", async () => {
+    const term = "codex-preflight";
+    await session.start(term, codexLaunch, "H:/project");
+    await codexHandshake();
+    for (const [response, safe] of [
+      [{ result: { data: [{ processId: "build" }] } }, false],
+      [{ error: { code: -32000, message: "Try again" } }, false],
+      [{ result: { data: [] } }, true],
+      [{ error: { code: -32601, message: "Unsupported" } }, true],
+    ] as const) {
+      const ready = session.confirmIdle(term);
+      await flush();
+      const request = sent.map(rpc).findLast(msg => msg.method === "thread/backgroundTerminals/list")!;
+      feed({ id: request.id, ...response });
+      expect(await ready).toBe(safe);
+    }
+  });
+
+  test.each(["claude", "claude-code", "claudex", "omc"])("%s stays live across a background shell wait and announces the automatic reply", async program => {
+    const term = "wait-" + program;
+    const completions: string[] = [];
+    const off = session.subscribeTurnEnd(id => completions.push(id));
+    try {
+      await session.start(term, { ...grokLaunch, agent: "claude", program }, "H:/project");
+      await flush();
+      feed({ type: "system", subtype: "init", session_id: term });
+      session.submit(term, "Build the video");
+      feed({ type: "assistant", message: { content: [
+        { type: "tool_use", id: "shell", name: "Bash", input: { command: "render", run_in_background: true } },
+      ] } });
+      feed({ type: "user", tool_use_result: { backgroundTaskId: "job" },
+        message: { content: [{ type: "tool_result", tool_use_id: "shell", content: "Started" }] } });
+      feed({ type: "assistant", message: { id: "wait", stop_reason: "end_turn", content: [{ type: "text", text: "Waiting." }] } });
+      feed({ type: "result", subtype: "success" });
+      await flush();
+      expect(session.get(term)?.status).toBe("idle");
+      expect(completions).toEqual([term]);
+      expect(session.canHibernate(term)).toBe(false);
+      expect(session.hibernate(term)).toBe(false);
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.activeWork).toBe(true);
+
+      feed({ type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+      feed({ type: "stream_event", event: { type: "message_start" } });
+      expect(session.get(term)?.status).toBe("working");
+      expect(session.hibernate(term)).toBe(false);
+      // Automatic replies may have no second top-level result.
+      feed({ type: "assistant", message: { id: "answer", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } });
+      expect(session.get(term)?.status).toBe("idle");
+      expect(session.canHibernate(term)).toBe(true);
+      feed({ type: "result", subtype: "success" });
+      expect(completions).toEqual([term, term]);
+    } finally {
+      off();
+      session.stop(term);
+      workspaceRecovery.remove(term);
     }
   });
 

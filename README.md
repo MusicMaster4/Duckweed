@@ -109,9 +109,16 @@ The sidebar remembers your last filter across launches. **Inbox** collects
 approvals, errors and recent completions, including the thread you already
 have open. Arrivals leave the current draft and selection alone. Clicking a
 result clears its red title. Focusing the window or scrolling keeps it unread. If you leave without
-replying, it stays in Inbox for 30 minutes. Sending a reply removes it
+replying, it stays in Inbox for 30 minutes by default. Sending a reply removes it
 immediately and opens the next visible item, prioritizing unread results.
 When nothing remains, you return to Projects.
+
+A yellow triangle replaces the Inbox timer while the agent is waiting for
+background work. Duckweed keeps the session awake, even under memory pressure.
+If the agent resumes, its thread moves to **Running** and the next reply
+returns to **Inbox** as unread. If the work ends without another turn, the
+review timer starts again when you leave the thread or when the job ends,
+whichever comes last. Keep Duckweed open to receive these updates.
 
 Click the folder icon in the sidebar or the edit button in a project preview
 to change its display name, icon and color. Renaming a project leaves the
@@ -427,6 +434,12 @@ choice, by pressing its number, or by writing an answer of your own. The compose
 commands, workspace file mentions, queued follow-ups, and image attachments
 where the provider accepts them. Model and reasoning controls appear when the
 agent protocol exposes those choices.
+
+If Codex ends a turn because the combined audio input is too large, Duckweed
+checks the saved error and continues once in a copy of the conversation.
+The copy replaces audio clips with text markers and keeps the other messages,
+images, and tool results. The original conversation remains in session history.
+Use **Stop** to cancel the continuation.
 
 In Codex sessions, delegated subagents appear as a live fleet above the
 conversation. Open one to inspect its status, prompt, child conversation, tool

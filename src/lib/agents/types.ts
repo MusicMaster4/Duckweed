@@ -627,6 +627,8 @@ export interface AgentSessionState {
   desktopConnectionError?: string | null;
   /** Long-running provider processes that can outlive a single tool row. */
   runtimeTasks?: AgentRuntimeTask[];
+  /** A child process detected outside the provider's task protocol. */
+  hasBackgroundProcess?: boolean;
   /** True once any turn has run — the empty state steps aside. */
   started: boolean;
   /** Waiting for a second Ctrl+C to confirm exit. */

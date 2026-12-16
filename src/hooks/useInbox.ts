@@ -4,7 +4,7 @@ import { inboxRowsToSave, restoreInbox, updateReviews, type InboxReviews } from 
 
 const key = "duckweed:inbox:v1";
 
-export function useInbox(active: string | null, terms: readonly string[], reviewMs: number) {
+export function useInbox(active: string | null, terms: readonly string[], reviewMs: number, background: ReadonlySet<string>) {
   const [initial] = useState(() => restoreInbox(readStoredValue(key), terms, Date.now(), reviewMs));
   const [unreadTermIds, setUnreadTermIds] = useState(initial.unread);
   const unreadTermIdsRef = useRef(unreadTermIds);
@@ -35,14 +35,14 @@ export function useInbox(active: string | null, terms: readonly string[], review
   useEffect(() => {
     if (!reviews.size) return;
     const now = Date.now();
-    const next = updateReviews(reviews, active, now, reviewMs);
+    const next = updateReviews(reviews, active, now, reviewMs, background);
     if (next !== reviews) {
-      setReviews(prev => updateReviews(prev, active, now, reviewMs));
+      setReviews(prev => updateReviews(prev, active, now, reviewMs, background));
       return;
     }
     const expire = () => {
       const time = Date.now();
-      setReviews(prev => updateReviews(prev, active, time, reviewMs));
+      setReviews(prev => updateReviews(prev, active, time, reviewMs, background));
     };
     const deadline = Math.min(...reviews.values());
     if (!Number.isFinite(deadline)) return;
@@ -52,7 +52,7 @@ export function useInbox(active: string | null, terms: readonly string[], review
       window.clearTimeout(timer);
       window.removeEventListener("focus", expire);
     };
-  }, [active, reviews, reviewMs]);
+  }, [active, reviews, reviewMs, background]);
 
   const previous = useRef<string>();
   const checkpointInbox = useCallback(() => {

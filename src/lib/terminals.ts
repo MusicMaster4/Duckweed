@@ -7,7 +7,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import { agentHasUnfinishedWork } from "./agents/activity";
+import { agentHasCloseBlockingWork } from "./agents/activity";
 import { AGENT_IDS } from "./agents/catalog";
 import { parseAgentLaunch, type AgentLaunch } from "./agents/launch";
 import * as agentSessions from "./agents/session";
@@ -2221,7 +2221,7 @@ export async function anyHasRunningProcess(ids: string[]): Promise<boolean> {
  */
 export async function hasCloseBlockingWork(id: string): Promise<boolean> {
   const agent = agentSessions.get(id);
-  if (agent) return agentHasUnfinishedWork(agent.status, agent.items);
+  if (agent) return agentHasCloseBlockingWork(agent);
   const session = sessions.get(id);
   if (!session || session.exited || !session.spawned) return false;
   if (session.agent) return session.agentTurns.length > 0;
@@ -2237,7 +2237,7 @@ export async function anyHasCloseBlockingWork(ids: string[]): Promise<boolean> {
   if (
     ids.some((id) => {
       const agent = agentSessions.get(id);
-      return agent ? agentHasUnfinishedWork(agent.status, agent.items) : false;
+      return agent ? agentHasCloseBlockingWork(agent) : false;
     })
   ) {
     return true;
@@ -2262,7 +2262,7 @@ export async function anyHasCloseBlockingWork(ids: string[]): Promise<boolean> {
 export function runningAgentLabel(ids: string[]): string | null {
   for (const id of ids) {
     const state = agentSessions.get(id);
-    if (state && agentHasUnfinishedWork(state.status, state.items)) return state.label;
+    if (state && agentHasCloseBlockingWork(state)) return state.label;
   }
   return null;
 }

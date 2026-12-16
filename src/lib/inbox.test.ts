@@ -156,3 +156,25 @@ test("Inbox minutes are clamped and step through common durations", () => {
   expect(stepInboxMinutes(1440, 1)).toBe(1440);
   expect(stepInboxMinutes(37, 1)).toBe(45);
 });
+
+test("a read background wait holds only its own review, even across expiry and a settings change", () => {
+  const jobs = new Set(["render"]);
+  const reviews = new Map([["render", Infinity], ["other", Infinity]]);
+  const away = updateReviews(reviews, null, 1000, reviewWindow, jobs);
+  expect(away.get("render")).toBe(Infinity);
+  expect(away.get("other")).toBe(1000 + reviewWindow);
+  const later = 1000 + 3 * reviewWindow;
+  const held = updateReviews(away, null, later, 300_000, jobs);
+  expect(held).toEqual(new Map([["render", Infinity]]));
+  expect(updateReviews(new Map([["render", 2000]]), null, later, 300_000, jobs)).toEqual(held);
+  const released = updateReviews(held, null, later, 300_000);
+  expect(released.get("render")).toBe(later + 300_000);
+  expect(updateReviews(released, null, later + 300_000).size).toBe(0);
+
+  const row = { status: "idle", backgroundWait: true, unread: false, reviewed: false } as Thread;
+  expect(inFilter(row, "Inbox")).toBeTrue();
+  expect(inFilter(row, "Running")).toBeFalse();
+  const resumed = { ...row, status: "working", reviewed: true, unread: true } as Thread;
+  expect(inFilter(resumed, "Running")).toBeTrue();
+  expect(inFilter(resumed, "Inbox")).toBeFalse();
+});
