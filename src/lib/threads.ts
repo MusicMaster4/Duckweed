@@ -105,12 +105,20 @@ function isRunning(status: AgentStatus) {
   return status === "working" || status === "starting";
 }
 
-export function inFilter(row: Thread, filter: ThreadFilter): boolean {
+// A finished reply whose background work is still going stays in Running
+// unless Settings sends it to the Inbox.
+function runningInBackground(row: Thread, backgroundInInbox: boolean) {
+  return !!row.backgroundWait && !backgroundInInbox && !isRunning(row.status) &&
+    row.status !== "waiting" && row.status !== "error" && row.status !== "exited";
+}
+
+export function inFilter(row: Thread, filter: ThreadFilter, backgroundInInbox = false): boolean {
   switch (filter) {
     // An agent that resumes on its own belongs in Running until it stops again.
     case "Inbox": return row.status === "waiting" || row.status === "error" ||
-      (!isRunning(row.status) && (row.unread || !!row.reviewed || !!row.backgroundWait));
-    case "Running": return isRunning(row.status);
+      (!isRunning(row.status) && !runningInBackground(row, backgroundInInbox) &&
+        (row.unread || !!row.reviewed || (backgroundInInbox && !!row.backgroundWait)));
+    case "Running": return isRunning(row.status) || runningInBackground(row, backgroundInInbox);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
     default: return true;
   }
@@ -134,11 +142,12 @@ export function navigationOrder(tabs: Tab[], pinnedProjects: readonly string[] =
   return [...groups.values()].flat();
 }
 
-export function threadGroups(rows: Thread[], query: string, filter: ThreadFilter, name?: (path: string) => string) {
+export function threadGroups(rows: Thread[], query: string, filter: ThreadFilter, name?: (path: string) => string,
+  backgroundInInbox = false) {
   const words = query.trim().toLowerCase().split(/\s+/);
   const groups = new Map<string, Thread[]>();
   for (const row of rows) {
-    if (!inFilter(row, filter)) continue;
+    if (!inFilter(row, filter, backgroundInInbox)) continue;
     const search = [row.title, row.label, row.tab.title, row.project, name?.(row.project), row.tab.group?.name, row.tab.project?.branch]
       .join(" ").toLowerCase();
     if (!words.every(word => search.includes(word))) continue;

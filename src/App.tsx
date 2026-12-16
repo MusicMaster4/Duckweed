@@ -315,6 +315,7 @@ function boot() {
       agentFollowupMode: saved.agentFollowupMode,
       advanceAfterSend: saved.advanceAfterSend,
       inboxReviewMinutes: saved.inboxReviewMinutes,
+      backgroundWaitInInbox: saved.backgroundWaitInInbox,
       closeUnusedThreads: saved.closeUnusedThreads,
       unusedThreadDays: saved.unusedThreadDays,
       sleepIdleThreads: saved.sleepIdleThreads,
@@ -353,6 +354,7 @@ function boot() {
     agentFollowupMode: "queue" as const,
     advanceAfterSend: true,
     inboxReviewMinutes: DEFAULT_INBOX_REVIEW_MINUTES,
+    backgroundWaitInInbox: false,
     closeUnusedThreads: true,
     unusedThreadDays: DEFAULT_UNUSED_THREAD_DAYS,
     sleepIdleThreads: DEFAULT_SLEEP_IDLE_THREADS,
@@ -411,6 +413,7 @@ export default function App() {
   const advanceAfterSendRef = useRef(advanceAfterSend);
   advanceAfterSendRef.current = advanceAfterSend;
   const [inboxReviewMinutes, setInboxReviewMinutes] = useState(initial.inboxReviewMinutes);
+  const [backgroundWaitInInbox, setBackgroundWaitInInbox] = useState(initial.backgroundWaitInInbox);
   const [closeUnusedThreads, setCloseUnusedThreads] = useState(initial.closeUnusedThreads);
   const [unusedThreadDays, setUnusedThreadDays] = useState(initial.unusedThreadDays);
   const [sleepIdleThreads, setSleepIdleThreads] = useState(initial.sleepIdleThreads);
@@ -3150,6 +3153,7 @@ export default function App() {
       agentFollowupMode,
       advanceAfterSend,
       inboxReviewMinutes,
+      backgroundWaitInInbox,
       closeUnusedThreads,
       unusedThreadDays,
       sleepIdleThreads,
@@ -3184,6 +3188,7 @@ export default function App() {
     agentFollowupMode,
     advanceAfterSend,
     inboxReviewMinutes,
+    backgroundWaitInInbox,
     closeUnusedThreads,
     unusedThreadDays,
     sleepIdleThreads,
@@ -4169,7 +4174,7 @@ export default function App() {
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
             highlighted={highlightedAgentTermId} onSettle={resolveInbox} onMarkUnread={markUnread}
             unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
-            inboxOrder={inboxOrder} working={workingAgentTermIds}
+            inboxOrder={inboxOrder} backgroundWaitInInbox={backgroundWaitInInbox} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
@@ -4238,6 +4243,7 @@ export default function App() {
                 agentFollowupMode={agentFollowupMode}
                 advanceAfterSend={advanceAfterSend}
                 inboxReviewMinutes={inboxReviewMinutes}
+                backgroundWaitInInbox={backgroundWaitInInbox}
                 closeUnusedThreads={closeUnusedThreads}
                 unusedThreadDays={unusedThreadDays}
                 sleepIdleThreads={sleepIdleThreads}
@@ -4272,6 +4278,7 @@ export default function App() {
                 }}
                 onToggleAdvanceAfterSend={() => setAdvanceAfterSend((enabled) => !enabled)}
                 onInboxReviewMinutes={(minutes) => setInboxReviewMinutes(inboxReviewMinutesSetting(minutes))}
+                onToggleBackgroundWaitInInbox={() => setBackgroundWaitInInbox((enabled) => !enabled)}
                 onToggleCloseUnusedThreads={() => setCloseUnusedThreads((enabled) => !enabled)}
                 onUnusedThreadDays={(days) => setUnusedThreadDays(unusedThreadDaysSetting(days))}
                 onToggleSleepIdleThreads={() => setSleepIdleThreads((enabled) => !enabled)}

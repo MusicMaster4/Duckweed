@@ -172,8 +172,13 @@ test("a read background wait holds only its own review, even across expiry and a
   expect(updateReviews(released, null, later + 300_000).size).toBe(0);
 
   const row = { status: "idle", backgroundWait: true, unread: false, reviewed: false } as Thread;
-  expect(inFilter(row, "Inbox")).toBeTrue();
-  expect(inFilter(row, "Running")).toBeFalse();
+  expect(inFilter(row, "Running")).toBeTrue();
+  expect(inFilter(row, "Inbox")).toBeFalse();
+  expect(inFilter({ ...row, unread: true }, "Inbox")).toBeFalse();
+  expect(inFilter(row, "Inbox", true)).toBeTrue();
+  expect(inFilter(row, "Running", true)).toBeFalse();
+  expect(inFilter({ ...row, status: "waiting" } as Thread, "Inbox")).toBeTrue();
+  expect(inFilter({ ...row, status: "waiting" } as Thread, "Running")).toBeFalse();
   const resumed = { ...row, status: "working", reviewed: true, unread: true } as Thread;
   expect(inFilter(resumed, "Running")).toBeTrue();
   expect(inFilter(resumed, "Inbox")).toBeFalse();

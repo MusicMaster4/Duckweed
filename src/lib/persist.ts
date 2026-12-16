@@ -69,6 +69,8 @@ export interface Persisted {
   advanceAfterSend: boolean;
   /** Minutes a read thread stays in the Inbox after you leave it. */
   inboxReviewMinutes: number;
+  /** Show threads waiting on background work in the Inbox instead of Running. */
+  backgroundWaitInInbox: boolean;
   /** Close threads where nothing was ever sent after `unusedThreadDays` idle days. */
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
@@ -179,6 +181,7 @@ export function load(): Persisted | null {
       // Default on: older saves keep the move-to-next-thread behavior.
       advanceAfterSend: parsed.advanceAfterSend !== false,
       inboxReviewMinutes: inboxReviewMinutes(parsed.inboxReviewMinutes),
+      backgroundWaitInInbox: parsed.backgroundWaitInInbox === true,
       closeUnusedThreads: parsed.closeUnusedThreads !== false,
       unusedThreadDays: unusedThreadDays(parsed.unusedThreadDays),
       sleepIdleThreads:
@@ -219,6 +222,7 @@ export function save(state: {
   agentFollowupMode: AgentFollowupMode;
   advanceAfterSend: boolean;
   inboxReviewMinutes: number;
+  backgroundWaitInInbox: boolean;
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
   sleepIdleThreads: boolean;
@@ -250,6 +254,7 @@ export function save(state: {
       agentFollowupMode: state.agentFollowupMode,
       advanceAfterSend: state.advanceAfterSend,
       inboxReviewMinutes: inboxReviewMinutes(state.inboxReviewMinutes),
+      backgroundWaitInInbox: state.backgroundWaitInInbox,
       closeUnusedThreads: state.closeUnusedThreads,
       unusedThreadDays: unusedThreadDays(state.unusedThreadDays),
       sleepIdleThreads: state.sleepIdleThreads,
