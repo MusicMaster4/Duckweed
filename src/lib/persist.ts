@@ -18,7 +18,6 @@ export const DEFAULT_TOOLS_WIDTH = 260;
 
 export interface PersistedTab {
   activeLeaf?: string;
-  zoomedLeaf?: string | null;
   /**
    * The tab's id, kept across restarts so per-tab data — checklists today —
    * finds its tab again. Absent in saves written before this existed; boot
@@ -268,7 +267,6 @@ export function save(state: {
         title: t.title,
         root: t.root,
         activeLeaf: t.activeLeaf,
-        zoomedLeaf: t.zoomedLeaf,
         project: t.project?.path ?? null,
         pinned: t.pinned === true ? true : undefined,
         color: t.color ?? null,

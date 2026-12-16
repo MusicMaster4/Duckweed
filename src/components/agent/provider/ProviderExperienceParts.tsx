@@ -1,7 +1,8 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
-import type { AgentFileChange } from "../../../lib/agents/types";
+import type { AgentFileChange, AgentItem, AgentStatus } from "../../../lib/agents/types";
 import { AgentDiff } from "../AgentDiff";
+import { activeAssistantId, activityGroups, continuedAssistantIds } from "../official/OfficialShared";
 
 /**
  * The pieces both provider surfaces need and neither should own.
@@ -112,4 +113,44 @@ export function ChangeSet({ changes, className }: { changes: AgentFileChange[]; 
       ))}
     </div>
   );
+}
+
+/** Shared activity grouping and live-turn tracking for provider transcript surfaces. */
+export function useProviderTranscriptState(list: AgentItem[], status: AgentStatus) {
+  const groups = useMemo(() => activityGroups(list), [list]);
+  const continuedIds = useMemo(() => continuedAssistantIds(list), [list]);
+  const liveAssistantId = useMemo(
+    () => activeAssistantId(list, status === "working"),
+    [list, status],
+  );
+  const groupByActivity = useMemo(
+    () =>
+      new Map(
+        groups.flatMap((group) =>
+          group.activities.map((item) => [item.id, group] as const),
+        ),
+      ),
+    [groups],
+  );
+  let latestUserIndex = -1;
+  for (let index = 0; index < list.length; index += 1) {
+    if (list[index].kind === "user") latestUserIndex = index;
+  }
+  let liveGroup: (typeof groups)[number] | undefined;
+  for (const group of groups) {
+    if (group.firstIndex > latestUserIndex) liveGroup = group;
+  }
+  const needsEmptyLiveTrace = status === "working" && !liveGroup;
+  const liveUserId =
+    latestUserIndex >= 0 ? list[latestUserIndex]?.id : "session-start";
+
+  return {
+    groups,
+    continuedIds,
+    liveAssistantId,
+    groupByActivity,
+    liveGroup,
+    needsEmptyLiveTrace,
+    liveUserId,
+  };
 }

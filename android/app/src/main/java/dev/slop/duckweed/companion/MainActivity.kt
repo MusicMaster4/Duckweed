@@ -40,7 +40,6 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -582,7 +581,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        combineSettingsSections()
         findViewById<View>(R.id.notification_settings_button).setOnClickListener {
             NotificationHealth.openNotificationSettings(this)
         }
@@ -753,12 +751,6 @@ class MainActivity : AppCompatActivity() {
             moveDuration = 150L
             changeDuration = 100L
         }
-    }
-
-    private fun combineSettingsSections() {
-        val updateContent = findViewById<View>(R.id.update_content)
-        (updateContent.parent as? ViewGroup)?.removeView(updateContent)
-        findViewById<LinearLayout>(R.id.settings_content).addView(updateContent)
     }
 
     private fun configureSystemBarInsets() {
@@ -1655,17 +1647,16 @@ class MainActivity : AppCompatActivity() {
     private fun reconcilePendingActions(
         snapshots: List<WorkspaceSnapshot>,
         now: Long = System.currentTimeMillis(),
-    ): Boolean {
+    ) {
         val reconciliation = PendingMobileActionPolicy.reconcile(
             pendingMobileActions,
             snapshots,
             now,
         )
-        if (reconciliation.pending == pendingMobileActions) return false
+        if (reconciliation.pending == pendingMobileActions) return
         pendingMobileActions = reconciliation.pending
         val nextPending = pendingMobileActions
         storageExecutor.execute { pendingActionStore.replace(nextPending) }
-        return true
     }
 
     private fun refreshWorkspaces(

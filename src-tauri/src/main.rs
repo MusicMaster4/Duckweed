@@ -159,7 +159,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 15] = [
+const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
@@ -169,7 +169,6 @@ const DURABLE_SETTING_KEYS: [&str; 15] = [
     "duckweed:suggest-feedback:v1",
     "duckweed:checklist:v1",
     "duckweed:agent-preferences:v1",
-    "duckweed:layouts:v1",
     "duckweed:prompt-templates:v1",
     "duckweed:wellbeing:v1",
     // 70% pool cooldown history (greetings, ASCII, preparing, pulse patterns).
@@ -665,21 +664,6 @@ async fn process_stop(
     blocking(move || ports::stop_process(pid, &ptys, &agents, &ports)).await
 }
 
-/// Stop the process that owns a listener, after rechecking its Duckweed ancestry.
-#[tauri::command]
-async fn port_close(
-    ptys: State<'_, PtyManager>,
-    agents: State<'_, AgentProcManager>,
-    ports: State<'_, PortManager>,
-    pid: u32,
-    port: u16,
-) -> Result<(), String> {
-    let ptys = ptys.inner().clone();
-    let agents = agents.inner().clone();
-    let ports = ports.inner().clone();
-    blocking(move || ports::close(pid, port, &ptys, &agents, &ports)).await
-}
-
 /// Expose one owned local HTTP listener through a temporary public tunnel.
 #[tauri::command]
 async fn port_forward(
@@ -949,26 +933,6 @@ async fn usage_scan(
         usage::scan(&home_path(), &index_path, &overrides, &state, &query, &emit)
     })
     .await
-}
-
-/// The price overrides the user has saved, plus the models we ship rates for.
-#[tauri::command]
-async fn usage_pricing(app: AppHandle) -> Result<(Vec<String>, pricing::Overrides), String> {
-    let (_, pricing_path) = usage_paths(&app);
-    blocking(move || {
-        Ok((
-            pricing::known_models(),
-            pricing::load_overrides(&pricing_path),
-        ))
-    })
-    .await
-}
-
-/// Replace the saved price overrides.
-#[tauri::command]
-async fn usage_set_pricing(app: AppHandle, overrides: pricing::Overrides) -> Result<(), String> {
-    let (_, pricing_path) = usage_paths(&app);
-    blocking(move || pricing::save_overrides(&pricing_path, &overrides)).await
 }
 
 /// Reveal the initially hidden window only after React has painted its shell.
@@ -1653,7 +1617,6 @@ fn main() {
             pty_is_busy,
             pty_any_busy,
             ports_list,
-            port_close,
             port_forward,
             port_forward_stop,
             processes_list,
@@ -1696,15 +1659,12 @@ fn main() {
             shell_integration_set,
             watch_project,
             usage_scan,
-            usage_pricing,
-            usage_set_pricing,
             settings_load,
             settings_save,
             mobile_push::mobile_status,
             mobile_push::mobile_pair_start,
             mobile_push::mobile_pair_poll,
             mobile_push::mobile_device_remove,
-            mobile_push::mobile_send_completion,
             mobile_push::mobile_schedule_completion,
             mobile_push::mobile_cancel_completion,
             mobile_push::mobile_cancel_terminal_completions,
@@ -1712,7 +1672,6 @@ fn main() {
             mobile_push::mobile_send_workspace,
             mobile_push::mobile_send_experience_history,
             mobile_push::mobile_send_prompt_templates,
-            mobile_push::mobile_send_presence,
             mobile_push::mobile_poll_commands,
             mobile_push::mobile_ack_command,
             mobile_push::mobile_send_test,

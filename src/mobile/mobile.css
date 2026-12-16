@@ -5,7 +5,7 @@ body { font-family: system-ui, sans-serif; -webkit-tap-highlight-color: transpar
 .mobile-scroll-content { display: flex; flex-direction: column; min-height: 100%; }
 .mobile-conversation .agent-experience { min-height: 0; }
 .mobile-conversation .official-transcript > * { content-visibility: auto; contain-intrinsic-size: auto 72px; }
-.mobile-conversation .official-answer, .mobile-conversation .official-user, .mobile-conversation .agent-message-text { font-size: 15px; line-height: 1.6; }
+.mobile-conversation .official-answer, .mobile-conversation .official-user { font-size: 15px; line-height: 1.6; }
 .mobile-conversation .official-user-turn { max-width: 90%; }
 .mobile-conversation .agent-message-actions { opacity: 1; pointer-events: auto; }
 .mobile-conversation button { min-height: 44px; }

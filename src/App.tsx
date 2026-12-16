@@ -102,6 +102,7 @@ import {
   acknowledgeCompletion,
   shouldAcknowledgeMobileCompletion,
   shouldFlashCompletionReview,
+  VISIBLE_COMPLETION_READ_MS,
   type CompletionFlash,
 } from "./lib/completionHighlights";
 import {
@@ -291,7 +292,6 @@ function boot() {
         title: entry.title || `Terminal ${i + 1}`,
         root,
         activeLeaf: leaves(root).find((node) => node.id === entry.activeLeaf)?.id ?? leaves(root)[0].id,
-        zoomedLeaf: leaves(root).find((node) => node.id === entry.zoomedLeaf)?.id ?? null,
         project: entry.project ? provisionalProject(entry.project) : null,
         pinned: entry.pinned === true,
         color: entry.color ?? null,
@@ -336,7 +336,6 @@ function boot() {
     title: "Terminal 1",
     root,
     activeLeaf: root.id,
-    zoomedLeaf: null,
     project: null,
   };
   return {
@@ -861,6 +860,37 @@ export default function App() {
     [isSelectedTerm],
   );
 
+  // A completion on the thread in front of the user starts unread like any
+  // other, then counts as read after a short look. Leaving the thread, the
+  // window or the app view before then keeps it unread in the Inbox.
+  const visibleTerm = home || settingsActive || dailyLocked ? null : activeTerm;
+  const visibleUnread = visibleTerm !== null && unreadTermIds.has(visibleTerm);
+  useEffect(() => {
+    if (!visibleUnread || visibleTerm === null) return;
+    let timer: number | null = null;
+    const cancel = () => {
+      if (timer === null) return;
+      window.clearTimeout(timer);
+      timer = null;
+    };
+    const arm = () => {
+      cancel();
+      if (!document.hasFocus()) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (document.hasFocus() && unreadTermIdsRef.current.has(visibleTerm)) reviewTerm(visibleTerm);
+      }, VISIBLE_COMPLETION_READ_MS);
+    };
+    arm();
+    window.addEventListener("focus", arm);
+    window.addEventListener("blur", cancel);
+    return () => {
+      cancel();
+      window.removeEventListener("focus", arm);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [visibleTerm, visibleUnread, reviewTerm, unreadTermIdsRef]);
+
   // Window focus dismisses the taskbar badge immediately.
   useEffect(() => {
     window.addEventListener("focus", syncTaskbarCompletionBadge);
@@ -1283,7 +1313,7 @@ export default function App() {
     }
     const root = leaf(term);
     const next: Tab = {
-      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id, zoomedLeaf: null,
+      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id,
     };
     // Only the initiating phone changes focus. Keep the desktop user's place.
     mobileFocusedTerminalsRef.current.set(command.deviceId, term);
@@ -2081,7 +2111,8 @@ export default function App() {
         flashCompletion(termId, "focused");
       }
       // The selected thread may be open behind a draft or another window.
-      // Every completion starts a fresh unread cycle, including this one.
+      // Every completion starts a fresh unread cycle, including this one. The
+      // visible thread then reads itself after a short delay.
       dismiss(termId);
       // A second completion can supersede one that is still unread. Publish
       // the new receipt even when membership did not change.
@@ -2351,7 +2382,7 @@ export default function App() {
     const root = leaf(term);
     const next: Tab = {
       id: uid("tab"), title: folder.name, root, activeLeaf: root.id,
-      zoomedLeaf: null, project: folder,
+      project: folder,
     };
     if (launch) {
       terminals.openThread(term, { cwd, shell }, launch, "", { exactSettings: true });
@@ -2375,7 +2406,7 @@ export default function App() {
     if (!remaining.length) {
       const root = leaf(createTerm({ cwd: null }));
       const fresh: Tab = {
-        id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, zoomedLeaf: null, project: null,
+        id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, project: null,
       };
       setTabs([fresh]);
       setActiveTabId(fresh.id);
@@ -2615,7 +2646,6 @@ export default function App() {
           title: info.name,
           root,
           activeLeaf: root.id,
-          zoomedLeaf: null,
           project: info,
         };
         setTabs(prev => [...prev, tab]);
@@ -2739,7 +2769,7 @@ export default function App() {
       updateTab(tab.id, t => ({ ...t, project: info, title, root, activeLeaf: root.id }));
       showThread(tab.id);
     } else {
-      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, zoomedLeaf: null, project: info };
+      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, project: info };
       setTabs(prev => [...prev, next]);
       showThread(next.id);
     }

@@ -9,7 +9,7 @@ function tab(id: string, terms: string[], pinned = false): Tab {
   const nodes = terms.map(term => ({ kind: "leaf" as const, id: "p-" + term, term }));
   const root = nodes.length === 1 ? nodes[0]
     : { kind: "split" as const, id: "s-" + id, dir: "row" as const, children: nodes, sizes: nodes.map(() => 1 / nodes.length) };
-  return { id, title: id, root, activeLeaf: nodes[0].id, zoomedLeaf: null, project: null, pinned };
+  return { id, title: id, root, activeLeaf: nodes[0].id, project: null, pinned };
 }
 
 test("new threads start their idle clock and closed ones drop out", () => {

@@ -13,9 +13,7 @@ import type { ITheme } from "@xterm/xterm";
 /** The one green everything else is derived from — UI accent and ANSI green. */
 export const GREEN = "#7be05a";
 /** Lighter step used for bright green and for text that must beat the accent. */
-export const GREEN_BRIGHT = "#9df07d";
-/** Deep step for fills and borders that should read as green but recede. */
-export const GREEN_DEEP = "#4a9b32";
+const GREEN_BRIGHT = "#9df07d";
 
 export const terminalTheme: ITheme = {
   background: "#131614",

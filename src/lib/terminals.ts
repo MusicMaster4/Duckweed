@@ -439,17 +439,6 @@ export function getMeta(id: string): TermMeta | null {
   };
 }
 
-/** Give a terminal a stable user-facing name. */
-export function rename(id: string, title: string): void {
-  const session = sessions.get(id);
-  const clean = title.trim();
-  if (!session || !clean) return;
-  session.titleLocked = true;
-  if (session.title === clean) return;
-  session.title = clean;
-  notifySession(id);
-}
-
 /**
  * Viewport row of the last line holding anything but blanks, or -1 when the
  * whole viewport is empty. Everything below it is dead space.
@@ -1940,10 +1929,6 @@ export function setEditorMode(id: string, enabled: boolean): void {
   notifySession(id);
 }
 
-export function getEditorMode(id: string): boolean {
-  return sessions.get(id)?.editorMode ?? true;
-}
-
 /** Max commands kept for per-pane ↑/↓ history. */
 const MAX_LOCAL_HISTORY = 200;
 
@@ -2175,10 +2160,6 @@ export function dispose(id: string): void {
   outputListeners.delete(id);
 }
 
-export function disposeAll(): void {
-  for (const id of [...sessions.keys()]) dispose(id);
-}
-
 /**
  * True when `id` still has work in it: a child process in its shell, or a live
  * agent session on top of it.
@@ -2192,39 +2173,6 @@ export async function hasRunningProcess(id: string): Promise<boolean> {
   if (agentSessions.isActive(id)) return true;
   const session = sessions.get(id);
   if (!session || session.exited || !session.spawned) return false;
-  try {
-    return await ptyIsBusy(id);
-  } catch {
-    return false;
-  }
-}
-
-/** True when any of the listed terminals has a command or an agent running. */
-export async function anyHasRunningProcess(ids: string[]): Promise<boolean> {
-  if (ids.some((id) => agentSessions.isActive(id))) return true;
-  const live = ids.filter((id) => {
-    const s = sessions.get(id);
-    return s && s.spawned && !s.exited;
-  });
-  if (live.length === 0) return false;
-  try {
-    return await ptyAnyBusy(live);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * True when closing `id` would interrupt work that has not finished.
- *
- * Unlike {@link hasRunningProcess}, an idle long-lived agent does not count.
- */
-export async function hasCloseBlockingWork(id: string): Promise<boolean> {
-  const agent = agentSessions.get(id);
-  if (agent) return agentHasCloseBlockingWork(agent);
-  const session = sessions.get(id);
-  if (!session || session.exited || !session.spawned) return false;
-  if (session.agent) return session.agentTurns.length > 0;
   try {
     return await ptyIsBusy(id);
   } catch {

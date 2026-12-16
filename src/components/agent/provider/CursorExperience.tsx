@@ -10,14 +10,17 @@ import { useSubagentActivityUi } from "../subagents/SubagentUiContext";
 import { toolLoadingPhase, type ToolLoadingPhase } from "../toolLoadingPhase";
 import {
   ActivityHistory,
-  activeAssistantId,
   activityClusterHiddenByComment,
-  activityGroups,
   AssistantMarkdown,
-  continuedAssistantIds,
   InterimDivider,
 } from "../official/OfficialShared";
-import { ChangeSet, Disclosure, ScreenReaderText, useTicker } from "./ProviderExperienceParts";
+import {
+  ChangeSet,
+  Disclosure,
+  ScreenReaderText,
+  useProviderTranscriptState,
+  useTicker,
+} from "./ProviderExperienceParts";
 import {
   activitySummary,
   basename,
@@ -368,37 +371,20 @@ export function CursorExperience({ session, items, className }: ProviderExperien
   const list = items ?? session.items;
   const plan = useMemo(() => planSummary(list), [list]);
   const activity = useMemo(() => activitySummary(list), [list]);
-  const groups = useMemo(() => activityGroups(list), [list]);
-  const continuedIds = useMemo(() => continuedAssistantIds(list), [list]);
-  const liveAssistantId = useMemo(
-    () => activeAssistantId(list, session.status === "working"),
-    [list, session.status],
-  );
-  const groupByActivity = useMemo(
-    () =>
-      new Map(
-        groups.flatMap((group) =>
-          group.activities.map((item) => [item.id, group] as const),
-        ),
-      ),
-    [groups],
-  );
+  const {
+    groups,
+    continuedIds,
+    liveAssistantId,
+    groupByActivity,
+    liveGroup,
+    needsEmptyLiveTrace,
+    liveUserId,
+  } = useProviderTranscriptState(list, session.status);
   const phase = phaseOf(session, list);
   const now = useTicker(phase.busy);
   const started = turnStart(list);
   const turnFor = phase.busy && started !== null ? formatElapsed(now - started) : null;
   const files = activity.files.length;
-  let latestUserIndex = -1;
-  for (let index = 0; index < list.length; index += 1) {
-    if (list[index].kind === "user") latestUserIndex = index;
-  }
-  let liveGroup: (typeof groups)[number] | undefined;
-  for (const group of groups) {
-    if (group.firstIndex > latestUserIndex) liveGroup = group;
-  }
-  const needsEmptyLiveTrace = session.status === "working" && !liveGroup;
-  const liveUserId =
-    latestUserIndex >= 0 ? list[latestUserIndex]?.id : "session-start";
 
   return (
     <section className={`cx${className ? ` ${className}` : ""}`} data-phase={phase.kind}>

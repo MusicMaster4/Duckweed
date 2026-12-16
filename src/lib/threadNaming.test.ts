@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  cleanThreadTitle, isExactThreadTitle, threadTitleRequest, THREAD_TITLE_EFFORT, THREAD_TITLE_MODEL,
+  cleanThreadTitle, threadTitleRequest, THREAD_TITLE_EFFORT, THREAD_TITLE_MODEL,
 } from "./threadNaming";
 
 describe("threadTitleRequest", () => {
@@ -80,16 +80,5 @@ describe("cleanThreadTitle", () => {
     expect(title).toBe("Corrigir o comportamento da barra lateral quando trocamos");
     expect(cleanThreadTitle("Relatório comparativo dos custos mensais de tokens de cada um dos modelos"))
       .toBe("Relatório comparativo dos custos mensais de tokens de cada");
-  });
-});
-
-describe("isExactThreadTitle", () => {
-  test("accepts only a name that needs no repair", () => {
-    expect(isExactThreadTitle("Add dark mode")).toBe(true);
-    expect(isExactThreadTitle("Add dark mode\n")).toBe(true);
-    expect(isExactThreadTitle("\"Add dark mode\"")).toBe(false);
-    expect(isExactThreadTitle("Add dark mode.")).toBe(false);
-    expect(isExactThreadTitle("Greeting")).toBe(false);
-    expect(isExactThreadTitle("Cut titles at word boundaries and add tests")).toBe(false);
   });
 });

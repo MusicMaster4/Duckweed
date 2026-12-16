@@ -77,11 +77,10 @@ export function TitleBar({
         {!locked && !settingsActive && (
           <button
             type="button"
-            className={`win-btn settings-trigger ${settingsActive ? "is-open" : ""}`}
+            className="win-btn settings-trigger"
             data-tour="settings"
             title="Settings"
             aria-label="Settings"
-            aria-pressed={settingsActive}
             onClick={onOpenSettings}
           >
             {/*

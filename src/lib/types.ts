@@ -36,8 +36,6 @@ export interface Tab {
   root: LayoutNode;
   /** Leaf id of the pane that had focus in this tab. */
   activeLeaf: string;
-  /** Leaf id rendered full-tab, hiding its siblings. */
-  zoomedLeaf: string | null;
   /** Folder this tab works in. Each tab can hold a different project. */
   project: ProjectInfo | null;
   /** Pinned threads stay at the top of the sidebar. */

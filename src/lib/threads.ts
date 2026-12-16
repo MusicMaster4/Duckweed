@@ -17,7 +17,7 @@ export function flattenThreads(tabs: Tab[], savedTitle: (term: string) => string
       id: root === primary ? tab.id : uid("tab"),
       title: (root === primary && tab.title !== tab.project?.name && !/^Terminal \d+$/.test(tab.title)
         ? tab.title : savedTitle(root.term)) || tab.project?.name || `Terminal ${index + 1}`,
-      root: { kind: "leaf" as const, id: root.id, term: root.term }, activeLeaf: root.id, zoomedLeaf: null,
+      root: { kind: "leaf" as const, id: root.id, term: root.term }, activeLeaf: root.id,
       pinned: !!(tab.pinned || root.pinned),
     }));
   });

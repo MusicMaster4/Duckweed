@@ -8,6 +8,12 @@ export interface CompletionFlash {
 }
 
 /**
+ * A completion on the thread the user is looking at stays unread briefly so
+ * the Inbox can show it, then counts as read without leaving the thread.
+ */
+export const VISIBLE_COMPLETION_READ_MS = 4_000;
+
+/**
  * Mark one terminal completion as reviewed without disturbing completion
  * markers owned by other panes.
  */

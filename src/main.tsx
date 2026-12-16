@@ -11,38 +11,6 @@ document.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("dragstart", (e) => e.preventDefault());
 
 async function start() {
-  const onboardingPreview =
-    import.meta.env.DEV && new URLSearchParams(window.location.search).has("onboarding-preview");
-  if (onboardingPreview) {
-    const { OnboardingPreview } = await import("./components/onboarding/OnboardingPreview");
-    const container = document.getElementById("root");
-    if (!container) throw new Error("missing #root");
-    createRoot(container).render(
-      <AppErrorBoundary>
-        <OnboardingPreview />
-        <NativeTitleTooltips />
-      </AppErrorBoundary>,
-    );
-    return;
-  }
-
-  const preview =
-    import.meta.env.DEV && new URLSearchParams(window.location.search).has("agent-preview");
-  if (preview) {
-    const { AgentExperiencePreview } = await import(
-      "./components/agent/AgentExperiencePreview"
-    );
-    const container = document.getElementById("root");
-    if (!container) throw new Error("missing #root");
-    createRoot(container).render(
-      <AppErrorBoundary>
-        <AgentExperiencePreview />
-        <NativeTitleTooltips />
-      </AppErrorBoundary>,
-    );
-    return;
-  }
-
   // Do this before importing App: command history and settings are read during
   // module initialization, so recovery must finish first after an update.
   await restoreDurableStorage();

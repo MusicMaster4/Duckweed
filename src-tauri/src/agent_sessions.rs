@@ -110,7 +110,7 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// Claude names a project folder by replacing every non-alphanumeric character:
 /// `H:\Python\Slop\duckweed` → `H--Python-Slop-duckweed`.
-fn claude_project_slug(cwd: &Path) -> String {
+pub(crate) fn claude_project_slug(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
         .map(|char| if char.is_alphanumeric() { char } else { '-' })
@@ -166,7 +166,7 @@ fn millis(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn modified_millis(path: &Path) -> i64 {
+pub(crate) fn modified_millis(path: &Path) -> i64 {
     fs::metadata(path)
         .and_then(|meta| meta.modified())
         .map(millis)

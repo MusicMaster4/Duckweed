@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { canNavigateBlocks, nextBlockSelection, selectionIndex } from "./blockNav";
+import { canNavigateBlocks, nextBlockSelection } from "./blockNav";
 
 describe("block navigation helpers", () => {
   const ids = [1, 2, 3, 4];
@@ -39,12 +39,6 @@ describe("block navigation helpers", () => {
   test("stale selected id falls back to last", () => {
     expect(nextBlockSelection(ids, 99, "prev")).toBe(4);
     expect(nextBlockSelection(ids, 99, "next")).toBe(4);
-  });
-
-  test("selectionIndex reports position or -1", () => {
-    expect(selectionIndex(ids, 3)).toBe(2);
-    expect(selectionIndex(ids, null)).toBe(-1);
-    expect(selectionIndex(ids, 99)).toBe(-1);
   });
 
   test("navigation is limited to an idle shell", () => {

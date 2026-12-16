@@ -52,7 +52,7 @@
   outline-offset: -1px;
 }
 .thread-heading { height: 100%; padding-left: 8px; gap: 5px; }
-.thread-heading strong, .thread-breadcrumb, .thread-group b, .thread-row-title, .thread-row-detail,
+.thread-heading strong, .thread-breadcrumb, .thread-group b, .thread-row-title,
 .thread-queue span, .thread-queue small, .thread-history button > span:not(.agent-provider-icon) {
   min-width: 0;
   overflow: hidden;
@@ -333,7 +333,6 @@
 .thread-view .thread-btn.thread-send:disabled { background: var(--hover); color: var(--text-faint); cursor: default; }
 .thread-view .agent-controls.is-composer { min-width: 0; flex: 1; }
 .worktree-form { display: grid; gap: 14px; }
-.thread-view .agent-timeline { margin-inline: auto; }
 .thread-view .agent-scroll:not(.is-subagent-workspace) { padding-inline: max(16px, (100% - 910px) / 2); }
 .thread-view .agent-composer-shell {
   width: min(920px, calc(100% - 32px));
@@ -378,7 +377,7 @@
   padding: 11px 16px;
 }
 .thread-view .agent-turn:not(.is-pending) .agent-turn-mark { display: none; }
-.thread-view :is(.agent-turn-text, .agent-prose) { font-size: 13.5px; color: var(--text); }
+.thread-view .agent-turn-text { font-size: 13.5px; color: var(--text); }
 @container agent-pane (max-width: 525px) {
   .thread-view .agent-composer-shell { width: calc(100% - 12px); margin: 3px auto 6px; }
   .thread-view .agent-composer { padding: 2px; }

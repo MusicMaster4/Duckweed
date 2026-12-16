@@ -10,7 +10,7 @@ import type { AgentId, AgentItem } from "../../../lib/agents/types";
 import { AntigravityExperience } from "../official/AntigravityExperience";
 import { ClaudeExperience } from "../official/ClaudeExperience";
 import { ActivityHistory } from "../official/OfficialShared";
-import { SubagentBoard, SubagentPin } from "./SubagentBoard";
+import { SubagentBoard } from "./SubagentBoard";
 import { SubagentFocus } from "./SubagentFocus";
 import { SubagentMultiPane, SubagentNavigator } from "./SubagentNavigator";
 import { SubagentUiProvider } from "./SubagentUiContext";
@@ -106,11 +106,9 @@ function wrap(
       now={26_000}
       rosters={subagentRosters(rosterItems)}
       peekedCallId={overrides.peekedCallId ?? null}
-      focusedCallId={null}
       onPeek={() => {}}
       onOpen={() => {}}
       onClosePeek={() => {}}
-      onLeaveFocus={() => {}}
     >
       {node}
     </SubagentUiProvider>
@@ -337,18 +335,7 @@ describe("subagent focus UI", () => {
   });
 });
 
-describe("subagent pin and composer retarget", () => {
-  test("renders a single-line pin rather than a multi-chip fleet", () => {
-    const html = renderToStaticMarkup(
-      <SubagentPin agent="claude" subagents={live} onPeek={() => {}} />,
-    );
-
-    expect(html).toContain("agent-sub-pin");
-    expect(html).toContain("1 running · Inspect parser tests · Comparing parser fixtures");
-    expect(html).not.toContain("agent-sub-chip");
-    expect(html).not.toContain("agent-sub-board-list");
-  });
-
+describe("subagent composer retarget", () => {
   test("wires the focused composer to the shared subagent copy helper", async () => {
     const source = await Bun.file(`${import.meta.dir}/../AgentComposer.tsx`).text();
     expect(source).toContain("subagentComposerCopy");

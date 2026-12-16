@@ -18,8 +18,6 @@ export const DURABLE_KEYS = [
   "duckweed:checklist:v1",
   // Model, reasoning, and access choices for each custom agent CLI.
   "duckweed:agent-preferences:v1",
-  // Named pane arrangements and their optional startup commands.
-  "duckweed:layouts:v1",
   // User-authored prompt templates shared by every terminal and agent.
   "duckweed:prompt-templates:v1",
   // Focused time, daily limit, and the local day it belongs to.

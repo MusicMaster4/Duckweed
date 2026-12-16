@@ -36,7 +36,7 @@ test("approval requests clear when work resumes without swallowing a subsequent 
 
 test("number shortcuts, cycling and close use the same visible Inbox, even when empty", () => {
   const tabs = ["a", "b", "c"].map(id => ({
-    id, root: { kind: "leaf", id, term: id }, title: id, activeLeaf: id, project: null, zoomedLeaf: null,
+    id, root: { kind: "leaf", id, term: id }, title: id, activeLeaf: id, project: null,
   } as Tab));
   expect(inboxNavigation(tabs, null)).toBe(tabs);
   expect(inboxNavigation(tabs, ["c", "gone", "a"])).toEqual([tabs[2], tabs[0]]);

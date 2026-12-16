@@ -10,12 +10,10 @@ export interface SubagentUiValue {
   absorbedCallIds: Set<string>;
   rosterAnchorIds: Set<string>;
   peekedCallId: string | null;
-  focusedCallId: string | null;
   peekSubagent: (callId: string) => void;
   openSubagent: (callId: string) => void;
   closePeek: () => void;
   showMap?: (callId: string) => void;
-  leaveFocus: () => void;
 }
 
 const EMPTY_SUBAGENT_UI: SubagentUiValue = {
@@ -25,11 +23,9 @@ const EMPTY_SUBAGENT_UI: SubagentUiValue = {
   absorbedCallIds: new Set(),
   rosterAnchorIds: new Set(),
   peekedCallId: null,
-  focusedCallId: null,
   peekSubagent: () => {},
   openSubagent: () => {},
   closePeek: () => {},
-  leaveFocus: () => {},
 };
 
 const SubagentUiContext = createContext<SubagentUiValue>(EMPTY_SUBAGENT_UI);
@@ -42,11 +38,9 @@ export function SubagentUiProvider({
   now = 0,
   rosters,
   peekedCallId,
-  focusedCallId,
   onPeek,
   onOpen,
   onClosePeek,
-  onLeaveFocus,
   onShowMap,
   children,
 }: {
@@ -54,12 +48,10 @@ export function SubagentUiProvider({
   now?: number;
   rosters: SubagentRoster[];
   peekedCallId: string | null;
-  focusedCallId: string | null;
   onPeek: (callId: string) => void;
   onOpen: (callId: string) => void;
   onClosePeek: () => void;
   onShowMap?: (callId: string) => void;
-  onLeaveFocus: () => void;
   children: ReactNode;
 }) {
   const membershipRef = useRef({
@@ -91,20 +83,16 @@ export function SubagentUiProvider({
       absorbedCallIds,
       rosterAnchorIds,
       peekedCallId,
-      focusedCallId,
       peekSubagent: onPeek,
       openSubagent: onOpen,
       closePeek: onClosePeek,
-      leaveFocus: onLeaveFocus,
       showMap: onShowMap,
     }),
     [
       absorbedCallIds,
       agent,
-      focusedCallId,
       now,
       onClosePeek,
-      onLeaveFocus,
       onShowMap,
       onOpen,
       onPeek,

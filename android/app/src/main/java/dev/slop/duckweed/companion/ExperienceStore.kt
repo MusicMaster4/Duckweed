@@ -25,8 +25,6 @@ class ExperienceStore(context: Context) {
     data class CachedExperience(
         val epoch: String,
         val itemsJson: String,
-        val itemCount: Int,
-        val version: Long,
     )
 
     fun mergeFromWorkspace(snapshot: WorkspaceSnapshot) {
@@ -102,22 +100,22 @@ class ExperienceStore(context: Context) {
             val byId = LinkedHashMap<String, JSONObject>()
             var seq = 0
 
-            fun addArray(array: JSONArray, overwrite: Boolean) {
+            fun addArray(array: JSONArray) {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
                     val id = item.optString("id")
                     if (id.isBlank()) continue
                     if (!orderedIds.containsKey(id)) orderedIds[id] = seq++
-                    if (overwrite || !byId.containsKey(id)) byId[id] = item
+                    byId[id] = item
                 }
             }
 
             if (incomingIsOlder) {
-                addArray(incoming, overwrite = true)
-                addArray(existingItems, overwrite = true)
+                addArray(incoming)
+                addArray(existingItems)
             } else {
-                addArray(existingItems, overwrite = true)
-                addArray(incoming, overwrite = true)
+                addArray(existingItems)
+                addArray(incoming)
             }
 
             val sorted = byId.values.sortedWith(
@@ -132,8 +130,8 @@ class ExperienceStore(context: Context) {
             if (!reset && existing != null && existing.epoch == nextEpoch && existing.itemsJson == nextJson) {
                 return
             }
-            val version = GENERATION.incrementAndGet()
-            val entry = CachedExperience(nextEpoch, nextJson, bounded.size, version)
+            GENERATION.incrementAndGet()
+            val entry = CachedExperience(nextEpoch, nextJson)
             MEMORY_CACHE.put(key, entry)
             writeToDiskLocked(pairId, terminalId, entry)
         }
@@ -148,7 +146,7 @@ class ExperienceStore(context: Context) {
             val json = JSONObject(String(plain, Charsets.UTF_8))
             val epoch = json.optString("epoch").ifBlank { "empty" }
             val items = json.optJSONArray("items") ?: JSONArray()
-            CachedExperience(epoch, items.toString(), items.length(), GENERATION.get())
+            CachedExperience(epoch, items.toString())
         }.getOrNull()
     }
 

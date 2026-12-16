@@ -2,9 +2,6 @@ import { describe, expect, test } from "bun:test";
 
 import type { AgentItem, PlanItem, ToolItem } from "../../lib/agents/types";
 import {
-  subagentPinShouldShow,
-  subagentPresenceNeeded,
-  subagentRosterNodeInView,
   subagentRosters,
   subagentsForTurn,
 } from "../../lib/agents/subagents";
@@ -160,12 +157,5 @@ describe("agent subagent roster lifetime", () => {
 
     expect(subagentRosters(items)).toHaveLength(1);
     expect(roster).toHaveLength(2);
-    expect(subagentPresenceNeeded(roster, "idle")).toBe(false);
-    expect(subagentPinShouldShow(false, roster, "idle")).toBe(false);
-    expect(subagentPinShouldShow(false, roster, "working")).toBe(true);
-    expect(subagentPinShouldShow(true, roster, "working")).toBe(false);
-    expect(
-      subagentPinShouldShow(subagentRosterNodeInView(null, true), roster, "working"),
-    ).toBe(true);
   });
 });

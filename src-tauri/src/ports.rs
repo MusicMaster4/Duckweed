@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::agent_proc::AgentProcManager;
+use crate::agent_proc::{hide_console, AgentProcManager};
 use crate::process_tree::{self, ProcessInfo};
 use crate::pty::PtyManager;
 
@@ -1105,7 +1105,7 @@ fn spawn_tunnel_process(mut command: Command) -> Result<(Child, mpsc::Receiver<S
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    hide_console_if_windows(&mut command);
+    hide_console(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start the tunnel helper: {error}"))?;
@@ -1308,14 +1308,6 @@ fn find_tunnel_executable(name: &str, tools_dir: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     None
 }
-
-#[cfg(windows)]
-fn hide_console_if_windows(command: &mut Command) {
-    hide_console(command);
-}
-
-#[cfg(not(windows))]
-fn hide_console_if_windows(_command: &mut Command) {}
 
 fn owner_map(
     processes: &[ProcessInfo],
@@ -1626,25 +1618,6 @@ pub fn stop_process(
     let listed = owned_processes(&table, managed_roots(terminals, agents));
     if !listed.iter().any(|entry| entry.process.pid == pid) {
         return Err("that process is no longer running under a Duckweed thread".to_string());
-    }
-    manager.stop_for_target(pid);
-    kill_process_tree(pid)
-}
-
-pub fn close(
-    pid: u32,
-    port: u16,
-    terminals: &PtyManager,
-    agents: &AgentProcManager,
-    manager: &PortManager,
-) -> Result<(), String> {
-    let current = snapshot(terminals, agents, manager);
-    if !current
-        .ports
-        .iter()
-        .any(|entry| entry.pid == pid && entry.port == port)
-    {
-        return Err("that port is no longer owned by a Duckweed process".to_string());
     }
     manager.stop_for_target(pid);
     kill_process_tree(pid)
@@ -1974,13 +1947,6 @@ fn parse_macos_lsof(raw: &str) -> Vec<Listener> {
         }
     }
     listeners
-}
-
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(test)]
@@ -2607,7 +2573,7 @@ mod tests {
             .arg(fixture)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        hide_console_if_windows(&mut command);
+        hide_console(&mut command);
         let mut app = ProcessGuard(command.spawn().unwrap());
         let mut line = String::new();
         BufReader::new(app.0.stdout.take().unwrap())
@@ -2644,7 +2610,7 @@ mod tests {
             ])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(&url);
-        hide_console_if_windows(&mut browser);
+        hide_console(&mut browser);
         let output = browser.output().unwrap();
         if let (Ok(profile), Ok(root)) =
             (profile.canonicalize(), std::env::temp_dir().canonicalize())

@@ -82,7 +82,6 @@ function Conversation() {
   const contentRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const activeTerminalKeyRef = useRef("");
-  const activeEpochRef = useRef("");
   const scrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const followFrameRef = useRef(0);
   const lastScrollTopRef = useRef(0);
@@ -141,7 +140,6 @@ function Conversation() {
         if (surface && !pinned.current) {
           scrollAnchorRef.current = { height: surface.scrollHeight, top: surface.scrollTop };
         }
-        activeEpochRef.current = nextEpoch;
         setItems(merged);
       }
     };
@@ -169,7 +167,6 @@ function Conversation() {
       const nextEpoch = incomingEpoch !== "empty"
         ? incomingEpoch
         : (epochReset ? "empty" : (cached?.epoch ?? "empty"));
-      activeEpochRef.current = nextEpoch;
 
       let base = epochReset ? [] : (cached?.items ?? []);
       if (value.historyItems && value.historyItems.length > 0) {
@@ -298,8 +295,8 @@ function Conversation() {
   const remoteOlderRemaining = Math.max(0, (experience.totalItems ?? items.length) - items.length);
 
   return <SubagentUiProvider onShowMap={setMapCall} agent={session.agent} now={Date.now()} rosters={rosters}
-    focusedCallId={focused} peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
-    onClosePeek={() => setFocused(null)} onLeaveFocus={() => setFocused(null)}>
+    peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
+    onClosePeek={() => setFocused(null)}>
     <main data-agent={session.agent} className="mobile-conversation" style={{ "--agent-accent": session.accent } as React.CSSProperties}>
       <div ref={scroll} className="agent-scroll mobile-scroll" onScroll={handleScroll}>
         <div ref={contentRef} className="mobile-scroll-content">

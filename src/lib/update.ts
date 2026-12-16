@@ -2,7 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 
-import { channelOf, isUpdateFor, type Channel } from "./version";
+import { isUpdateFor, type Channel } from "./version";
 
 /**
  * The app's half of the update system.
@@ -16,11 +16,6 @@ import { channelOf, isUpdateFor, type Channel } from "./version";
  */
 
 export type { Channel };
-
-/** Short label for the running build's channel. */
-export function channelLabel(version: string): string {
-  return channelOf(version) === "testing" ? "beta" : "stable";
-}
 
 let cached: string | null = null;
 

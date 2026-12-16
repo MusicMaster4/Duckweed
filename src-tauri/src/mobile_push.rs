@@ -1109,6 +1109,10 @@ fn status_blocking(app: &AppHandle) -> Result<MobileStatus, String> {
     // destroy a pairing: credential stores, networks, and relay deployments
     // can all fail transiently. Only the explicit remove command may erase a
     // paired device and its credential.
+    Ok(build_mobile_status(state))
+}
+
+fn build_mobile_status(state: StoredState) -> MobileStatus {
     let devices = state
         .devices
         .into_iter()
@@ -1119,11 +1123,102 @@ fn status_blocking(app: &AppHandle) -> Result<MobileStatus, String> {
             device
         })
         .collect();
-    Ok(MobileStatus {
+    MobileStatus {
         relay_url: relay_url(),
         devices,
         pending: state.pending,
-    })
+    }
+}
+
+fn load_state_locked(app: &AppHandle) -> Result<StoredState, String> {
+    let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+    Ok(read_state(&state_path(app)?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_encrypted_message(
+    secret: &DeviceSecret,
+    device_id: &str,
+    message_id: &str,
+    sent_at: i64,
+    collapse_key: Option<&str>,
+    preview_plain: &[u8],
+    payload_plain: &[u8],
+    error_label: &str,
+) -> Result<(), String> {
+    let preview = encrypt(&secret.master_key, device_id, message_id, "preview", preview_plain)?;
+    let payload = encrypt(&secret.master_key, device_id, message_id, "payload", payload_plain)?;
+    checked(
+        send_request(
+            client()?
+                .post(format!("{}/v1/pairings/{device_id}/messages", relay_url()))
+                .bearer_auth(&secret.send_token)
+                .json(&SendMessage {
+                    message_id,
+                    sent_at,
+                    collapse_key,
+                    preview: &preview,
+                    payload: &payload,
+                }),
+        )
+        .map_err(|error| request_error(error_label, &error))?,
+    )?;
+    Ok(())
+}
+
+fn fan_out_devices<F>(devices: &[&MobileDevice], worker_stopped: &str, send_one: F) -> SendResult
+where
+    F: Fn(&MobileDevice) -> Result<(), String> + Sync,
+{
+    let mut result = SendResult {
+        sent: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = devices
+            .iter()
+            .map(|device| {
+                let send_one = &send_one;
+                scope.spawn(move || (device.name.clone(), send_one(device)))
+            })
+            .collect();
+        for job in jobs {
+            match job.join() {
+                Ok((_, Ok(()))) => result.sent += 1,
+                Ok((name, Err(error))) => {
+                    result.failed += 1;
+                    result.errors.push(format!("{name}: {error}"));
+                }
+                Err(_) => {
+                    result.failed += 1;
+                    result.errors.push(worker_stopped.into());
+                }
+            }
+        }
+    });
+    result
+}
+
+fn send_to_all_devices<F>(devices: &[MobileDevice], send_one: F) -> SendResult
+where
+    F: Fn(&MobileDevice) -> Result<(), String>,
+{
+    let mut result = SendResult {
+        sent: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+    for device in devices {
+        match send_one(device) {
+            Ok(()) => result.sent += 1,
+            Err(error) => {
+                result.failed += 1;
+                result.errors.push(format!("{}: {error}", device.name));
+            }
+        }
+    }
+    result
 }
 
 fn pair_start_blocking(app: &AppHandle) -> Result<PairingStart, String> {
@@ -1261,21 +1356,7 @@ fn remove_device_blocking(app: &AppHandle, id: &str) -> Result<MobileStatus, Str
     }
     remove_secret(id);
     save_state(&path, &state)?;
-    let devices = state
-        .devices
-        .into_iter()
-        .map(|mut device| {
-            if device_supports_gzip(&device) {
-                device.supports_gzip = true;
-            }
-            device
-        })
-        .collect();
-    Ok(MobileStatus {
-        relay_url: relay_url(),
-        devices,
-        pending: state.pending,
-    })
+    Ok(build_mobile_status(state))
 }
 
 fn send_to_device(
@@ -1334,37 +1415,16 @@ fn send_to_device(
         completion_seq: message.completion_seq,
     })
     .map_err(|error| error.to_string())?;
-    let preview = encrypt(
-        &secret.master_key,
+    post_encrypted_message(
+        &secret,
         &device.id,
         message_id,
-        "preview",
+        sent_at,
+        None,
         &preview_plain,
-    )?;
-    let payload = encrypt(
-        &secret.master_key,
-        &device.id,
-        message_id,
-        "payload",
         &full_plain,
-    )?;
-    let relay = relay_url();
-    checked(
-        send_request(
-            client()?
-                .post(format!("{relay}/v1/pairings/{}/messages", device.id))
-                .bearer_auth(secret.send_token)
-                .json(&SendMessage {
-                    message_id,
-                    sent_at,
-                    collapse_key: None,
-                    preview: &preview,
-                    payload: &payload,
-                }),
-        )
-        .map_err(|error| request_error("could not send mobile notification", &error))?,
-    )?;
-    Ok(())
+        "could not send mobile notification",
+    )
 }
 
 fn send_workspace_to_device(
@@ -1405,40 +1465,16 @@ fn send_workspace_to_device(
             wire_plain.len()
         ));
     }
-    let preview = encrypt(
-        &secret.master_key,
+    post_encrypted_message(
+        &secret,
         &device.id,
         message_id,
-        "preview",
+        sent_at,
+        Some(&collapse_key),
         &preview_plain,
-    )?;
-    let payload = encrypt(
-        &secret.master_key,
-        &device.id,
-        message_id,
-        "payload",
         &wire_plain,
-    )?;
-    checked(
-        send_request(
-            client()?
-                .post(format!(
-                    "{}/v1/pairings/{}/messages",
-                    relay_url(),
-                    device.id
-                ))
-                .bearer_auth(secret.send_token)
-                .json(&SendMessage {
-                    message_id,
-                    sent_at,
-                    collapse_key: Some(&collapse_key),
-                    preview: &preview,
-                    payload: &payload,
-                }),
-        )
-        .map_err(|error| request_error("could not send mobile workspace", &error))?,
-    )?;
-    Ok(())
+        "could not send mobile workspace",
+    )
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1494,78 +1530,38 @@ fn prompt_templates_blocking(
     let mut sync_clock = PROMPT_SYNC_LOCK.get_or_init(|| Mutex::new(0)).lock().unwrap();
     *sync_clock = now_ms().max(*sync_clock + 1);
     let sent_at = *sync_clock;
-    let state = {
-        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
-    };
+    let state = load_state_locked(app)?;
     let revision = Uuid::new_v4().to_string();
-    let mut result = SendResult {
-        sent: 0,
-        failed: 0,
-        errors: Vec::new(),
-    };
-    for device in &state.devices {
-        let send = || -> Result<(), String> {
-            let secret = load_secret(&device.id)?;
-            for (index, templates) in chunks.iter().enumerate() {
-                let message_id = Uuid::new_v4().to_string();
-                let collapse_key = format!("prompt-templates:{}:{}", device.id, index);
-                let preview_plain = serde_json::to_vec(&serde_json::json!({
-                    "version": 1, "id": message_id, "sentAt": sent_at, "kind": "prompt_templates",
-                }))
-                .map_err(|e| e.to_string())?;
-                let full_plain = serde_json::to_vec(&serde_json::json!({
-                    "version": 1, "id": message_id, "sentAt": sent_at, "kind": "prompt_templates",
-                    "revision": revision, "part": index, "parts": chunks.len(), "templates": templates,
-                })).map_err(|e| e.to_string())?;
-                if full_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
-                    return Err("Prompt payload exceeds relay limit".into());
-                }
-                let preview = encrypt(
-                    &secret.master_key,
-                    &device.id,
-                    &message_id,
-                    "preview",
-                    &preview_plain,
-                )?;
-                let payload = encrypt(
-                    &secret.master_key,
-                    &device.id,
-                    &message_id,
-                    "payload",
-                    &full_plain,
-                )?;
-                checked(
-                    send_request(
-                        client()?
-                            .post(format!(
-                                "{}/v1/pairings/{}/messages",
-                                relay_url(),
-                                device.id
-                            ))
-                            .bearer_auth(&secret.send_token)
-                            .json(&SendMessage {
-                                message_id: &message_id,
-                                sent_at,
-                                collapse_key: Some(&collapse_key),
-                                preview: &preview,
-                                payload: &payload,
-                            }),
-                    )
-                    .map_err(|e| request_error("could not sync prompt templates", &e))?,
-                )?;
+    Ok(send_to_all_devices(&state.devices, |device| {
+        let secret = load_secret(&device.id)?;
+        for (index, templates) in chunks.iter().enumerate() {
+            let message_id = Uuid::new_v4().to_string();
+            let collapse_key = format!("prompt-templates:{}:{}", device.id, index);
+            let preview_plain = serde_json::to_vec(&serde_json::json!({
+                "version": 1, "id": message_id, "sentAt": sent_at, "kind": "prompt_templates",
+            }))
+            .map_err(|e| e.to_string())?;
+            let full_plain = serde_json::to_vec(&serde_json::json!({
+                "version": 1, "id": message_id, "sentAt": sent_at, "kind": "prompt_templates",
+                "revision": revision, "part": index, "parts": chunks.len(), "templates": templates,
+            }))
+            .map_err(|e| e.to_string())?;
+            if full_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
+                return Err("Prompt payload exceeds relay limit".into());
             }
-            Ok(())
-        };
-        match send() {
-            Ok(()) => result.sent += 1,
-            Err(error) => {
-                result.failed += 1;
-                result.errors.push(format!("{}: {}", device.name, error));
-            }
+            post_encrypted_message(
+                &secret,
+                &device.id,
+                &message_id,
+                sent_at,
+                Some(&collapse_key),
+                &preview_plain,
+                &full_plain,
+                "could not sync prompt templates",
+            )?;
         }
-    }
-    Ok(result)
+        Ok(())
+    }))
 }
 
 #[tauri::command]
@@ -1676,38 +1672,15 @@ fn send_experience_history_to_device(
         if wire_plain.len() > MAX_WORKSPACE_PLAINTEXT_BYTES {
             continue;
         }
-        let preview = encrypt(
-            &secret.master_key,
+        post_encrypted_message(
+            &secret,
             &device.id,
             &message_id,
-            "preview",
+            sent_at,
+            Some(&collapse_key),
             &preview_plain,
-        )?;
-        let payload = encrypt(
-            &secret.master_key,
-            &device.id,
-            &message_id,
-            "payload",
             &wire_plain,
-        )?;
-        checked(
-            send_request(
-                client()?
-                    .post(format!(
-                        "{}/v1/pairings/{}/messages",
-                        relay_url(),
-                        device.id
-                    ))
-                    .bearer_auth(&secret.send_token)
-                    .json(&SendMessage {
-                        message_id: &message_id,
-                        sent_at,
-                        collapse_key: Some(&collapse_key),
-                        preview: &preview,
-                        payload: &payload,
-                    }),
-            )
-            .map_err(|error| request_error("could not send mobile conversation history", &error))?,
+            "could not send mobile conversation history",
         )?;
     }
     Ok(())
@@ -1724,10 +1697,7 @@ fn experience_history_blocking(
             errors: Vec::new(),
         });
     }
-    let state = {
-        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
-    };
+    let state = load_state_locked(app)?;
     let targets: Vec<&MobileDevice> = state
         .devices
         .iter()
@@ -1740,40 +1710,11 @@ fn experience_history_blocking(
         .collect();
     let sent_at = now_ms();
     let revision = Uuid::new_v4().to_string();
-    let mut result = SendResult {
-        sent: 0,
-        failed: 0,
-        errors: Vec::new(),
-    };
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = targets
-            .iter()
-            .map(|device| {
-                let batch = &batch;
-                let revision = &revision;
-                scope.spawn(move || {
-                    (
-                        device.name.clone(),
-                        send_experience_history_to_device(device, batch, sent_at, revision),
-                    )
-                })
-            })
-            .collect();
-        for job in jobs {
-            match job.join() {
-                Ok((_, Ok(()))) => result.sent += 1,
-                Ok((name, Err(error))) => {
-                    result.failed += 1;
-                    result.errors.push(format!("{name}: {error}"));
-                }
-                Err(_) => {
-                    result.failed += 1;
-                    result.errors.push("Mobile history worker stopped".into());
-                }
-            }
-        }
-    });
-    Ok(result)
+    Ok(fan_out_devices(
+        &targets,
+        "Mobile history worker stopped",
+        |device| send_experience_history_to_device(device, &batch, sent_at, &revision),
+    ))
 }
 
 #[tauri::command]
@@ -1801,107 +1742,36 @@ fn send_presence_to_device(device: &MobileDevice, sent_at: i64) -> Result<(), St
         kind: "presence",
     })
     .map_err(|error| error.to_string())?;
-    let preview = encrypt(
-        &secret.master_key,
+    post_encrypted_message(
+        &secret,
         &device.id,
         message_id,
-        "preview",
+        sent_at,
+        Some(message_id),
         &plain,
-    )?;
-    let payload = encrypt(
-        &secret.master_key,
-        &device.id,
-        message_id,
-        "payload",
         &plain,
-    )?;
-    checked(
-        send_request(
-            client()?
-                .post(format!(
-                    "{}/v1/pairings/{}/messages",
-                    relay_url(),
-                    device.id
-                ))
-                .bearer_auth(secret.send_token)
-                .json(&SendMessage {
-                    message_id,
-                    sent_at,
-                    collapse_key: Some(message_id),
-                    preview: &preview,
-                    payload: &payload,
-                }),
-        )
-        .map_err(|error| request_error("could not send mobile presence", &error))?,
-    )?;
-    Ok(())
+        "could not send mobile presence",
+    )
 }
 
 fn workspace_blocking(app: &AppHandle, snapshot: WorkspaceSnapshot) -> Result<SendResult, String> {
-    let state = {
-        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
-    };
+    let state = load_state_locked(app)?;
+    let targets: Vec<&MobileDevice> = state.devices.iter().collect();
     let sent_at = now_ms();
     let message_id = Uuid::new_v4().to_string();
-    let mut result = SendResult {
-        sent: 0,
-        failed: 0,
-        errors: Vec::new(),
-    };
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = state
-            .devices
-            .iter()
-            .map(|device| {
-                let snapshot = &snapshot;
-                let message_id = &message_id;
-                scope.spawn(move || {
-                    (
-                        device.name.clone(),
-                        send_workspace_to_device(device, snapshot, sent_at, message_id),
-                    )
-                })
-            })
-            .collect();
-        for job in jobs {
-            match job.join() {
-                Ok((_, Ok(()))) => result.sent += 1,
-                Ok((name, Err(error))) => {
-                    result.failed += 1;
-                    result.errors.push(format!("{name}: {error}"));
-                }
-                Err(_) => {
-                    result.failed += 1;
-                    result.errors.push("Mobile workspace worker stopped".into());
-                }
-            }
-        }
-    });
-    Ok(result)
+    Ok(fan_out_devices(
+        &targets,
+        "Mobile workspace worker stopped",
+        |device| send_workspace_to_device(device, &snapshot, sent_at, &message_id),
+    ))
 }
 
 fn presence_blocking(app: &AppHandle) -> Result<SendResult, String> {
-    let state = {
-        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
-    };
+    let state = load_state_locked(app)?;
     let sent_at = now_ms();
-    let mut result = SendResult {
-        sent: 0,
-        failed: 0,
-        errors: Vec::new(),
-    };
-    for device in &state.devices {
-        match send_presence_to_device(device, sent_at) {
-            Ok(()) => result.sent += 1,
-            Err(error) => {
-                result.failed += 1;
-                result.errors.push(format!("{}: {error}", device.name));
-            }
-        }
-    }
-    Ok(result)
+    Ok(send_to_all_devices(&state.devices, |device| {
+        send_presence_to_device(device, sent_at)
+    }))
 }
 
 #[derive(Debug)]
@@ -2196,27 +2066,12 @@ fn ack_command_blocking(device_id: &str, command_id: &str) -> Result<(), String>
 }
 
 fn send_blocking(app: &AppHandle, message: CompletionMessage) -> Result<SendResult, String> {
-    let state = {
-        let _guard = FILE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-        read_state(&state_path(app)?)
-    };
+    let state = load_state_locked(app)?;
     let sent_at = now_ms();
     let message_id = Uuid::new_v4().to_string();
-    let mut result = SendResult {
-        sent: 0,
-        failed: 0,
-        errors: Vec::new(),
-    };
-    for device in &state.devices {
-        match send_to_device(device, &message, sent_at, &message_id) {
-            Ok(()) => result.sent += 1,
-            Err(error) => {
-                result.failed += 1;
-                result.errors.push(format!("{}: {error}", device.name));
-            }
-        }
-    }
-    Ok(result)
+    Ok(send_to_all_devices(&state.devices, |device| {
+        send_to_device(device, &message, sent_at, &message_id)
+    }))
 }
 
 fn schedule_completion(
@@ -2310,14 +2165,6 @@ pub async fn mobile_device_remove(app: AppHandle, id: String) -> Result<MobileSt
 }
 
 #[tauri::command]
-pub async fn mobile_send_completion(
-    app: AppHandle,
-    message: CompletionMessage,
-) -> Result<SendResult, String> {
-    blocking(move || send_blocking(&app, message)).await
-}
-
-#[tauri::command]
 pub fn mobile_schedule_completion(
     app: AppHandle,
     key: String,
@@ -2353,11 +2200,6 @@ pub async fn mobile_send_workspace(
     snapshot: WorkspaceSnapshot,
 ) -> Result<SendResult, String> {
     blocking(move || workspace_blocking(&app, snapshot)).await
-}
-
-#[tauri::command]
-pub async fn mobile_send_presence(app: AppHandle) -> Result<SendResult, String> {
-    blocking(move || presence_blocking(&app)).await
 }
 
 #[tauri::command]

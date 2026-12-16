@@ -80,10 +80,6 @@ const DEFAULT_GRACE_MS = 120_000;
 const POLL_MS = 1_000;
 const PREFS_KEY = "duckweed:powerwatch:v1";
 
-export const POWER_ACTION_LABELS: Record<PowerAction, string> = {
-  suspend: "Sleep",
-  shutdown: "Shut down",
-};
 
 /** Present tense, for the countdown banner: "Sleeping in 1:20". */
 export const POWER_ACTION_GERUNDS: Record<PowerAction, string> = {

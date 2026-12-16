@@ -23,6 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Datelike, Local, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use crate::agent_sessions::{claude_project_slug, home_dir};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agent_sessions;
@@ -721,12 +723,6 @@ fn parse_hook_event(line: &[u8]) -> Option<(&str, &str)> {
     Some((id, agent))
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-}
-
 /// Small roots that can contain the session launched for this watch.
 ///
 /// Walking every historical transcript while an agent is starting competes
@@ -1051,13 +1047,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
                 .replace('/', "\\")
                 .trim_end_matches('\\'),
         )
-}
-
-fn claude_project_slug(cwd: &Path) -> String {
-    cwd.to_string_lossy()
-        .chars()
-        .map(|char| if char.is_alphanumeric() { char } else { '-' })
-        .collect()
 }
 
 /// Read newly appended session lines and fold them into one signal.

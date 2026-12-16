@@ -341,9 +341,6 @@ export const mobilePairPoll = () =>
 export const mobileDeviceRemove = (id: string) =>
   invoke<MobileNotificationStatus>("mobile_device_remove", { id });
 
-export const mobileSendCompletion = (message: MobileCompletionMessage) =>
-  invoke<MobileSendResult>("mobile_send_completion", { message });
-
 /**
  * Delay completion delivery in the native process. WebView timers can be
  * suspended while Duckweed is minimized, which is exactly when mobile alerts
@@ -391,9 +388,6 @@ export const mobileSendPromptTemplates = (templates: readonly import("./promptTe
 export const mobileSendExperienceHistory = (batch: MobileExperienceHistoryBatch) =>
   invoke<MobileSendResult>("mobile_send_experience_history", { batch });
 
-export const mobileSendPresence = () =>
-  invoke<MobileSendResult>("mobile_send_presence");
-
 export const mobilePollCommands = () =>
   invoke<MobileRemoteCommand[]>("mobile_poll_commands");
 
@@ -438,10 +432,6 @@ export interface PortSnapshot {
 
 /** Listening TCP ports owned by terminal and agent process trees. */
 export const portsList = () => invoke<PortSnapshot>("ports_list");
-
-/** Stop the process currently owning this Duckweed-created listener. */
-export const portClose = (pid: number, port: number) =>
-  invoke<void>("port_close", { pid, port });
 
 /** Expose a local HTTP listener through a temporary public tunnel. */
 export const portForward = (pid: number, port: number, ownerIds: string[] = []) =>

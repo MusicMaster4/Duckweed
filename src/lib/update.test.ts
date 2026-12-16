@@ -115,11 +115,3 @@ describe("installing", () => {
     expect(installed).toBe(1);
   });
 });
-
-describe("channel labelling", () => {
-  test("names the channel the build belongs to", async () => {
-    const { channelLabel } = await updateModule("1.0.0");
-    expect(channelLabel("1.0.0")).toBe("stable");
-    expect(channelLabel("1.0.1-testing.3")).toBe("beta");
-  });
-});

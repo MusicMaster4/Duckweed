@@ -9,7 +9,7 @@ const project = { name: "work", path: "/work", is_git: true, branch: "main" };
 function tab(term: string, title = "work", extra: Partial<Tab> = {}): Tab {
   return {
     id: "tab-" + term, title, root: { kind: "leaf", id: "leaf-" + term, term },
-    activeLeaf: "leaf-" + term, zoomedLeaf: null, project, ...extra,
+    activeLeaf: "leaf-" + term, project, ...extra,
   };
 }
 

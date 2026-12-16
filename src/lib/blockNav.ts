@@ -50,9 +50,3 @@ export function nextBlockSelection(
   // next
   return ids[Math.min(ids.length - 1, idx + 1)]!;
 }
-
-/** Index of selected id in the list, or -1. */
-export function selectionIndex(ids: readonly number[], selectedId: number | null): number {
-  if (selectedId === null) return -1;
-  return ids.indexOf(selectedId);
-}
