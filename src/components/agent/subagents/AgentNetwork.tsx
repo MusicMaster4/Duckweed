@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { agentLayout, linkPath, type AgentGraph, type AgentLink } from "../../../lib/agents/subagentMap";
 import { subagentStatusLabel } from "../../../lib/agents/subagents";
 import type { AgentSessionState } from "../../../lib/agents/types";
@@ -71,6 +71,23 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   const [space, setSpace] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState<number>();
   const scale = zoom ?? Math.max(0.65, Math.min(space.width / width, space.height / height, 1.15));
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  // Map point and screen offset to keep fixed through the next zoom render.
+  const anchor = useRef<{ x: number; y: number; left: number; top: number }>();
+  const [panning, setPanning] = useState(false);
+  function zoomTo(next: number, clientX?: number, clientY?: number) {
+    const el = viewport.current!;
+    const box = el.getBoundingClientRect();
+    const bounds = (el.firstElementChild as HTMLElement).getBoundingClientRect();
+    const left = clientX === undefined ? box.width / 2 : clientX - box.left;
+    const top = clientY === undefined ? box.height / 2 : clientY - box.top;
+    const current = scaleRef.current;
+    anchor.current = {
+      x: (box.left + left - bounds.left) / current, y: (box.top + top - bounds.top) / current, left, top,
+    };
+    setZoom(Math.round(Math.min(2, Math.max(0.45, next)) * 1000) / 1000);
+  }
   const ids = ["root", ...graph.byId.keys()];
   const name = (id: string) => graph.byId.get(id)?.label ?? session.label;
   const active = pair ? [pair.from, pair.to] : [selected];
@@ -80,16 +97,58 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    const el = viewport.current!;
+    const wheel = (event: WheelEvent) => {
+      if (!event.deltaY) return;
+      event.preventDefault();
+      const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
+      zoomTo(scaleRef.current * Math.exp(-Math.max(-120, Math.min(120, delta)) * 0.0022),
+        event.clientX, event.clientY);
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, []);
   const center = points.get(selected);
   useLayoutEffect(() => {
     const el = viewport.current;
     if (!el || !center) return;
     el.scrollTo({ left: center.x * scale - el.clientWidth / 2, top: center.y * scale - el.clientHeight / 2 });
-  }, [selected, scale, space.width, space.height, center?.x, center?.y]);
+  }, [selected, zoom === undefined && scale, space.width, space.height, center?.x, center?.y]);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    const at = anchor.current;
+    if (!el || !at) return;
+    anchor.current = undefined;
+    const bounds = el.firstElementChild as HTMLElement;
+    el.scrollTo({ left: bounds.offsetLeft + at.x * scale - at.left, top: bounds.offsetTop + at.y * scale - at.top });
+  }, [scale]);
+
+  // Hold the middle button anywhere, or the left button on empty space, to pan.
+  function pan(event: ReactPointerEvent<HTMLDivElement>) {
+    const el = event.currentTarget;
+    const blank = event.button === 0 && !(event.target as Element).closest(".map-node, .map-link");
+    if (event.button !== 1 && !blank) return;
+    event.preventDefault();
+    el.setPointerCapture(event.pointerId);
+    const start = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop };
+    setPanning(true);
+    const move = (e: PointerEvent) => el.scrollTo({ left: start.left - e.clientX + start.x, top: start.top - e.clientY + start.y });
+    const end = () => {
+      setPanning(false);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", end);
+      el.removeEventListener("pointercancel", end);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+  }
 
   const links = [...graph.links.values()];
   return <div className="map-canvas">
-    <div className="map-viewport" ref={viewport}>
+    <div className="map-viewport" ref={viewport} data-panning={panning} onPointerDown={pan}
+      onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}>
       <div className="map-bounds" style={{ width: width * scale, height: height * scale }}>
         <div className="map-plane" style={{ width, height, transform: "scale(" + scale + ")",
           "--map-label": Math.min(16, Math.max(12, 11 / scale)) + "px" } as CSSProperties}>
@@ -123,7 +182,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
                   status === "done" ? "✓" : status === "error" ? "!" : status === "pending" ? "…" : "?"
                 }</i>}
               </span>
-              <span className="map-name">{title}</span>
+              <span className="map-name"><span>{title}</span></span>
             </button>;
           })}
         </div>
@@ -134,9 +193,9 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
         <span>Delegation</span>{links.some(link => !link.delegation) && <span>Direct messages</span>}
       </div>
       <div className="map-zoom">
-        <button aria-label="Zoom out" disabled={scale <= 0.45} onClick={() => setZoom(Math.max(.45, scale - .15))}>−</button>
+        <button aria-label="Zoom out" disabled={scale <= 0.45} onClick={() => zoomTo(scale - .15)}>−</button>
         <button aria-label="Reset zoom" onClick={() => setZoom(undefined)}>{Math.round(scale * 100)}%</button>
-        <button aria-label="Zoom in" disabled={scale >= 2} onClick={() => setZoom(Math.min(2, scale + .15))}><ThreadIcon name="plus" /></button>
+        <button aria-label="Zoom in" disabled={scale >= 2} onClick={() => zoomTo(scale + .15)}><ThreadIcon name="plus" /></button>
       </div>
     </div>
   </div>;
