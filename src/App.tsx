@@ -769,6 +769,14 @@ export default function App() {
     if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
   }, [acknowledgeTerm, dismiss]);
 
+  // Undo a read by hand. The thread returns to the Inbox as unread with no
+  // review clock, and the next visit reads it again like a fresh completion.
+  const markUnread = useCallback((termId: string) => {
+    readCompletionSeqsRef.current.delete(termId);
+    dismiss(termId);
+    updateUnread(new Set(unreadTermIdsRef.current).add(termId));
+  }, [dismiss, updateUnread]);
+
   const acknowledgeTermFromMobile = useCallback((termId: string, completionSeq: number | null) => {
     const meta = terminals.getMeta(termId);
     // A delayed receipt for an older notification must not clear a newer
@@ -4120,7 +4128,7 @@ export default function App() {
             active={home ? null : activeTerm}
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
-            highlighted={highlightedAgentTermId} onSettle={resolveInbox}
+            highlighted={highlightedAgentTermId} onSettle={resolveInbox} onMarkUnread={markUnread}
             unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
             inboxOrder={inboxOrder} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}

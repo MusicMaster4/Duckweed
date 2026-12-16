@@ -24,6 +24,8 @@ interface Props extends ThreadSource {
   colors: ProjectColors;
   /** Mark a finished thread as read and take it out of the Inbox. */
   onSettle: (term: string) => void;
+  /** Put a read thread back in the Inbox as unread, to come back to later. */
+  onMarkUnread: (term: string) => void;
   onPin: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onNew: () => void;
@@ -296,10 +298,15 @@ export function ThreadSidebar(props: Props) {
                     <div className="thread-row-actions">
                       {settle && <button className="thread-btn" title="Settle: mark as read and remove from the Inbox"
                         aria-label={"Settle " + row.title} onClick={() => props.onSettle(row.term)}><ThreadIcon name="check" /></button>}
-                      <button className="thread-btn" title={row.tab.pinned ? "Unpin thread" : "Pin thread"}
-                        aria-label={row.tab.pinned ? "Unpin thread" : "Pin thread"} onClick={() => props.onPin(row.tab.id)}>
-                        <ThreadIcon name="pin" />
-                      </button>
+                      {filter === "Inbox"
+                        ? settle && !row.unread && <button className="thread-btn" title="Mark as unread"
+                          aria-label={"Mark " + row.title + " as unread"} onClick={() => props.onMarkUnread(row.term)}>
+                          <ThreadIcon name="unread" />
+                        </button>
+                        : <button className="thread-btn" title={row.tab.pinned ? "Unpin thread" : "Pin thread"}
+                          aria-label={row.tab.pinned ? "Unpin thread" : "Pin thread"} onClick={() => props.onPin(row.tab.id)}>
+                          <ThreadIcon name="pin" />
+                        </button>}
                       <button className="thread-btn" title="Close thread"
                         aria-label="Close thread" onClick={() => props.onClose(row.tab.id)}><ThreadIcon name="close" /></button>
                     </div>

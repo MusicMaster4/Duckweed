@@ -24,6 +24,7 @@ const paths = {
   send: "M12 20V4 M5 11l7-7 7 7",
   check: "M5 12.5l4.5 4.5L19 7.5",
   pencil: "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
+  unread: "M13 5H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-7 M3 7l9 6 4.5-3 M21.5 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
 };
 
 export function ThreadIcon({ name }: { name: keyof typeof paths }) {
