@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
+import { deliverDueMessageQueues, matchesScheduleDestination, scheduleDestination } from "../scheduledSend";
 import { workStatusLabel } from "../agentWorkDuration";
 import type { AgentFrame, AgentSpawnOptions } from "../ipc";
 import { waitingForBackgroundWork } from "./activity";
@@ -735,7 +736,11 @@ describe("Custom agent UI sessions", () => {
     await session.start(termId, codexLaunch, "H:/project");
     await codexHandshake("not-persisted-yet");
     session.setDraft(termId, "My first prompt");
-    const saved = JSON.parse(JSON.stringify(workspaceRecovery.get(termId)?.agent));
+    const destination = scheduleDestination(session.get(termId));
+    workspaceRecovery.update(termId, { timedMessages: [{ id: "draft", at: 100, destination }] });
+    session.flushRecovery();
+    const pane = parseRecovery(store.get(RECOVERY_KEY)!).panes[termId];
+    const saved = pane.agent!;
     expect(saved.sessionId).toBeNull();
     session.stop(termId);
     sent.length = 0;
@@ -744,6 +749,40 @@ describe("Custom agent UI sessions", () => {
     expect(sent.map(rpc).some((message) => message.method === "thread/resume")).toBe(false);
     expect(session.getDraft(termId)).toBe("My first prompt");
     expect(session.readyForScheduledSend(termId)).toBe(true);
+
+    const pending = deliverDueMessageQueues(new Map([[termId, pane.timedMessages!]]), 200, (id, send) => {
+      if (!matchesScheduleDestination(send, session.get(id))) return "paused";
+      return session.submit(id, session.getDraft(id));
+    });
+    await flush();
+    expect(pending.size).toBe(0);
+    const turns = sent.map(rpc).filter(message => message.method === "turn/start");
+    expect(turns).toHaveLength(1);
+    expect(turns[0].params).toMatchObject({ threadId: "fresh-thread", input: [{ type: "text", text: "My first prompt" }] });
+    expect(scheduleDestination(session.get(termId))).toEqual({
+      kind: "agent", agent: "codex", sessionId: "fresh-thread",
+    });
+  });
+
+  test("resuming another Codex conversation disconnects schedules from the blank composer", async () => {
+    const term = "resume-over-draft";
+    await session.start(term, codexLaunch, "H:/project");
+    const early = { at: 100, destination: scheduleDestination(session.get(term)) };
+    await codexHandshake("provisional");
+    const message = { at: 200, text: "First turn", destination: scheduleDestination(session.get(term)) };
+    expect(matchesScheduleDestination(early, session.get(term))).toBeTrue();
+
+    const resuming = session.resume(term, "other-chat");
+    await flush();
+    const request = sent.map(rpc).findLast(frame => frame.method === "thread/resume");
+    feed({ id: request?.id, result: { thread: { id: "other-chat", turns: [] } } });
+    await resuming;
+    expect(session.readyForScheduledSend(term)).toBeTrue();
+    expect(session.get(term)?.sessionId).toBe("other-chat");
+    expect(matchesScheduleDestination(early, session.get(term))).toBeFalse();
+    expect(matchesScheduleDestination(message, session.get(term))).toBeFalse();
+    session.flushRecovery();
+    expect(workspaceRecovery.get(term)?.agent?.draftThreadId).toBeUndefined();
   });
 
   test("a rejected Codex resume cannot release an overdue draft into a fresh thread", async () => {
@@ -2929,6 +2968,34 @@ describe("Custom agent UI sessions", () => {
     } finally {
       session.stop(termId);
       workspaceRecovery.remove(termId);
+    }
+  });
+
+  test("blank Codex schedules survive sleep but cannot follow a different chat in the same pane", async () => {
+    const term = "sleeping-schedules";
+    await session.start(term, codexLaunch, "H:/project");
+    await codexHandshake("temporary");
+    const destination = scheduleDestination(session.get(term));
+    const completion = { targetTermId: "other", targetLabel: "Other", destination };
+    const repeat = { agent: "codex", sessionId: "temporary", remaining: 2, minutes: 5 };
+    const timed = { at: 100, text: "Follow up", repeat, destination };
+
+    expect(session.hibernate(term)).toBeTrue();
+    const saved = workspaceRecovery.get(term)!.agent!;
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.hibernatedState(term))).toBeTrue();
+      expect(matchesScheduleDestination(send, null)).toBeFalse();
+    }
+    await session.start(term, saved.launch, saved.cwd, saved);
+    await codexHandshake("after-sleep");
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.get(term))).toBeTrue();
+    }
+
+    await session.newChat(term);
+    await codexHandshake("different");
+    for (const send of [completion, timed]) {
+      expect(matchesScheduleDestination(send, session.get(term))).toBeFalse();
     }
   });
 

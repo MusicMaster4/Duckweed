@@ -90,6 +90,7 @@ export interface Thread {
   backgroundWait?: boolean;
   at: number;
   sessionId: string | null;
+  draftThreadId?: string;
   scheduled: readonly TimedSend[];
   after: ScheduledSend | null;
   pending: number;

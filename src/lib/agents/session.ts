@@ -290,6 +290,7 @@ function checkpoint(session: Session): void {
     },
     cwd: session.state.cwd,
     sessionId,
+    draftThreadId: session.state.draftThreadId,
     draft: session.draft,
     continuation: session.state.continuation,
     images: session.draftImages,
@@ -563,6 +564,7 @@ export function hibernatedState(termId: string): AgentSessionState | null {
     models: cachedModelsByScope.get(preferenceScope(saved.launch)) ??
       fallbackModels(saved.launch.agent, saved.launch.program),
     sessionId: saved.sessionId,
+    draftThreadId: saved.draftThreadId,
     goal: saved.goal ?? null,
     items: saved.items,
     pending: saved.queued.map((entry) => ({ ...entry.prompt, id: entry.id })),
@@ -1253,6 +1255,9 @@ function emitNow(session: Session, event: AgentEvent): void {
   }
   const backgroundChanged = event.type === "runtime-tasks" &&
     hasBackgroundWork(session.state) !== hasBackgroundWork(next);
+  if (session.state.draftThreadId && session.state.sessionId && next.sessionId !== session.state.sessionId) {
+    next.draftThreadId = undefined;
+  }
   session.state = next;
   if (
     backgroundChanged ||
@@ -1958,6 +1963,10 @@ export async function start(
       // provider switches show choices immediately while starting.
       models: cachedModelsByScope.get(preferenceScope(launch)) ?? fallbackModels(launch.agent, launch.program),
       sessionId: recovery?.sessionId ?? null,
+      // A blank Codex thread gets a different provider id on every cold start.
+      // Keep the local identity across recovery, never across a new chat.
+      draftThreadId: recovery?.draftThreadId ?? (launch.agent === "codex" && !launch.resumeId && !launch.resume
+        ? crypto.randomUUID() : undefined),
       goal: recovery?.goal ?? null,
       items: recovery?.items.map((item) =>
         item.kind === "assistant" || item.kind === "thinking" ? { ...item, streaming: false } : item
@@ -2717,6 +2726,9 @@ async function applyResume(session: Session, sessionId: string, title: string, s
   session.interrupted = false;
   session.userInitiatedTurn = true;
   session.restoring = true;
+  if (session.state.draftThreadId && session.state.sessionId !== sessionId) {
+    session.state = { ...session.state, draftThreadId: undefined };
+  }
   session.launch = { ...session.launch, resumeId: sessionId };
   const failed = () => {
     if (session.disposed || session.reconnecting) return;
@@ -3007,6 +3019,7 @@ export function hibernate(termId: string): boolean {
       },
       cwd: session.state.cwd,
       sessionId,
+      draftThreadId: session.state.draftThreadId,
       draft: session.draft,
       continuation: session.state.continuation,
       images: session.draftImages,

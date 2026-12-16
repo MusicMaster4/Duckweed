@@ -266,7 +266,9 @@ export function ThreadSidebar(props: Props) {
                 const label = row.backgroundWait ? "Waiting for background work (suspension paused)" : status;
                 const description = row.unread ? `${label || "Completed"}, unread` : label;
                 const scheduled = inFilter(row, "Scheduled");
-                const conversation = row.agent ? { agent: row.agent, sessionId: row.sessionId } : null;
+                const conversation = row.agent
+                  ? { agent: row.agent, sessionId: row.sessionId, draftThreadId: row.draftThreadId }
+                  : null;
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
                 // Waiting and failed threads stay in the Inbox until they are answered.

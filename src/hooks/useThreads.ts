@@ -50,6 +50,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       backgroundWait: waitingForBackgroundWork(liveSession),
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
       sessionId: session?.sessionId ?? null,
+      draftThreadId: session?.draftThreadId,
       scheduled: timed.get(term) ?? [],
       after: scheduled.get(term) ?? null,
       pending: session?.pending.length ?? 0,

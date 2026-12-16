@@ -19,6 +19,7 @@ export interface AgentRecovery {
   launch: AgentLaunch;
   cwd: string;
   sessionId: string | null;
+  draftThreadId?: string;
   draft: string;
   continuation?: AgentSessionState["continuation"];
   images: AgentImageAttachment[];

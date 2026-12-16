@@ -588,6 +588,8 @@ export interface AgentSessionState {
   models: AgentModelChoice[];
   /** Provider-side session id, shown so a transcript can be found later. */
   sessionId: string | null;
+  /** Local identity for schedules created before Codex persists the first turn. */
+  draftThreadId?: string;
   /** Long-running objective currently owned by the provider, when known. */
   goal: AgentGoal | null;
   items: AgentItem[];
