@@ -129,6 +129,8 @@ export interface MobileTerminalSnapshot {
   terminalColumns?: number;
   terminalRows?: number;
   unreadOnDesktop: boolean;
+  /** Unread because the user marked it by hand. Replies do not advance to it. */
+  markedUnread?: boolean;
   /** Current terminal completion identity, used to reject stale read receipts. */
   completionSeq: number;
   readCompletionSeq?: number | null;

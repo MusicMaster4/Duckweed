@@ -46,10 +46,15 @@ object WorkspaceFilter {
     fun canSettle(target: ConversationTarget) = inInbox(target) && !needsAction(target.terminal) &&
         !backgroundWait(target.terminal)
 
+    // Marked unread by hand on the phone or on the desktop.
+    fun markedUnread(target: ConversationTarget) = target.markedUnread || target.terminal.markedUnread
+
     fun canMarkUnread(target: ConversationTarget) = !target.unread && !running(target.terminal)
 
     // Snapshot order at send, re-check membership at delivery. A new
-    // completion during the network request must not take focus.
+    // completion during the network request must not take focus. Like the
+    // desktop, advance only to threads never opened: read threads and threads
+    // marked unread by hand are skipped, and with none left the reply closes.
     fun nextInbox(
         items: List<ConversationTarget>,
         current: ConversationTarget,
@@ -58,15 +63,13 @@ object WorkspaceFilter {
         val start = order.indexOf(current.pairId to current.terminal.id)
         if (start == -1) return null
         val visible = items.associateBy { it.pairId to it.terminal.id }
-        var reviewed: ConversationTarget? = null
         for (step in 1 until order.size) {
             val key = order[(start + step) % order.size]
             val candidate = visible[key] ?: continue
             if (candidate.terminal.pendingAction != null || !inInbox(candidate)) continue
-            if (candidate.unread || needsAction(candidate.terminal)) return candidate
-            if (reviewed == null) reviewed = candidate
+            if (candidate.unread && !markedUnread(candidate)) return candidate
         }
-        return reviewed
+        return null
     }
 
     fun conversation(target: ConversationTarget, query: String, filter: ConversationFilter): Boolean {
@@ -86,9 +89,13 @@ object WorkspaceFilter {
     }
 }
 
-internal fun ProjectRow.target(terminal: RemoteTerminal, unreadKeys: Set<Pair<String, String>>) =
-    ConversationTarget(
-        pairId, project.id, project.name, project.color, terminal,
-        (pairId to terminal.id) in unreadKeys, desktopOnline,
-        projectIcon = project.icon, projectPath = project.path, projectBranch = project.branch,
-    )
+internal fun ProjectRow.target(
+    terminal: RemoteTerminal,
+    unreadKeys: Set<Pair<String, String>>,
+    markedKeys: Set<Pair<String, String>> = emptySet(),
+) = ConversationTarget(
+    pairId, project.id, project.name, project.color, terminal,
+    (pairId to terminal.id) in unreadKeys, desktopOnline,
+    projectIcon = project.icon, projectPath = project.path, projectBranch = project.branch,
+    markedUnread = (pairId to terminal.id) in markedKeys,
+)

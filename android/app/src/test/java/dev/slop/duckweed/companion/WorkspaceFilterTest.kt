@@ -83,14 +83,29 @@ class WorkspaceFilterTest {
         assertNull(WorkspaceFilter.nextInbox(emptyList(), target))
     }
 
-    @Test fun replySkipsNewArrivalsAndPrioritizesWorkOverReviewGrace() {
+    @Test fun replySkipsNewArrivalsAndAdvancesOnlyToUnopenedThreads() {
         val grace = target.copy(unread = false, terminal = terminal.copy(id = "read", status = "idle", inbox = true))
         val waiting = target.copy(unread = false, terminal = terminal.copy(id = "waiting"))
+        val fresh = target.copy(terminal = terminal.copy(id = "fresh", status = "idle"))
         val arrived = target.copy(terminal = terminal.copy(id = "new"))
-        val order = listOf(target, grace, waiting).map { it.pairId to it.terminal.id }
-        assertEquals(waiting, WorkspaceFilter.nextInbox(listOf(target, arrived, grace, waiting), target, order))
-        assertEquals(grace, WorkspaceFilter.nextInbox(listOf(arrived, grace), target, order))
+        val order = listOf(target, grace, waiting, fresh).map { it.pairId to it.terminal.id }
+        assertEquals(fresh, WorkspaceFilter.nextInbox(listOf(target, arrived, grace, waiting, fresh), target, order))
+        // Only opened threads remain: the reply closes instead of reopening one.
+        assertNull(WorkspaceFilter.nextInbox(listOf(arrived, grace, waiting), target, order))
         assertNull(WorkspaceFilter.nextInbox(listOf(target, arrived), target, order))
+    }
+
+    @Test fun replySkipsThreadsMarkedUnreadByHandHereOrOnTheDesktop() {
+        val desktopMark = target.copy(terminal = terminal.copy(id = "desktop", status = "idle", markedUnread = true))
+        val phoneMark = target.copy(terminal = terminal.copy(id = "phone", status = "idle"), markedUnread = true)
+        val fresh = target.copy(terminal = terminal.copy(id = "fresh", status = "idle"))
+        val items = listOf(target, desktopMark, phoneMark, fresh)
+        assertEquals(fresh, WorkspaceFilter.nextInbox(items, target))
+        assertNull(WorkspaceFilter.nextInbox(listOf(target, desktopMark, phoneMark), target))
+        val row = ProjectRow("p", RemoteProject("tab", "Duckweed mobile", "", null, null,
+            listOf(terminal.copy(id = "phone"))), true)
+        assertTrue(row.target(row.project.terminals[0], setOf("p" to "phone"), setOf("p" to "phone")).markedUnread)
+        assertFalse(row.target(row.project.terminals[0], setOf("p" to "phone")).markedUnread)
     }
 
     @Test fun filterPreferencesSurviveRestartAndUnknownVersions() {

@@ -1508,6 +1508,7 @@ export default function App() {
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
               unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
+              markedUnread: markedUnread.current.has(node.term) || undefined,
               completionSeq: mobileCompletionSeqs.current.get(node.term) ?? 0,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
               experience,

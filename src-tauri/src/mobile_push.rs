@@ -183,6 +183,9 @@ pub struct WorkspaceTerminal {
     pub terminal_rows: Option<u16>,
     #[serde(default)]
     pub unread_on_desktop: bool,
+    /// Unread because the user marked it by hand. Replies do not advance to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marked_unread: bool,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2520,6 +2523,9 @@ mod tests {
                     "id": "term", "title": "Thread", "shell": "sh", "status": "idle",
                     "pinned": true, "inbox": true, "unreadOnDesktop": false, "backgroundWait": true
                 }, {
+                    "id": "marked", "title": "Marked", "shell": "sh", "status": "idle",
+                    "unreadOnDesktop": true, "markedUnread": true
+                }, {
                     "id": "other", "title": "Other", "shell": "sh", "status": "idle"
                 }]
             }]
@@ -2534,7 +2540,9 @@ mod tests {
         assert_eq!(project["terminals"][0]["pinned"], true);
         assert_eq!(project["terminals"][0]["unreadOnDesktop"], false);
         assert_eq!(project["terminals"][0]["backgroundWait"], true);
-        assert!(project["terminals"][1].get("backgroundWait").is_none());
+        assert!(project["terminals"][0].get("markedUnread").is_none());
+        assert_eq!(project["terminals"][1]["markedUnread"], true);
+        assert!(project["terminals"][2].get("backgroundWait").is_none());
     }
 
     #[test]

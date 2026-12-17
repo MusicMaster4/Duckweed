@@ -1688,8 +1688,9 @@ class MainActivity : AppCompatActivity() {
         projectsEmpty.visibility = if (visibleRows.isEmpty()) View.VISIBLE else View.GONE
         // Keep the same group order across status updates. An arriving result
         // must never change the selected conversation or move a row mid-tap.
+        val markedKeys = manualUnreadMarks().mapTo(mutableSetOf()) { it.key }
         val targets = ordered.flatMap { row ->
-            row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys) }
+            row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys, markedKeys) }
         }
         val filterButtons = findViewById<LinearLayout>(R.id.conversation_filters)
         showFilterCount(filterButtons, ConversationFilter.INBOX, targets.count(WorkspaceFilter::inInbox))

@@ -216,6 +216,7 @@ object Crypto {
                     pinned = terminal.optBoolean("pinned"),
                     inbox = if (terminal.isNull("inbox")) null else terminal.optBoolean("inbox"),
                     backgroundWait = terminal.optBoolean("backgroundWait"),
+                    markedUnread = terminal.optBoolean("markedUnread"),
                     completionSeq = terminal.optLong("completionSeq"),
                     readCompletionSeq = if (terminal.isNull("readCompletionSeq")) null else terminal.optLong("readCompletionSeq"),
                     commands = (0 until commandsJson.length()).mapNotNull { commandIndex ->
