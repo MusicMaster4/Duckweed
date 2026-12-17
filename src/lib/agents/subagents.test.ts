@@ -2,20 +2,12 @@ import { describe, expect, test } from "bun:test";
 
 import type { AgentItem, ToolItem } from "./types";
 import {
-  absorbedSubagentCallIds,
-  isAbsorbedSubagentTool,
-  rosterAnchorItemIds,
   rosterForAnchor,
   runningSubagentCount,
   subagentComposerCopy,
   subagentElapsedLabel,
-  subagentFleetIsComplete,
   subagentFleetStatusLabel,
   subagentPeekTools,
-  subagentPinLabel,
-  subagentPinShouldShow,
-  subagentPresenceNeeded,
-  subagentRosterNodeInView,
   subagentResultLine,
   subagentRoleMark,
   subagentRosters,
@@ -204,42 +196,13 @@ describe("subagent rosters and timeline absorption", () => {
     ]);
   });
 
-  test("absorbs every roster task so the parent timeline does not also render cards", () => {
+  test("resolves the roster for an anchor item id", () => {
     const rosters = subagentRosters(items);
-    const absorbed = absorbedSubagentCallIds(rosters);
-    const anchors = rosterAnchorItemIds(rosters);
-
-    expect([...absorbed]).toEqual([
-      "old-explore",
-      "old-tests",
-      "research",
-      "layout",
-    ]);
-    expect([...anchors]).toEqual(["tool-old-explore", "tool-research"]);
     expect(rosterForAnchor(rosters, "tool-research")?.subagents).toHaveLength(2);
-    expect(isAbsorbedSubagentTool(items[5]!, absorbed)).toBe(true);
-    expect(
-      isAbsorbedSubagentTool(
-        {
-          kind: "tool",
-          id: "read-1",
-          at: 7,
-          callId: "read-1",
-          name: "read",
-          tool: "read",
-          title: "Read source",
-          status: "done",
-          command: null,
-          output: "",
-          changes: [],
-        },
-        absorbed,
-      ),
-    ).toBe(false);
   });
 });
 
-describe("subagent pin and transcript lifetime", () => {
+describe("subagent transcript lifetime", () => {
   test("treats a completed idle roster as a transcript object rather than TTL-retiring it", () => {
     const user: AgentItem = {
       kind: "user",
@@ -252,47 +215,9 @@ describe("subagent pin and transcript lifetime", () => {
       task("one", "done"),
       task("two", "error"),
     ];
-    const completed = subagentsForTurn(completedItems);
 
-    expect(subagentFleetIsComplete(completed, "idle")).toBe(true);
-    expect(subagentPresenceNeeded(completed, "idle")).toBe(false);
     expect(subagentRosters(completedItems)).toHaveLength(1);
     expect(subagentRosters(completedItems)[0]?.subagents).toHaveLength(2);
-  });
-
-  test("hides the pin when the roster is in view and shows a single line when it is not", () => {
-    const running = subagentsForTurn([
-      { kind: "user", id: "user", at: 1, text: "Inspect" },
-      task("one", "running", {
-        subagent: { label: "Explore parser", activity: "Reading claude.ts" },
-      }),
-      task("two", "done"),
-    ]);
-    const completed = running.map((subagent) => ({
-      ...subagent,
-      status: "done" as const,
-    }));
-
-    expect(subagentPinShouldShow(true, running, "working")).toBe(false);
-    expect(subagentPinShouldShow(false, running, "working")).toBe(true);
-    expect(subagentPinShouldShow(false, completed, "working")).toBe(true);
-    expect(subagentPinShouldShow(false, completed, "idle")).toBe(false);
-    expect(subagentPinLabel(running)).toBe(
-      "1 running · Explore parser · Reading claude.ts",
-    );
-  });
-
-  test("treats a missing roster node as off-screen so the pin can still show", () => {
-    const running = subagentsForTurn([
-      { kind: "user", id: "user", at: 1, text: "Inspect" },
-      task("one", "running"),
-    ]);
-
-    expect(subagentRosterNodeInView(null, true)).toBe(false);
-    expect(subagentRosterNodeInView(null, false)).toBe(false);
-    expect(
-      subagentPinShouldShow(subagentRosterNodeInView(null, true), running, "working"),
-    ).toBe(true);
   });
 });
 

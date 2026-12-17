@@ -154,38 +154,6 @@ const CLAUDEX_MODELS: AgentModelChoice[] = [
   { id: "or/selected", label: "OpenRouter (selected)", efforts: CLAUDE_EFFORTS },
 ];
 
-/** Friendly labels for Claude model ids that arrive from init / settings. */
-export function claudeModelLabel(id: string): string {
-  const lower = id.toLowerCase();
-  const exact = CLAUDE_MODELS.find((model) => model.id.toLowerCase() === lower);
-  if (exact) return exact.label;
-  const claudex = CLAUDEX_MODELS.find((model) => model.id.toLowerCase() === lower);
-  if (claudex) return claudex.label;
-  // Full ids from system/init carry the real version, unlike their aliases.
-  if (/^claude-[a-z]+(?:-[a-z]+)*-\d/.test(lower)) {
-    return shortModelLabel(id).replace(" (1M)", " (1M context)");
-  }
-  if (lower === "gpt-5.6-sol" || lower === "gpt-5.6") return "GPT-5.6 Sol";
-  if (lower === "grok-4.5") return "Grok 4.5 (Grok Build)";
-  if (lower === "or/selected") return "OpenRouter (selected)";
-  return id;
-}
-
-/** Map a full Claude model id onto the short alias the picker uses. */
-export function claudeModelAlias(id: string): string {
-  const lower = id.toLowerCase();
-  if (lower === "default" || lower === "best" || lower === "opusplan") return lower;
-  const oneM = lower.includes("[1m]") || lower.includes("1m");
-  const version = /^claude-([a-z]+(?:-[a-z]+)*)-\d/.exec(lower);
-  if (version) return version[1] + (oneM ? "[1m]" : "");
-  if (lower.includes("fable")) return oneM ? "fable[1m]" : "fable";
-  if (lower.includes("opus") && lower.includes("plan")) return "opusplan";
-  if (lower.includes("opus")) return oneM ? "opus[1m]" : "opus";
-  if (lower.includes("sonnet")) return oneM ? "sonnet[1m]" : "sonnet";
-  if (lower.includes("haiku")) return "haiku";
-  return id;
-}
-
 /**
  * Seed models/efforts when the protocol has not (yet) sent any. Live lists
  * from the adapter replace these entirely — see session events.

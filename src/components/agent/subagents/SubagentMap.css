@@ -84,7 +84,10 @@
   overflow: auto;
   overscroll-behavior: contain;
   min-height: 0;
+  cursor: grab;
 }
+.map-viewport[data-panning=true] { cursor: grabbing; user-select: none; }
+.map-viewport[data-panning=true] :is(.map-node, .map-link) { cursor: grabbing; }
 .map-bounds { margin: auto; flex: none; overflow: clip; }
 .map-plane { position: relative; transform-origin: 0 0; }
 .map-lines { position: absolute; inset: 0; overflow: visible; }
@@ -150,9 +153,16 @@
   line-height: 1.22;
   color: var(--text);
   font-weight: 520;
-  background: var(--bg);
-  padding: 2px 5px;
+  pointer-events: none;
+}
+/* The backdrop hugs each wrapped line and lets wires show through faintly. */
+.map-name > span {
+  pointer-events: auto;
+  padding: 1px 5px;
   border-radius: 5px;
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .map-node[aria-pressed=true] .map-name { color: var(--node-color); }
 .map-avatar i {

@@ -67,7 +67,6 @@
     </LinearLayout>
 
     <FrameLayout
-        android:id="@+id/page_container"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
@@ -170,7 +169,6 @@
                     android:paddingBottom="24dp">
 
                     <dev.slop.duckweed.companion.DuckAsciiView
-                        android:id="@+id/empty_ascii"
                         android:layout_width="match_parent"
                         android:layout_height="0dp"
                         android:layout_weight="1"
@@ -378,7 +376,6 @@
             android:visibility="gone">
 
             <LinearLayout
-                android:id="@+id/settings_content"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
@@ -404,7 +401,6 @@
                     android:textSize="13sp" />
 
                 <dev.slop.duckweed.companion.AgentAsciiView
-                    android:id="@+id/connection_ascii"
                     android:layout_width="match_parent"
                     android:layout_height="120dp"
                     android:layout_marginTop="12dp"
@@ -589,18 +585,8 @@
                     android:text="Agent, project, and response data are encrypted end to end."
                     android:textColor="@color/duckweed_text_faint"
                     android:textSize="12sp" />
-            </LinearLayout>
-        </ScrollView>
 
-        <ScrollView
-            android:id="@+id/updates_page"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:id="@+id/update_content"
+                <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
@@ -626,7 +612,6 @@
                     android:textSize="13sp" />
 
                 <dev.slop.duckweed.companion.AgentAsciiView
-                    android:id="@+id/update_ascii"
                     android:layout_width="match_parent"
                     android:layout_height="120dp"
                     android:layout_marginTop="12dp"
@@ -760,6 +745,7 @@
                     android:text="@string/usage_limits_empty"
                     android:textColor="@color/duckweed_text_faint"
                     android:textSize="12sp" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
@@ -945,6 +931,14 @@
                 android:accessibilityLiveRegion="polite" android:textColor="@color/duckweed_error"
                 android:visibility="gone" />
 
+            <TextView android:id="@+id/conversation_background_notice"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"
+                android:drawableStart="@drawable/ic_background_wait" android:drawablePadding="8dp"
+                android:gravity="center_vertical" android:accessibilityLiveRegion="polite"
+                android:text="Waiting for background work. The reply is ready, but a process the agent started is still running."
+                android:visibility="gone" />
+
             <TextView android:id="@+id/conversation_schedule_notice"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"
@@ -954,7 +948,6 @@
                  reduces the window, conversation content gives up height first
                  instead of pushing the text field below the keyboard. -->
             <LinearLayout
-                android:id="@+id/conversation_content"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
@@ -1215,7 +1208,6 @@
                             android:textSize="12sp" />
 
                         <TextView
-                            android:id="@+id/conversation_attachment_meta"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
@@ -1364,7 +1356,6 @@
         android:paddingBottom="0dp">
 
         <LinearLayout
-            android:id="@+id/bottom_nav_pill"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="@drawable/nav_bar"

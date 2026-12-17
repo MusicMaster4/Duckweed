@@ -193,6 +193,24 @@ export function mobileTerminalStatus(
 }
 
 /**
+ * Mirror the desktop Inbox for the phone. A finished reply whose background
+ * process is still running stays in Running unless Settings sends it to the
+ * Inbox, exactly like the desktop sidebar.
+ */
+export function mobileInboxMembership(thread: {
+  status: MobileTerminalSnapshot["status"];
+  backgroundWait: boolean;
+  unread: boolean;
+  reviewed: boolean;
+  backgroundWaitInInbox: boolean;
+}): boolean {
+  if (thread.status === "waiting" || thread.status === "error") return true;
+  if (thread.status === "working" || thread.status === "starting") return false;
+  if (thread.backgroundWait && thread.status !== "exited") return thread.backgroundWaitInInbox;
+  return thread.unread || thread.reviewed;
+}
+
+/**
  * Flatten the provider's live transcript chrome into a compact phone-friendly
  * activity feed. Final assistant prose stays in `conversation`; this list is
  * only the step-by-step work that used to be visible on desktop alone.

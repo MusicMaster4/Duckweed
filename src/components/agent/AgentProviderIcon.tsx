@@ -4,14 +4,13 @@ import type { AgentId } from "../../lib/agents/types";
 interface Props {
   agent: AgentId;
   program?: string;
-  className?: string;
 }
 
-export function AgentProviderIcon({ agent, program, className = "" }: Props) {
+export function AgentProviderIcon({ agent, program }: Props) {
   const color = agentPresentation(agent, program ?? agent).accent;
   const classes = `agent-provider-icon is-${agent}${
     program === "claudex" ? " is-claudex" : ""
-  }${className ? ` ${className}` : ""}`;
+  }`;
 
   if (agent === "claude") {
     return (

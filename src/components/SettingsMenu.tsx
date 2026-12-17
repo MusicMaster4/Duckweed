@@ -46,6 +46,8 @@ interface Props {
   advanceAfterSend: boolean;
   /** Minutes a read thread stays in the Inbox after you leave it. */
   inboxReviewMinutes: number;
+  /** Show threads waiting on background work in the Inbox instead of Running. */
+  backgroundWaitInInbox: boolean;
   /** Close threads where nothing was sent after this many idle days. */
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
@@ -76,6 +78,7 @@ interface Props {
   onAgentFollowupMode: (mode: AgentFollowupMode) => void;
   onToggleAdvanceAfterSend: () => void;
   onInboxReviewMinutes: (minutes: number) => void;
+  onToggleBackgroundWaitInInbox: () => void;
   onToggleCloseUnusedThreads: () => void;
   onUnusedThreadDays: (days: number) => void;
   onToggleSleepIdleThreads: () => void;
@@ -201,6 +204,7 @@ export function SettingsMenu({
   agentFollowupMode,
   advanceAfterSend,
   inboxReviewMinutes,
+  backgroundWaitInInbox,
   closeUnusedThreads,
   unusedThreadDays,
   sleepIdleThreads,
@@ -227,6 +231,7 @@ export function SettingsMenu({
   onAgentFollowupMode,
   onToggleAdvanceAfterSend,
   onInboxReviewMinutes,
+  onToggleBackgroundWaitInInbox,
   onToggleCloseUnusedThreads,
   onUnusedThreadDays,
   onToggleSleepIdleThreads,
@@ -298,6 +303,9 @@ export function SettingsMenu({
   const inboxReviewHit = matches(
     "inbox read threads stay minutes timer remove leave review window pie countdown",
   );
+  const backgroundWaitHit = matches(
+    "background work process waiting running inbox triangle threads still running reply ready",
+  );
   const unusedThreadsHit = matches(
     "close unused threads automatically empty idle days never sent message cleanup inactive",
   );
@@ -329,7 +337,7 @@ export function SettingsMenu({
   const showAgents =
     (section === "General" || section === "Agents" || searching) &&
     (agentUiHit || AGENT_IDS.some(agentUiAgentHit) || capacityReplyHit || automaticApprovalHit ||
-      advanceAfterSendHit || inboxReviewHit || unusedThreadsHit || sleepIdleHit ||
+      advanceAfterSendHit || inboxReviewHit || backgroundWaitHit || unusedThreadsHit || sleepIdleHit ||
       matches(
         "active turn messages follow-up queue steer send now alt shift enter agent delivery",
       ) ||
@@ -806,6 +814,24 @@ export function SettingsMenu({
                     </button>
                   </div>
                 </div>
+              )}
+              {backgroundWaitHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={backgroundWaitInInbox}
+                  onClick={onToggleBackgroundWaitInInbox}
+                >
+                  <span className="settings-copy">
+                    <strong>Show background work in Inbox</strong>
+                    <span>
+                      {backgroundWaitInInbox
+                        ? "Threads whose reply is ready while background work still runs go to the Inbox"
+                        : "Threads whose reply is ready while background work still runs stay in Running"}
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={backgroundWaitInInbox} />
+                </button>
               )}
               {unusedThreadsHit && (
                 <button

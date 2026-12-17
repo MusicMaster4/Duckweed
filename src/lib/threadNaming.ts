@@ -1,18 +1,12 @@
 import type { CompletionRequest } from "./openrouter";
 
 // Pure half of automatic thread names: what is asked of the model and how its
-// answer is accepted. Kept free of IPC so the same code runs in tests and in
-// scripts/thread-naming-eval.ts against the live model.
+// answer is accepted.
 
 export const THREAD_TITLE_MODEL = "openai/gpt-6-luna";
-// Chosen with scripts/thread-naming-eval.ts: the lowest effort whose raw
-// answers were already exact names for every prompt in the set.
 export const THREAD_TITLE_EFFORT: CompletionRequest["effort"] = "none";
 export const THREAD_TITLE_MAX_TOKENS = 32;
 
-/** A name within these limits needs no repair. */
-export const THREAD_TITLE_WORDS = 6;
-export const THREAD_TITLE_CHARS = 45;
 // Ask for a little less to leave room for an extra word.
 const ASKED_WORDS = 5;
 const ASKED_CHARS = 40;
@@ -66,19 +60,6 @@ export function threadTitleRequest(prompt: string): CompletionRequest | null {
 const WRAPPERS = /^["'`*_~‘’“”«»\s]+|["'`*_~‘’“”«»\s]+$/g;
 // A name cut at the limit must not end on a connector.
 const DANGLING = /\s+(?:a|an|and|as|at|by|for|from|in|of|on|or|the|to|with|ao|com|da|das|de|del|do|dos|e|el|em|en|la|las|los|na|no|o|os|para|por|que|un|una|um|uma|y)$/i;
-
-/**
- * True when the raw answer is already exactly a thread name within the limits
- * the model was given, ignoring only surrounding whitespace. The live
- * evaluation uses this to choose the cheapest reasoning effort that needs no
- * repair at all.
- */
-export function isExactThreadTitle(raw: string): boolean {
-  const name = raw.trim();
-  const words = name.split(" ").length;
-  return cleanThreadTitle(raw) === name && words >= 2 && words <= THREAD_TITLE_WORDS &&
-    name.length <= THREAD_TITLE_CHARS;
-}
 
 /** The name to show, or null when the answer cannot be trusted as one. */
 export function cleanThreadTitle(raw: string): string | null {

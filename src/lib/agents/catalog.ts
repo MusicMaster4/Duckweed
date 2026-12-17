@@ -310,9 +310,6 @@ export function agentSpawnEnv(env: Record<string, string>): Record<string, strin
   return Object.keys(env).length ? { ...env } : null;
 }
 
-/** Every executable name the launch parser recognises. */
-export const AGENT_BINARIES: string[] = AGENT_IDS.flatMap((id) => AGENTS[id].binaries);
-
 /**
  * How the custom UI brands a session in the header / empty state.
  *

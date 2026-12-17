@@ -57,16 +57,6 @@ export function isControlChord(event: { ctrlKey: boolean; metaKey: boolean }): b
   return event.ctrlKey && !event.metaKey;
 }
 
-/**
- * Primary app modifier: Command on Apple platforms, Control elsewhere.
- * Accepts either key when the platform is not Apple so WebView quirks still
- * reach app shortcuts.
- */
-export function isAppModifier(event: { ctrlKey: boolean; metaKey: boolean }, apple: boolean = isApplePlatform()): boolean {
-  if (apple) return event.metaKey || event.ctrlKey;
-  return event.ctrlKey || event.metaKey;
-}
-
 /** True for the F11 key, including auto-repeat. `code` covers odd layouts. */
 export function isFullscreenKey(event: { key: string; code?: string }): boolean {
   return event.key === "F11" || event.code === "F11";

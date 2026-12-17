@@ -132,7 +132,7 @@ object PendingMobileActionPolicy {
     }
 }
 
-class PendingMobileActionStore(private val context: Context) {
+class PendingMobileActionStore(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     private var cachedRaw: String? = null
     private var cachedActions: List<PendingMobileAction> = emptyList()

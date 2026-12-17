@@ -262,13 +262,6 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** `opencode/claude-sonnet-4` → provider and model, for the identity chips. */
-export function splitModel(model: string | null): { provider: string | null; name: string | null } {
-  if (!model) return { provider: null, name: null };
-  const slash = model.lastIndexOf("/");
-  if (slash <= 0) return { provider: null, name: model };
-  return { provider: model.slice(0, slash), name: model.slice(slash + 1) };
-}
 
 export function basename(path: string): string {
   const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);

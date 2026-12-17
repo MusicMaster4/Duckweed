@@ -161,6 +161,8 @@ class WorkspaceStore(private val context: Context) {
                         .put("unreadOnDesktop", terminal.unreadOnDesktop)
                         .put("pinned", terminal.pinned)
                         .put("inbox", terminal.inbox)
+                        .put("backgroundWait", terminal.backgroundWait)
+                        .put("markedUnread", terminal.markedUnread)
                         .put("completionSeq", terminal.completionSeq)
                         .put("readCompletionSeq", terminal.readCompletionSeq)
                         .put("commands", commands)
@@ -247,89 +249,7 @@ class WorkspaceStore(private val context: Context) {
             WorkspaceSnapshot(
                 pairId = json.getString("pairId"),
                 updatedAt = json.getLong("updatedAt"),
-                projects = (0 until projectsJson.length()).map { projectIndex ->
-                    val project = projectsJson.getJSONObject(projectIndex)
-                    val terminalsJson = project.optJSONArray("terminals") ?: JSONArray()
-                    RemoteProject(
-                        id = project.getString("id"),
-                        name = project.optString("name", "Project"),
-                        path = project.optString("path"),
-                        branch = if (project.isNull("branch")) null else project.optString("branch").takeIf { it.isNotBlank() },
-                        color = if (project.isNull("color")) null else project.optString("color").takeIf { it.isNotBlank() },
-                        icon = if (project.isNull("icon")) null else project.optString("icon").takeIf { it.isNotBlank() },
-                        pinned = project.optBoolean("pinned"),
-                        available = if (project.isNull("available")) null else project.optBoolean("available"),
-                        terminals = (0 until terminalsJson.length()).map { terminalIndex ->
-                            val terminal = terminalsJson.getJSONObject(terminalIndex)
-                            val conversationJson = terminal.optJSONArray("conversation") ?: JSONArray()
-                            val commandsJson = terminal.optJSONArray("commands") ?: JSONArray()
-                            val activityJson = terminal.optJSONArray("activity") ?: JSONArray()
-                            val permissionJson = terminal.optJSONObject("permission")
-                            val experienceJson = terminal.optJSONObject("experience")
-                            val agent = if (terminal.isNull("agent")) null else {
-                                terminal.optString("agent").takeIf { it.isNotBlank() }
-                            }
-                            val terminalOutput = if (terminal.isNull("terminalOutput")) null else {
-                                terminal.optString("terminalOutput").takeIf { it.isNotBlank() }
-                            }
-                            val mode = terminal.optString("mode").takeIf {
-                                it == "terminal" || it == "conversation"
-                            } ?: if (terminalOutput != null || agent == null) "terminal" else "conversation"
-                            RemoteTerminal(
-                                id = terminal.getString("id"),
-                                title = terminal.optString("title", "Terminal"),
-                                shell = terminal.optString("shell", "Terminal"),
-                                agent = agent,
-                                model = if (terminal.isNull("model")) null else terminal.optString("model").takeIf { it.isNotBlank() },
-                                status = terminal.optString("status", "idle"),
-                                mode = mode,
-                                terminalColumns = terminal.optInt("terminalColumns").takeIf { it > 0 },
-                                terminalRows = terminal.optInt("terminalRows").takeIf { it > 0 },
-                                unreadOnDesktop = if (terminal.has("unreadOnDesktop") && !terminal.isNull("unreadOnDesktop")) {
-                                    terminal.optBoolean("unreadOnDesktop")
-                                } else {
-                                    null
-                                },
-                                pinned = terminal.optBoolean("pinned"),
-                                inbox = if (terminal.isNull("inbox")) null else terminal.optBoolean("inbox"),
-                                completionSeq = terminal.optLong("completionSeq"),
-                                readCompletionSeq = if (terminal.isNull("readCompletionSeq")) null else terminal.optLong("readCompletionSeq"),
-                                commands = (0 until commandsJson.length()).mapNotNull { commandIndex ->
-                                    val command = commandsJson.optJSONObject(commandIndex) ?: return@mapNotNull null
-                                    SlashCommandJson.read(command)
-                                },
-                                activity = parseAgentActivities(activityJson, json.optLong("updatedAt")),
-                                conversation = (0 until conversationJson.length()).mapNotNull { messageIndex ->
-                                    val message = conversationJson.optJSONObject(messageIndex) ?: return@mapNotNull null
-                                    val role = message.optString("role")
-                                    val text = message.optString("text").trim()
-                                    if ((role != "user" && role != "assistant") || text.isEmpty()) {
-                                        return@mapNotNull null
-                                    }
-                                    RemoteConversationMessage(
-                                        id = message.optString("id", "remote-$messageIndex"),
-                                        sentAt = message.optLong("sentAt", json.optLong("updatedAt")),
-                                        role = role,
-                                        text = text,
-                                        streaming = message.optBoolean("streaming", false),
-                                    )
-                                },
-                                permission = parseRemotePermission(permissionJson),
-                                terminalOutput = terminalOutput,
-                                experience = experienceJson?.toString(),
-                                experienceAgent = experienceJson?.optString("agent")?.takeIf { it.isNotBlank() && it != "null" },
-                                experienceSessionId = experienceJson?.optString("sessionId")?.takeIf { it.isNotBlank() && it != "null" },
-                                experienceEpoch = experienceJson?.optString("conversationEpoch")?.takeIf { it.isNotBlank() && it != "null" },
-                                experienceEffort = experienceJson?.optString("effort")?.takeIf { it.isNotBlank() && it != "null" },
-                                experienceNextEffort = experienceJson?.optString("nextEffort")?.takeIf { it.isNotBlank() && it != "null" },
-                                history = terminal.optJSONArray("history")?.toString(),
-                                historyError = terminal.optString("historyError").takeIf { it.isNotBlank() && it != "null" },
-                                historyRequestId = terminal.optString("historyRequestId").takeIf { it.isNotBlank() && it != "null" },
-                                scheduled = terminal.optJSONObject("scheduled")?.toString(),
-                            )
-                        },
-                    )
-                },
+                projects = Crypto.parseRemoteProjects(projectsJson, json.optLong("updatedAt")),
                 usageLimits = UsageLimitsJson.parse(json.optJSONArray("usageLimits")),
                 rejectedCommands = Crypto.parseRejectedCommands(json.getString("pairId"), json),
                 presenceAt = if (json.has("presenceAt") && !json.isNull("presenceAt")) {

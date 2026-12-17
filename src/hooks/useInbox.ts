@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { readStoredValue, saveDurably } from "../lib/durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "../lib/durableStorage";
 import { inboxRowsToSave, restoreInbox, updateReviews, type InboxReviews } from "../lib/inbox";
 
 const key = "duckweed:inbox:v1";
@@ -18,6 +18,7 @@ export function useInbox(active: string | null, terms: readonly string[], review
   const mobileCompletionSeqs = useRef(initial.completionSeqs);
   const readCompletionSeqsRef = useRef(initial.readSeqs);
   const attention = useRef(initial.attention);
+  const markedUnread = useRef(initial.marked);
   const order = useRef<readonly string[] | null>(null);
   const [reviews, setReviews] = useState<InboxReviews>(initial.reviews);
   const review = useCallback((term: string) => {
@@ -60,19 +61,19 @@ export function useInbox(active: string | null, terms: readonly string[], review
     const rows = inboxRowsToSave(terms, {
       unread: unreadTermIdsRef.current, reviews,
       completionSeqs: mobileCompletionSeqs.current, readSeqs: readCompletionSeqsRef.current,
-      attention: attention.current,
+      attention: attention.current, marked: markedUnread.current,
     }, savedAt, reviewMs);
     const serialized = JSON.stringify(rows);
     if (serialized === previous.current) return;
     previous.current = serialized;
     const raw = JSON.stringify({ savedAt, rows });
-    try { localStorage.setItem(key, raw); } catch { /* Use the native mirror. */ }
+    try { localStorage.setItem(localStorageKey(key), raw); } catch { /* Use the native mirror. */ }
     saveDurably(key, raw);
   }, [terms, reviews, reviewMs]);
 
   useEffect(checkpointInbox, [checkpointInbox, unreadTermIds]);
   return {
     reviews, review, dismiss, order, unreadTermIds, unreadTermIdsRef, updateUnread,
-    mobileCompletionSeqs, readCompletionSeqsRef, attention, checkpointInbox,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention, markedUnread, checkpointInbox,
   };
 }

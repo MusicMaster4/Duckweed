@@ -5,7 +5,6 @@ import {
   subagentElapsedLabel,
   subagentFleetStatusLabel,
   subagentPeekTools,
-  subagentPinLabel,
   subagentResultLine,
   subagentRoleMark,
   subagentStatusLabel,
@@ -207,35 +206,4 @@ export function SubagentBoardForActivities({
   if (!rosterAnchorId) return null;
   const board = <SubagentBoardAnchor itemId={rosterAnchorId} />;
   return wrap ? wrap(board) : board;
-}
-
-export function SubagentPin({
-  agent,
-  subagents,
-  onPeek,
-}: {
-  agent: AgentId;
-  subagents: SubagentSummary[];
-  onPeek: (callId: string) => void;
-}) {
-  if (!subagents.length) return null;
-  const live =
-    subagents.find((subagent) => subagent.status === "running") ??
-    subagents.find((subagent) => subagent.status === "pending") ??
-    subagents[0];
-  const label = subagentPinLabel(subagents);
-
-  return (
-    <button
-      type="button"
-      className={`agent-sub-pin agent-sub--${agent}`}
-      onClick={() => onPeek(live.callId)}
-      aria-label={`Subagents: ${label}`}
-    >
-      <span className={`agent-sub-mark is-${live.status}`} aria-hidden="true">
-        {live.status === "done" ? "✓" : live.status === "error" ? "×" : subagentRoleMark(live)}
-      </span>
-      <span className="agent-sub-pin-copy">{label}</span>
-    </button>
-  );
 }

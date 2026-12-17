@@ -41,7 +41,6 @@
 
 .agent-sub-board-head strong {
   color: var(--agent-sub-accent);
-  font-size: 9px;
   font-weight: 650;
   letter-spacing: 0.65px;
   text-transform: uppercase;
@@ -56,7 +55,7 @@
 .agent-sub-board-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -77,9 +76,10 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
-  padding: 5px 6px;
+  padding: 7px 8px;
   border-radius: 7px;
   text-align: left;
+  min-height: 38px;
 }
 
 .agent-sub-row-main:hover,
@@ -105,24 +105,20 @@
   font-weight: 650;
 }
 
-.is-pending > .agent-sub-row-main > .agent-sub-mark,
-.agent-sub-pin.is-pending .agent-sub-mark {
+.is-pending > .agent-sub-row-main > .agent-sub-mark {
   background: transparent;
 }
 
-.is-running > .agent-sub-row-main > .agent-sub-mark,
-.agent-sub-pin .agent-sub-mark.is-running {
+.is-running > .agent-sub-row-main > .agent-sub-mark {
   background: color-mix(in srgb, var(--agent-sub-accent) 18%, transparent);
 }
 
-.is-done > .agent-sub-row-main > .agent-sub-mark,
-.agent-sub-pin .agent-sub-mark.is-done {
+.is-done > .agent-sub-row-main > .agent-sub-mark {
   border-color: var(--sage, #82c98a);
   color: var(--sage, #82c98a);
 }
 
-.is-error > .agent-sub-row-main > .agent-sub-mark,
-.agent-sub-pin .agent-sub-mark.is-error {
+.is-error > .agent-sub-row-main > .agent-sub-mark {
   border-color: var(--rose);
   color: var(--rose);
 }
@@ -163,7 +159,6 @@
 .agent-sub-row-elapsed {
   flex: none;
   color: var(--text-faint);
-  font-size: 8.5px;
   font-weight: 600;
   letter-spacing: 0.3px;
   text-transform: uppercase;
@@ -238,36 +233,6 @@
 
 .agent-sub-board-more {
   margin: 5px 6px 0;
-}
-
-.agent-sub-pin {
-  --agent-sub-accent: var(--agent-accent);
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 6px 14px 7px;
-  border: 0;
-  border-top: 1px solid var(--border);
-  background: var(--bg-pane);
-  text-align: left;
-  box-sizing: border-box;
-}
-
-.agent-sub-pin:hover,
-.agent-sub-pin:focus-visible {
-  background: color-mix(in srgb, var(--agent-sub-accent) 6%, var(--bg-pane));
-}
-
-.agent-sub-pin-copy {
-  overflow: hidden;
-  min-width: 0;
-  color: var(--text-dim);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .agent-sub-focus {
@@ -451,22 +416,6 @@
   line-height: 1.45;
 }
 
-.agent-sub-output {
-  overflow: auto;
-  margin: 0;
-  padding: 9px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  color: var(--text-dim);
-  background: rgba(0, 0, 0, 0.2);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: text;
-}
-
 .agent-sub-changes {
   display: flex;
   flex-direction: column;
@@ -554,9 +503,7 @@
   width: 278px;
 }
 
-.agent-surface.has-subagent-navigator > .agent-body,
-.agent-preview-surface.has-subagent-navigator > .agent-scroll,
-.agent-preview-surface.has-subagent-navigator > .agent-composer-shell {
+.agent-surface.has-subagent-navigator > .agent-body {
   margin-right: 278px;
 }
 
@@ -888,10 +835,6 @@
   overscroll-behavior: contain;
 }
 
-.agent-sub-pane-scroll > .agent-timeline {
-  width: 100%;
-}
-
 .agent-sub-focus.is-compact {
   width: 100%;
   padding: 8px 9px 14px;
@@ -904,9 +847,7 @@
 }
 
 @container agent-pane (max-width: 760px) {
-  .agent-surface.has-subagent-navigator > .agent-body,
-  .agent-preview-surface.has-subagent-navigator > .agent-scroll,
-  .agent-preview-surface.has-subagent-navigator > .agent-composer-shell {
+  .agent-surface.has-subagent-navigator > .agent-body {
     margin-right: 0;
   }
 
@@ -951,10 +892,6 @@
   font-size: 9.5px;
 }
 
-.agent-sub-board-list {
-  gap: 5px;
-}
-
 .agent-sub-row {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.055);
@@ -983,11 +920,6 @@
   border-color: color-mix(in srgb, var(--agent-sub-accent) 26%, var(--border));
   background: color-mix(in srgb, var(--agent-sub-accent) 5%, rgba(255, 255, 255, 0.024));
   transform: translateY(-1px);
-}
-
-.agent-sub-row-main {
-  min-height: 38px;
-  padding: 7px 8px;
 }
 
 .agent-sub-row-status,

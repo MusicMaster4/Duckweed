@@ -67,7 +67,7 @@
   }
 }
 
-.thread-background-wait { color: var(--amber); flex: none; }
+.thread-background-wait { color: var(--amber); flex: none; fill: currentColor; }
 
 .thread-inbox-timer {
   display: flex;

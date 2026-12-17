@@ -14,7 +14,7 @@ import { OpenCodeExperience } from "../provider/OpenCodeExperience";
 import { AntigravityExperience, antigravityTranscriptItems } from "./AntigravityExperience";
 import { ChatGPTExperience } from "./ChatGPTExperience";
 import { ClaudeExperience } from "./ClaudeExperience";
-import { GrokDotMatrix, GrokExperience } from "./GrokExperience";
+import { GrokExperience } from "./GrokExperience";
 import {
   PREPARING_MESSAGES,
   resetPreparingMessageAssignmentsForTests,
@@ -475,14 +475,6 @@ describe("official agent presentation", () => {
     const html = renderToStaticMarkup(<AssistantMarkdown text="![Preview](<D:/Reports/preview.jpg>" />);
     expect(html).toContain("![Preview](&lt;D:/Reports/preview.jpg&gt;");
     expect(html).not.toContain("<img");
-  });
-
-  test("settles the Grok matrix with every point dimmed", () => {
-    const html = renderToStaticMarkup(<GrokDotMatrix active={false} />);
-    expect(html).toContain("is-settled");
-    expect(html).toContain('cx="12" cy="12" r="1.6" opacity="0.2"');
-    expect(html).not.toContain('opacity="1"');
-    expect(html).not.toContain("<animate");
   });
 
   test("keeps Grok progress comments between their activity phases", () => {

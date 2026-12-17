@@ -19,7 +19,6 @@ object RelayClient {
         val pairId: String,
         val registrationToken: String,
         val secret: String,
-        val expiresAt: Long,
     )
 
     fun parsePairingCode(raw: String): PairingCode {
@@ -36,7 +35,7 @@ object RelayClient {
             "The pairing code is incomplete."
         }
         require(expiresAt > System.currentTimeMillis()) { "This pairing code has expired." }
-        return PairingCode(relayUrl, pairId, registrationToken, secret, expiresAt)
+        return PairingCode(relayUrl, pairId, registrationToken, secret)
     }
 
     private fun randomToken(): String {
@@ -130,15 +129,15 @@ object RelayClient {
         return PendingPage(pending, result.optBoolean("hasMore", false))
     }
 
-    fun acknowledge(credentials: PairCredentials, messageId: String, sentAt: Long? = null) {
+    fun acknowledge(credentials: PairCredentials, messageId: String, sentAt: Long) {
         request(
             method = "DELETE",
-            url = "${credentials.relayUrl}/v1/pairings/${credentials.pairId}/messages/$messageId${sentAt?.let { "?sentAt=$it" }.orEmpty()}",
+            url = "${credentials.relayUrl}/v1/pairings/${credentials.pairId}/messages/$messageId?sentAt=$sentAt",
             bearer = credentials.receiveToken,
         )
     }
 
-    data class SentCommand(val id: String, val sentAt: Long)
+    data class SentCommand(val id: String)
 
     fun sendCommand(
         credentials: PairCredentials,
@@ -242,6 +241,19 @@ object RelayClient {
         commandId,
     )
 
+    /** Settle a thread or mark it unread, like the desktop sidebar buttons. */
+    fun inboxAction(
+        credentials: PairCredentials,
+        terminalId: String,
+        action: String,
+    ): SentCommand = sendEncryptedCommand(
+        credentials,
+        JSONObject()
+            .put("kind", "inbox")
+            .put("terminalId", terminalId)
+            .put("action", action),
+    )
+
     fun createTerminal(
         credentials: PairCredentials,
         projectId: String,
@@ -313,7 +325,7 @@ object RelayClient {
                         .put("ciphertext", encrypted.ciphertext),
                 ),
         )
-        return SentCommand(commandId, sentAt)
+        return SentCommand(commandId)
     }
 
     fun isCommandPending(credentials: PairCredentials, commandId: String): Boolean =

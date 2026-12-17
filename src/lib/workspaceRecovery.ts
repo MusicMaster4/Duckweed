@@ -1,5 +1,5 @@
 import { completionTargets, scheduleDestination, validRepeat } from "./scheduledSend";
-import { readStoredValue, saveDurably } from "./durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
 import type { AgentImageAttachment, AgentItem, AgentPrompt, AgentSessionState } from "./agents/types";
@@ -201,16 +201,27 @@ export function createRecoveryStore(
     dirty = true;
     cancelSave ??= schedule(flush, recoverySaveDelay(snapshotLength));
   };
+  const update = (id: string, patch: Partial<PaneRecovery>) => {
+    if (frozen) return;
+    const previous = load().panes[id];
+    if (previous && Object.entries(patch).every(([key, value]) =>
+      previous[key as keyof PaneRecovery] === value)) return;
+    load().panes[id] = { ...previous, ...patch };
+    persist();
+  };
   return {
     get(id: string): PaneRecovery | undefined { return load().panes[id]; },
     entries(): Array<[string, PaneRecovery]> { return Object.entries(load().panes); },
-    update(id: string, patch: Partial<PaneRecovery>) {
-      if (frozen) return;
-      const previous = load().panes[id];
-      if (previous && Object.entries(patch).every(([key, value]) =>
-        previous[key as keyof PaneRecovery] === value)) return;
-      load().panes[id] = { ...previous, ...patch };
-      persist();
+    update,
+    /**
+     * Update and write at once. Large workspaces space checkpoints up to ten
+     * seconds apart, and a reload or an update install ends the page before a
+     * later checkpoint can land. Schedules are rare, deliberate edits that the
+     * user expects to outlive either one.
+     */
+    commit(id: string, patch: Partial<PaneRecovery>) {
+      update(id, patch);
+      flush();
     },
     prune(ids: string[]) {
       if (frozen) return;
@@ -259,8 +270,9 @@ export const workspaceRecovery = createRecoveryStore(
       const storage = globalThis.window?.localStorage ?? globalThis.localStorage;
       // A doomed write still copies the whole snapshot before the quota
       // rejects it. Drop the stale local copy so it cannot outvote app-data.
-      if (raw.length > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(RECOVERY_KEY);
-      else storage.setItem(RECOVERY_KEY, raw);
+      const local = localStorageKey(RECOVERY_KEY);
+      if (raw.length > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(local);
+      else storage.setItem(local, raw);
     } catch (error) { console.error("failed to save local workspace recovery", error); }
     // Images can exceed the WebView quota. Still save the native copy.
     saveDurably(RECOVERY_KEY, raw);

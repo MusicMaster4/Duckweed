@@ -40,7 +40,6 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -145,13 +144,13 @@ class MainActivity : AppCompatActivity() {
     private val projectAdapter = ProjectAdapter { openProject(it) }
     private val terminalAdapter = TerminalAdapter(
         { openConversation(it, true) },
-        ::requestCloseTerminal,
+        ::showThreadRowActions,
         ::showPendingNotice,
         showProject = false,
     )
     private val conversationsAdapter = TerminalAdapter(
         onOpen = { openConversation(it, false, fromInbox = conversationFilter == ConversationFilter.INBOX) },
-        onClose = ::requestCloseTerminal,
+        onClose = ::showThreadRowActions,
         onPending = ::showPendingNotice,
     )
     private val conversationAdapter = ConversationAdapter(
@@ -240,6 +239,9 @@ class MainActivity : AppCompatActivity() {
     }
     private var cachedSnapshots: List<WorkspaceSnapshot> = emptyList()
     private var unreadConversationKeys: Set<Pair<String, String>> = emptySet()
+    // Settle and Mark as unread from the phone, shown until the desktop confirms them.
+    private var manualUnread: List<LocalInboxMark>? = null
+    private var settledMarks: List<LocalInboxMark> = emptyList()
     private var lastOnlinePairIds: Set<String>? = null
     private var lastConversationOnline: Boolean? = null
     private var lastUsageLimitsSignature: String? = null
@@ -405,6 +407,8 @@ class MainActivity : AppCompatActivity() {
         conversationAttachmentImage = findViewById(R.id.conversation_attachment_image)
         conversationAttachmentName = findViewById(R.id.conversation_attachment_name)
         conversationExperience = findViewById(R.id.conversation_experience)
+        conversationExperience.onSideSubmit = ::sendSideMessage
+        conversationExperience.onSideClose = { sendAgentControl("close_side", quiet = true) }
         conversationExperience.onUnavailable = {
             experienceUnavailable = true
             conversationExperience.visibility = View.GONE
@@ -582,7 +586,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        combineSettingsSections()
         findViewById<View>(R.id.notification_settings_button).setOnClickListener {
             NotificationHealth.openNotificationSettings(this)
         }
@@ -753,12 +756,6 @@ class MainActivity : AppCompatActivity() {
             moveDuration = 150L
             changeDuration = 100L
         }
-    }
-
-    private fun combineSettingsSections() {
-        val updateContent = findViewById<View>(R.id.update_content)
-        (updateContent.parent as? ViewGroup)?.removeView(updateContent)
-        findViewById<LinearLayout>(R.id.settings_content).addView(updateContent)
     }
 
     private fun configureSystemBarInsets() {
@@ -1604,7 +1601,7 @@ class MainActivity : AppCompatActivity() {
         applyCommandRejections(snapshots)
         reconcilePendingActions(snapshots)
         cachedSnapshots = snapshots
-        unreadConversationKeys = unreadKeys
+        unreadConversationKeys = unreadKeys + reconcileLocalInboxMarks(snapshots)
         if (refreshRequestedAt > 0) {
             refreshPending = refreshPending - MobileSyncPolicy.refreshedPairIds(refreshBaselines, snapshots)
             if (refreshPending.isEmpty()) finishRemoteRefresh()
@@ -1614,7 +1611,7 @@ class MainActivity : AppCompatActivity() {
         }
         messageAdapter.submit(messages)
         emptyState.visibility = if (messages.isEmpty()) View.VISIBLE else View.GONE
-        refreshWorkspaces(snapshots, unreadKeys)
+        refreshWorkspaces(snapshots, unreadConversationKeys)
         refreshConnectionHealth(snapshots)
         refreshUsageLimits(snapshots)
         if (selectedPage == Page.SETTINGS) refreshNotificationHealth()
@@ -1655,17 +1652,16 @@ class MainActivity : AppCompatActivity() {
     private fun reconcilePendingActions(
         snapshots: List<WorkspaceSnapshot>,
         now: Long = System.currentTimeMillis(),
-    ): Boolean {
+    ) {
         val reconciliation = PendingMobileActionPolicy.reconcile(
             pendingMobileActions,
             snapshots,
             now,
         )
-        if (reconciliation.pending == pendingMobileActions) return false
+        if (reconciliation.pending == pendingMobileActions) return
         pendingMobileActions = reconciliation.pending
         val nextPending = pendingMobileActions
         storageExecutor.execute { pendingActionStore.replace(nextPending) }
-        return true
     }
 
     private fun refreshWorkspaces(
@@ -1681,7 +1677,7 @@ class MainActivity : AppCompatActivity() {
             snapshot.projects.map { project ->
                 ProjectRow(
                     snapshot.pairId,
-                    projectWithPendingActions(snapshot.pairId, project),
+                    projectWithSettledMarks(snapshot.pairId, projectWithPendingActions(snapshot.pairId, project), now),
                     snapshot.pairId in onlinePairIds,
                 )
             }
@@ -1692,8 +1688,9 @@ class MainActivity : AppCompatActivity() {
         projectsEmpty.visibility = if (visibleRows.isEmpty()) View.VISIBLE else View.GONE
         // Keep the same group order across status updates. An arriving result
         // must never change the selected conversation or move a row mid-tap.
+        val markedKeys = manualUnreadMarks().mapTo(mutableSetOf()) { it.key }
         val targets = ordered.flatMap { row ->
-            row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys) }
+            row.project.terminals.sortedByDescending { it.pinned }.map { row.target(it, unreadKeys, markedKeys) }
         }
         val filterButtons = findViewById<LinearLayout>(R.id.conversation_filters)
         showFilterCount(filterButtons, ConversationFilter.INBOX, targets.count(WorkspaceFilter::inInbox))
@@ -1832,7 +1829,10 @@ class MainActivity : AppCompatActivity() {
             ReadSyncScheduler.enqueue(this)
         }
         messageAdapter.markConversationRead(target.pairId, target.terminal.id)
-        unreadConversationKeys = unreadConversationKeys - Pair(target.pairId, target.terminal.id)
+        val key = Pair(target.pairId, target.terminal.id)
+        unreadConversationKeys = unreadConversationKeys - key
+        manualUnreadMarks().takeIf { marks -> marks.any { it.key == key } }
+            ?.let { marks -> saveManualUnread(marks.filterNot { it.key == key }) }
         terminalAdapter.markRead(target.pairId, target.terminal.id)
         conversationsAdapter.markRead(target.pairId, target.terminal.id)
     }
@@ -2014,6 +2014,7 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(R.id.conversation_mark_read).visibility = View.GONE
             findViewById<View>(R.id.conversation_retry).visibility = View.GONE
             findViewById<View>(R.id.conversation_schedule_notice).visibility = View.GONE
+            findViewById<View>(R.id.conversation_background_notice).visibility = View.GONE
             findViewById<TextView>(R.id.conversation_title).text = legacy.agent
             findViewById<TextView>(R.id.conversation_status).text = legacy.project
             conversationAdapter.submit(listOf(ConversationTimelineItem.Message(legacy)))
@@ -2110,6 +2111,7 @@ class MainActivity : AppCompatActivity() {
                     target.terminal.status == "waiting" -> "Needs attention"
                     target.terminal.status == "error" -> "Error"
                     target.terminal.status == "exited" -> "Closed"
+                    WorkspaceFilter.backgroundWait(target.terminal) -> "Background work"
                     else -> "Ready"
                 },
             )
@@ -2156,6 +2158,8 @@ class MainActivity : AppCompatActivity() {
             )
             conversationLatest.visibility = View.GONE
         }
+        findViewById<View>(R.id.conversation_background_notice).visibility =
+            if (desktopOnline && WorkspaceFilter.backgroundWait(target.terminal)) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.conversation_schedule_notice).apply {
             val schedule = target.terminal.scheduled?.let { runCatching { JSONObject(it) }.getOrNull() }
             visibility = if (schedule == null) View.GONE else View.VISIBLE
@@ -3146,6 +3150,8 @@ class MainActivity : AppCompatActivity() {
         val target = selectedTarget ?: return
         dismissKeyboard()
         val actions = buildList {
+            if (WorkspaceFilter.canSettle(target)) add("Settle" to "settle")
+            if (WorkspaceFilter.canMarkUnread(target)) add("Mark as unread" to "mark_unread")
             if (outgoingMessages.values.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" } ||
                 conversationHistory.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" }) add("Retry failed message" to "retry_message")
             add("Schedule message" to "schedule")
@@ -3162,6 +3168,8 @@ class MainActivity : AppCompatActivity() {
                         it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed"
                     }?.let(::retryConversationMessage)
                     "schedule" -> showScheduleMessage()
+                    "settle" -> settleThread(target)
+                    "mark_unread" -> markThreadUnread(target)
                     "close" -> requestCloseTerminal(target)
                     "history" -> {
                         historyRequestedFor = null
@@ -3248,11 +3256,24 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun sendAgentControl(action: String, value: String? = null, scheduledAt: Long? = null, targetTerminalId: String? = null) {
+    /** Continue the desktop's side chat from the phone. Returns false when it cannot be sent now. */
+    private fun sendSideMessage(text: String): Boolean {
+        val target = selectedTarget ?: return false
+        if (target.terminal.agent == null || target.terminal.pendingAction != null) return false
+        if (!isDesktopOnline(target.pairId)) { showDesktopOffline(); return false }
+        if (SecretStore.load(this, target.pairId) == null) return false
+        sendAgentControl("side", message = text, quiet = true)
+        return true
+    }
+
+    private fun sendAgentControl(
+        action: String, value: String? = null, scheduledAt: Long? = null, targetTerminalId: String? = null,
+        message: String? = null, quiet: Boolean = false,
+    ) {
         val target = selectedTarget ?: return
         val credentials = SecretStore.load(this, target.pairId) ?: return
         if (!isDesktopOnline(target.pairId)) { showDesktopOffline(); return }
-        val text = if (action == "schedule") conversationInput.text.toString() else null
+        val text = if (action == "schedule") conversationInput.text.toString() else message
         val attachment = if (action == "schedule") selectedDraftAttachment else null
         commandExecutor.execute {
             val result = runCatching { RelayClient.agentControl(credentials, target.terminal.id, action, value, text, scheduledAt, targetTerminalId, attachment) }
@@ -3264,7 +3285,7 @@ class MainActivity : AppCompatActivity() {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
-                    Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
+                    if (!quiet) Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
                     scheduleFastSyncBurst()
@@ -3517,6 +3538,104 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun manualUnreadMarks(): List<LocalInboxMark> = manualUnread
+        ?: LocalInboxPolicy.decode(getPreferences(MODE_PRIVATE).getString(MANUAL_UNREAD_KEY, null))
+            .also { manualUnread = it }
+
+    private fun saveManualUnread(marks: List<LocalInboxMark>) {
+        if (marks == manualUnread) return
+        manualUnread = marks
+        getPreferences(MODE_PRIVATE).edit().putString(MANUAL_UNREAD_KEY, LocalInboxPolicy.encode(marks)).apply()
+    }
+
+    /** Drop phone marks the desktop has caught up with, and return threads the phone keeps unread. */
+    private fun reconcileLocalInboxMarks(snapshots: List<WorkspaceSnapshot>): Set<Pair<String, String>> {
+        val now = System.currentTimeMillis()
+        fun terminal(mark: LocalInboxMark) = snapshots.firstOrNull { it.pairId == mark.pairId }?.projects
+            ?.firstNotNullOfOrNull { project -> project.terminals.firstOrNull { it.id == mark.terminalId } }
+        settledMarks = settledMarks.filter { LocalInboxPolicy.keepSettled(it, terminal(it), now) }
+        val unread = manualUnreadMarks().filter { LocalInboxPolicy.keepUnread(it, terminal(it), now) }
+        saveManualUnread(unread)
+        return unread.mapTo(mutableSetOf()) { it.key }
+    }
+
+    private fun projectWithSettledMarks(pairId: String, project: RemoteProject, now: Long): RemoteProject {
+        val marks = settledMarks.filter { it.pairId == pairId }
+        if (marks.isEmpty()) return project
+        return project.copy(terminals = project.terminals.map { terminal ->
+            LocalInboxPolicy.applySettled(terminal, marks.firstOrNull {
+                it.terminalId == terminal.id && LocalInboxPolicy.keepSettled(it, terminal, now)
+            })
+        })
+    }
+
+    private fun isSelected(target: ConversationTarget) =
+        selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } == true
+
+    /** Long press on a thread: the same Inbox actions the desktop sidebar has. */
+    private fun showThreadRowActions(target: ConversationTarget) {
+        val actions = buildList {
+            if (WorkspaceFilter.canSettle(target)) add("Settle" to "settle")
+            if (WorkspaceFilter.canMarkUnread(target)) add("Mark as unread" to "unread")
+            add("Close thread" to "close")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(target.terminal.title.ifBlank { target.terminal.agent ?: target.terminal.shell })
+            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
+                when (actions[index].second) {
+                    "settle" -> settleThread(target)
+                    "unread" -> markThreadUnread(target)
+                    else -> requestCloseTerminal(target)
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun sendInboxAction(target: ConversationTarget, action: String, revert: () -> Unit): Boolean {
+        if (!isDesktopOnline(target.pairId)) { showDesktopOffline(); return false }
+        val credentials = SecretStore.load(this, target.pairId) ?: return false
+        commandExecutor.execute {
+            val result = runCatching { RelayClient.inboxAction(credentials, target.terminal.id, action) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    requestRemoteRefresh(showSpinner = false)
+                    scheduleFastSyncBurst()
+                }.onFailure { error ->
+                    revert()
+                    refreshWorkspaces()
+                    Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        return true
+    }
+
+    /** Mark as read and remove from the Inbox, on the phone and the desktop. */
+    private fun settleThread(target: ConversationTarget) {
+        val mark = LocalInboxMark(target.pairId, target.terminal.id, System.currentTimeMillis(), target.terminal.completionSeq)
+        if (!sendInboxAction(target, "settle") { settledMarks = settledMarks.filterNot { it == mark } }) return
+        settledMarks = settledMarks.filterNot { it.key == mark.key } + mark
+        markThreadRead(target, target.terminal.completionSeq)
+        if (isSelected(target)) selectedTarget = selectedTarget?.copy(unread = false)
+        refreshWorkspaces()
+        if (isSelected(target)) refreshConversation(reloadHistory = false)
+    }
+
+    /** Return a thread to the Inbox as unread. Opening it again reads it. */
+    private fun markThreadUnread(target: ConversationTarget) {
+        val mark = LocalInboxMark(target.pairId, target.terminal.id, System.currentTimeMillis(), target.terminal.completionSeq)
+        val sent = sendInboxAction(target, "unread") {
+            saveManualUnread(manualUnreadMarks().filterNot { it == mark })
+            unreadConversationKeys = unreadConversationKeys - mark.key
+        }
+        if (!sent) return
+        saveManualUnread(manualUnreadMarks().filterNot { it.key == mark.key } + mark)
+        settledMarks = settledMarks.filterNot { it.key == mark.key }
+        unreadConversationKeys = unreadConversationKeys + mark.key
+        if (isSelected(target)) closeConversation()
+        refreshWorkspaces()
+    }
 
     private fun requestCloseTerminal(target: ConversationTarget) {
         if (!target.desktopOnline) { showDesktopOffline(); return }
@@ -4041,6 +4160,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val FILTER_KEY = "thread-filter"
+        private const val MANUAL_UNREAD_KEY = "manual-unread-threads"
         private const val STATE_PAGE = "selected-page"
         private const val STATE_PAGE_HISTORY = "page-history"
         private const val CONNECTION_FRESH_MS = 75_000L

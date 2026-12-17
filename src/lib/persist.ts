@@ -3,7 +3,7 @@ import { readTabGroup } from "./tabGroups";
 import { uid } from "./layout";
 import { newTermId, type InputMode } from "./terminals";
 import type { LayoutNode, Tab, TabGroup } from "./types";
-import { readStoredValue, saveDurably } from "./durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentFollowupMode } from "./agents/types";
 import { agentUiPreferences, type AgentUiPreferences } from "./agents/uiPreferences";
 import { codexCapacityReplySettings, type CodexCapacityReplySettings } from "./agents/capacityReply";
@@ -18,7 +18,6 @@ export const DEFAULT_TOOLS_WIDTH = 260;
 
 export interface PersistedTab {
   activeLeaf?: string;
-  zoomedLeaf?: string | null;
   /**
    * The tab's id, kept across restarts so per-tab data — checklists today —
    * finds its tab again. Absent in saves written before this existed; boot
@@ -70,6 +69,8 @@ export interface Persisted {
   advanceAfterSend: boolean;
   /** Minutes a read thread stays in the Inbox after you leave it. */
   inboxReviewMinutes: number;
+  /** Show threads waiting on background work in the Inbox instead of Running. */
+  backgroundWaitInInbox: boolean;
   /** Close threads where nothing was ever sent after `unusedThreadDays` idle days. */
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
@@ -180,6 +181,7 @@ export function load(): Persisted | null {
       // Default on: older saves keep the move-to-next-thread behavior.
       advanceAfterSend: parsed.advanceAfterSend !== false,
       inboxReviewMinutes: inboxReviewMinutes(parsed.inboxReviewMinutes),
+      backgroundWaitInInbox: parsed.backgroundWaitInInbox === true,
       closeUnusedThreads: parsed.closeUnusedThreads !== false,
       unusedThreadDays: unusedThreadDays(parsed.unusedThreadDays),
       sleepIdleThreads:
@@ -220,6 +222,7 @@ export function save(state: {
   agentFollowupMode: AgentFollowupMode;
   advanceAfterSend: boolean;
   inboxReviewMinutes: number;
+  backgroundWaitInInbox: boolean;
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
   sleepIdleThreads: boolean;
@@ -251,6 +254,7 @@ export function save(state: {
       agentFollowupMode: state.agentFollowupMode,
       advanceAfterSend: state.advanceAfterSend,
       inboxReviewMinutes: inboxReviewMinutes(state.inboxReviewMinutes),
+      backgroundWaitInInbox: state.backgroundWaitInInbox,
       closeUnusedThreads: state.closeUnusedThreads,
       unusedThreadDays: unusedThreadDays(state.unusedThreadDays),
       sleepIdleThreads: state.sleepIdleThreads,
@@ -268,7 +272,6 @@ export function save(state: {
         title: t.title,
         root: t.root,
         activeLeaf: t.activeLeaf,
-        zoomedLeaf: t.zoomedLeaf,
         project: t.project?.path ?? null,
         pinned: t.pinned === true ? true : undefined,
         color: t.color ?? null,
@@ -281,7 +284,7 @@ export function save(state: {
       ),
     };
     const raw = JSON.stringify(payload);
-    try { localStorage.setItem(KEY, raw); }
+    try { localStorage.setItem(localStorageKey(KEY), raw); }
     catch (error) { console.error("failed to save local workspace", error); }
     saveDurably(KEY, raw);
   } catch {

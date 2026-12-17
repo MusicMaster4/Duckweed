@@ -2,7 +2,6 @@ import { formatWorkDuration } from "../agentWorkDuration";
 import type {
   AgentFileChange,
   AgentItem,
-  AgentSessionState,
   SubagentMeta,
   ToolItem,
   ToolStatus,
@@ -221,30 +220,11 @@ export function subagentsForNavigator(rosters: SubagentRoster[]): SubagentSummar
   return rosters.slice().reverse().flatMap((roster) => roster.subagents);
 }
 
-export function absorbedSubagentCallIds(rosters: SubagentRoster[]): Set<string> {
-  const ids = new Set<string>();
-  for (const roster of rosters) {
-    for (const subagent of roster.subagents) ids.add(subagent.callId);
-  }
-  return ids;
-}
-
-export function rosterAnchorItemIds(rosters: SubagentRoster[]): Set<string> {
-  return new Set(rosters.map((roster) => roster.anchorItemId));
-}
-
 export function rosterForAnchor(
   rosters: SubagentRoster[],
   itemId: string,
 ): SubagentRoster | null {
   return rosters.find((roster) => roster.anchorItemId === itemId) ?? null;
-}
-
-export function isAbsorbedSubagentTool(
-  item: AgentItem,
-  absorbedCallIds: Set<string>,
-): item is ToolItem {
-  return item.kind === "tool" && item.tool === "task" && absorbedCallIds.has(item.callId);
 }
 
 export function subagentForCallId(
@@ -325,61 +305,6 @@ export function subagentFleetStatusLabel(
     .join(" · ");
 }
 
-/**
- * Presence (the one-line pin) is only needed while children are still working
- * or the parent is still synthesizing. The transcript roster itself stays.
- */
-export function subagentPresenceNeeded(
-  subagents: SubagentSummary[],
-  status: AgentSessionState["status"] | undefined,
-): boolean {
-  if (subagents.length === 0) return false;
-  if (status === "working" || status === "waiting") return true;
-  return subagents.some(
-    (subagent) => subagent.status === "running" || subagent.status === "pending",
-  );
-}
-
-export function subagentPinShouldShow(
-  rosterInView: boolean,
-  subagents: SubagentSummary[],
-  status: AgentSessionState["status"] | undefined,
-): boolean {
-  return !rosterInView && subagentPresenceNeeded(subagents, status);
-}
-
-/**
- * A roster that is not mounted is not in view. Callers must not treat a
- * missing DOM node as visible, or the pin hides while workers vanish.
- */
-export function subagentRosterNodeInView(
-  node: Element | null,
-  intersecting: boolean,
-): boolean {
-  return node !== null && intersecting;
-}
-
-export function subagentPinLabel(subagents: SubagentSummary[]): string {
-  const live =
-    subagents.find((subagent) => subagent.status === "running") ??
-    subagents.find((subagent) => subagent.status === "pending") ??
-    subagents[0];
-  const counts = subagentStatusCounts(subagents);
-  const head = [
-    counts.running ? `${counts.running} running` : "",
-    counts.pending && !counts.running ? `${counts.pending} queued` : "",
-    !counts.running && !counts.pending && counts.error
-      ? `${counts.error} failed`
-      : "",
-    !counts.running && !counts.pending && !counts.error && counts.done
-      ? `${counts.done} completed`
-      : "",
-  ].filter(Boolean)[0];
-  if (!live) return head ?? "";
-  if (!head) return `${live.label} · ${live.activity}`;
-  return `${head} · ${live.label} · ${live.activity}`;
-}
-
 export function subagentRoleMark(subagent: SubagentSummary): string {
   const source = subagent.role ?? subagent.label;
   const character = Array.from(source)[0];
@@ -446,17 +371,4 @@ export function subagentComposerCopy(
     ariaLabel: "This subagent only reports a summary",
     disabled: true,
   };
-}
-
-export function subagentFleetIsComplete(
-  subagents: SubagentSummary[],
-  status: AgentSessionState["status"] | undefined,
-): boolean {
-  return (
-    subagents.length > 0 &&
-    status === "idle" &&
-    subagents.every(
-      (subagent) => subagent.status === "done" || subagent.status === "error",
-    )
-  );
 }

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AgentTimeline } from "../components/agent/AgentTimeline";
 import { AppErrorBoundary } from "../components/AppErrorBoundary";
 import { AgentGoalIndicator } from "../components/agent/AgentGoalIndicator";
+import { AgentSideChat } from "../components/agent/AgentSideQuestion";
 import { PlanTracker } from "../components/agent/official/OfficialShared";
 import { SubagentMap } from "../components/agent/subagents/SubagentMap";
 import { SubagentUiProvider } from "../components/agent/subagents/SubagentUiContext";
@@ -14,6 +15,7 @@ import type { MobileAgentExperience } from "../lib/mobileExperience";
 import { mobileConversationTimeline, type MobileOutgoingMessage } from "../lib/mobileConversation";
 import { distanceFromBottom } from "../lib/agentScroll";
 import { nextMobilePinned } from "../lib/mobileScroll";
+import { mobileSideView, type MobilePendingSide } from "../lib/mobileSide";
 import "../styles.css";
 import "../components/agent/subagents/subagents.css";
 import "./mobile.css";
@@ -29,6 +31,9 @@ interface Update {
 
 interface DuckweedBridge {
   onReady?: () => void;
+  /** Send a side chat message. False when the phone cannot send it now. */
+  sendSide?: (text: string) => boolean;
+  closeSide?: () => void;
 }
 
 declare global {
@@ -77,12 +82,13 @@ function Conversation() {
   const [jump, setJump] = useState(false);
   const [items, setItems] = useState<AgentItem[]>([]);
   const [visibleCount, setVisibleCount] = useState(INITIAL_WINDOW);
+  const [pendingSide, setPendingSide] = useState<MobilePendingSide | null>(null);
+  const [closedSide, setClosedSide] = useState<string | null>(null);
 
   const scroll = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const activeTerminalKeyRef = useRef("");
-  const activeEpochRef = useRef("");
   const scrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const followFrameRef = useRef(0);
   const lastScrollTopRef = useRef(0);
@@ -141,7 +147,6 @@ function Conversation() {
         if (surface && !pinned.current) {
           scrollAnchorRef.current = { height: surface.scrollHeight, top: surface.scrollTop };
         }
-        activeEpochRef.current = nextEpoch;
         setItems(merged);
       }
     };
@@ -158,6 +163,10 @@ function Conversation() {
         incomingEpoch !== "empty" &&
         cached.epoch !== incomingEpoch,
       );
+      if (switchingTerminal) {
+        setPendingSide(null);
+        setClosedSide(null);
+      }
       if (switchingTerminal || epochReset) {
         activeTerminalKeyRef.current = terminalKey;
         pinned.current = true;
@@ -169,7 +178,6 @@ function Conversation() {
       const nextEpoch = incomingEpoch !== "empty"
         ? incomingEpoch
         : (epochReset ? "empty" : (cached?.epoch ?? "empty"));
-      activeEpochRef.current = nextEpoch;
 
       let base = epochReset ? [] : (cached?.items ?? []);
       if (value.historyItems && value.historyItems.length > 0) {
@@ -285,6 +293,39 @@ function Conversation() {
     }
   }, [hiddenCount, revealEarlier, scheduleFollow]);
 
+  const side = useMemo(
+    () => mobileSideView(update?.experience.sideConversation ?? null, pendingSide, closedSide, Date.now()),
+    [update?.experience.sideConversation, pendingSide, closedSide],
+  );
+  // Drop the optimistic turn once the desktop reports it, or gives up on it.
+  useEffect(() => {
+    if (pendingSide && !side.pending) setPendingSide(null);
+  }, [pendingSide, side.pending]);
+  useEffect(() => {
+    if (!pendingSide) return;
+    const timer = window.setTimeout(() => setPendingSide(null), Math.max(0, pendingSide.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [pendingSide]);
+
+  const sendSide = useCallback((text: string) => {
+    const bridge = window.duckweedBridge;
+    if (!bridge?.sendSide || !bridge.sendSide(text)) return false;
+    const current = update?.experience.sideConversation;
+    setPendingSide({
+      conversationId: current?.id ?? null,
+      lastTurnId: current?.turns.at(-1)?.id ?? null,
+      question: text,
+      expiresAt: Date.now() + 45_000,
+    });
+    return true;
+  }, [update?.experience.sideConversation]);
+  const closeSide = useCallback(() => {
+    const id = update?.experience.sideConversation?.id;
+    window.duckweedBridge?.closeSide?.();
+    setPendingSide(null);
+    if (id) setClosedSide(id);
+  }, [update?.experience.sideConversation?.id]);
+
   if (!update) return <div className="mobile-loading" role="status">Opening conversation...</div>;
   const experience = update.experience;
   const session: AgentSessionState = {
@@ -298,8 +339,8 @@ function Conversation() {
   const remoteOlderRemaining = Math.max(0, (experience.totalItems ?? items.length) - items.length);
 
   return <SubagentUiProvider onShowMap={setMapCall} agent={session.agent} now={Date.now()} rosters={rosters}
-    focusedCallId={focused} peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
-    onClosePeek={() => setFocused(null)} onLeaveFocus={() => setFocused(null)}>
+    peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
+    onClosePeek={() => setFocused(null)}>
     <main data-agent={session.agent} className="mobile-conversation" style={{ "--agent-accent": session.accent } as React.CSSProperties}>
       <div ref={scroll} className="agent-scroll mobile-scroll" onScroll={handleScroll}>
         <div ref={contentRef} className="mobile-scroll-content">
@@ -328,6 +369,10 @@ function Conversation() {
         pinned.current = true; setJump(false); scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
       }}>Jump to latest</button>}
       {!child && plan && <PlanTracker item={plan} variant={variant} />}
+      {!child && side.conversation && <div className="mobile-side-dock">
+        <AgentSideChat conversation={side.conversation} onDismiss={closeSide} onSubmit={sendSide}
+          autoFocus={false} />
+      </div>}
     </main>
     {mapCall && <SubagentMap thread={{ session }} initialCall={mapCall}
       offline={!online || paused} onClose={() => setMapCall(undefined)} />}

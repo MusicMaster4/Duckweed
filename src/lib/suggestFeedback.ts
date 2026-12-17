@@ -111,11 +111,6 @@ export function entry(command: string): FeedbackEntry {
   return entries[command] ?? { rejects: 0, accepts: 0, at: 0 };
 }
 
-/** Snapshot of the whole table (settings UI / tests). */
-export function all(): Readonly<Record<string, FeedbackEntry>> {
-  return entries;
-}
-
 /**
  * The user took the suggestion — or ran the command themselves. Either way the
  * pattern is wanted, so the reject streak resets and suppression lifts.
@@ -172,25 +167,9 @@ export function demotion(command: string): number {
   return (rejects - DEMOTE_AFTER) * REJECT_PENALTY;
 }
 
-/** Forget what we learned about one command (user asked for it back). */
-export function forget(command: string): void {
-  if (!(command in entries)) return;
-  delete entries[command];
-  persist({ replace: true });
-  notify();
-}
-
 /** Reset every learned preference. */
 export function clear(): void {
   entries = {};
-  persist({ replace: true });
-  notify();
-}
-
-/** Test helper — install a table wholesale. */
-export function replaceAll(next: Record<string, FeedbackEntry>): void {
-  entries = { ...next };
-  trim();
   persist({ replace: true });
   notify();
 }

@@ -1,6 +1,6 @@
 .agent-experience {
   position: relative;
-  width: min(100%, 840px);
+  width: min(100%, 960px);
   min-height: 100%;
   margin: 0 auto;
   color: var(--text);
@@ -9,11 +9,9 @@
 .official-transcript {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 15px;
   min-width: 0;
-  /* The scroll surface owns the trailing gutter. Keeping it here as well
-     creates a second, empty scroll step after the final message. */
-  padding: 8px 2px 0;
+  padding: 10px 3px 0;
 }
 
 /* Long transcripts keep their full DOM and accessibility tree, but Chromium
@@ -75,7 +73,7 @@
   border-radius: 18px;
   color: var(--text);
   background: rgba(255, 255, 255, 0.075);
-  font-size: 13px;
+  font-size: 14px;
   user-select: text;
 }
 
@@ -88,17 +86,17 @@
 
 .official-user--claude {
   border-radius: 13px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.085);
 }
 
 .official-user--grok {
   border-radius: 20px 20px 5px 20px;
-  background: rgba(255, 255, 255, 0.065);
+  background: rgba(255, 255, 255, 0.09);
 }
 
 .official-user--antigravity {
   border-radius: 14px 14px 5px 14px;
-  background: rgba(255, 255, 255, 0.065);
+  background: rgba(255, 255, 255, 0.085);
 }
 
 .official-answer {
@@ -213,7 +211,6 @@
 .official-markdown h3,
 .official-markdown h4 {
   margin: 1.15em 0 0.42em;
-  color: var(--text);
   font: inherit;
   font-weight: 650;
   line-height: 1.35;
@@ -509,44 +506,11 @@
 }
 
 /* Shared visual polish: clearer hierarchy, stronger scan paths, and quiet depth. */
-.agent-experience {
-  width: min(100%, 960px);
-}
-
-.official-transcript {
-  gap: 15px;
-  padding: 10px 3px 0;
-}
-
-.official-user {
-  background: rgba(255, 255, 255, 0.075);
-  font-size: 14px;
-}
-
-.official-user--claude {
-  background: rgba(255, 255, 255, 0.085);
-}
-
-.official-user--grok {
-  background: rgba(255, 255, 255, 0.09);
-}
-
-.official-user--antigravity {
-  background: rgba(255, 255, 255, 0.085);
-}
-
 .official-markdown h1,
 .official-markdown h2,
 .official-markdown h3,
 .official-markdown h4 {
   color: color-mix(in srgb, var(--text) 94%, var(--agent-accent));
-}
-
-.official-plan,
-.agent-activity-history.is-open {
-  border-color: rgba(255, 255, 255, 0.075);
-  background: rgba(255, 255, 255, 0.026);
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.08);
 }
 
 /* Shared workflow/task tracker. It is fed by provider plan events and never
@@ -789,15 +753,6 @@
 
 .official-tool.is-error {
   --tool-color: var(--rose);
-}
-
-.official-tool.is-error .official-tool-head,
-.official-tool.is-error .official-tool-head *,
-.official-tool.is-error .official-command,
-.official-tool.is-error .official-command *,
-.official-tool.is-error .official-output {
-  color: var(--rose);
-  -webkit-text-fill-color: currentColor;
 }
 
 .official-tool.is-subagent {
@@ -2888,41 +2843,6 @@ strong.agent-activity-history-summary {
   padding-inline: 2px 5px;
 }
 
-/* ChatGPT: exact 1400ms dark-mode shimmer from the live CSS. */
-.chatgpt-experience {
-  --chatgpt-tertiary: #afafaf;
-  --chatgpt-contrast: rgba(0, 0, 0, 0.6);
-}
-
-.chatgpt-experience.has-details {
-  width: min(100%, 1180px);
-  display: grid;
-  grid-template-columns: minmax(300px, 1fr) minmax(300px, 430px);
-  gap: 18px;
-}
-
-.chatgpt-shimmer {
-  display: inline-block;
-  color: var(--chatgpt-tertiary);
-  background: var(--chatgpt-tertiary)
-    -webkit-gradient(
-      linear,
-      100% 0,
-      0 0,
-      from(var(--chatgpt-tertiary)),
-      color-stop(0.4, var(--chatgpt-contrast)),
-      color-stop(0.6, var(--chatgpt-contrast)),
-      to(var(--chatgpt-tertiary))
-    );
-  background-position: -100% 0;
-  background-repeat: no-repeat;
-  background-size: 50% 200%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: official-chatgpt-loading-shimmer 1400ms ease 0s infinite;
-}
-
 @keyframes official-chatgpt-loading-shimmer {
   from {
     background-position: -100% 0;
@@ -2932,717 +2852,17 @@ strong.agent-activity-history-summary {
   }
 }
 
-.chatgpt-thinking-row,
-.chatgpt-starting {
-  display: inline-flex;
-  min-width: 0;
-  align-self: flex-start;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-faint);
-  font-size: 12px;
-  line-height: 24px;
-  text-align: left;
-}
-
-.official-empty .chatgpt-starting {
-  align-self: center;
-}
-
-.chatgpt-thinking-inline {
-  min-width: 0;
-  max-width: 100%;
-}
-
-button.chatgpt-thinking-row {
-  max-width: 100%;
-  border-radius: 7px;
-  padding: 1px 5px 1px 1px;
-}
-
-button.chatgpt-thinking-row:hover,
-button.chatgpt-thinking-row.is-selected {
-  color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.035);
-}
-
-.chatgpt-inline-chevron {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  margin: 0 3px 0 1px;
-  border-right: 1px solid currentColor;
-  border-bottom: 1px solid currentColor;
-  opacity: 0.48;
-  transform: rotate(-45deg);
-  transition: transform 130ms ease;
-}
-
-.chatgpt-thinking-inline.is-open .chatgpt-inline-chevron {
-  transform: rotate(45deg);
-}
-
-.chatgpt-thinking-body {
-  max-width: 760px;
-  margin: 3px 0 5px 28px;
-  padding: 7px 10px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-faint);
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.chatgpt-thinking-body .official-markdown > :first-child {
-  margin-top: 0;
-}
-
-.chatgpt-thinking-body .official-markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.chatgpt-thinking-row > span:nth-child(2) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chatgpt-thinking-row.is-entering {
-  animation: chatgpt-thinking-enter 180ms cubic-bezier(0.2, 0.82, 0.2, 1) 110ms both;
-}
-
-@keyframes chatgpt-thinking-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.chatgpt-activity-icon {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  place-items: center;
-  color: var(--text-dim);
-}
-
-.chatgpt-activity-icon.is-reasoning svg {
-  width: 17px;
-  height: 17px;
-  fill: currentColor;
-  stroke: none;
-}
-
-.chatgpt-tool-wrap {
-  max-width: 100%;
-}
-
-.chatgpt-tool-wrap.is-selected {
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.025);
-}
-
 .official-tool--chatgpt.is-compact .official-tool-copy strong {
   color: var(--text-faint);
   font-size: 12px;
-}
-
-.chatgpt-details {
-  position: sticky;
-  top: 0;
-  display: flex;
-  overflow: hidden;
-  height: min(680px, calc(100vh - 150px));
-  min-height: 320px;
-  flex-direction: column;
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-elevated) 96%, black);
-  box-shadow: -18px 0 42px rgba(0, 0, 0, 0.2);
-}
-
-.chatgpt-details > header {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 13px;
-  border-bottom: 1px solid var(--border);
-}
-
-.chatgpt-details > header > div {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-}
-
-.chatgpt-details > header strong {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.chatgpt-details > header span {
-  color: var(--text-faint);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.chatgpt-details > header button {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  border-radius: 6px;
-  color: var(--text-faint);
-}
-
-.chatgpt-details > header button:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.chatgpt-details > header svg {
-  width: 14px;
-  height: 14px;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-}
-
-.chatgpt-details-body {
-  display: flex;
-  overflow-y: auto;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px;
-}
-
-.chatgpt-detail-phase {
-  padding: 9px;
-  border-radius: 9px;
-}
-
-.chatgpt-detail-phase.is-selected {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.chatgpt-detail-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.chatgpt-detail-title strong {
-  color: var(--text-dim);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.chatgpt-detail-phase > p {
-  margin: 7px 0 0 28px;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  user-select: text;
-}
-
-.chatgpt-detail-phase.is-tool {
-  padding: 4px;
-}
-
-.chatgpt-details-scrim {
-  display: none;
-}
-
-/* Claude: the live component advances an 8-frame vertical Spark sheet at
-   90ms/frame and uses a 2.25s text shimmer that rests after 65%. */
-.claude-spark {
-  display: inline-block;
-  overflow: hidden;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  color: #d97757;
-  clip-path: inset(1px 0);
-}
-
-.claude-spark img {
-  display: block;
-  width: 20px;
-  height: 160px;
-  pointer-events: none;
-  user-select: none;
-}
-
-.claude-spark.is-active img {
-  animation: official-claude-spark 720ms steps(8, jump-none) infinite;
-}
-
-@keyframes official-claude-spark {
-  from {
-    transform: translateY(0);
-  }
-  to {
-    transform: translateY(-87.5%);
-  }
-}
-
-.claude-shimmer {
-  display: inline-block;
-  color: transparent;
-  background-image: linear-gradient(
-    to right,
-    rgb(151, 149, 141) 30%,
-    rgba(255, 255, 255, 0.7) 50%,
-    rgb(151, 149, 141) 80%
-  );
-  background-position: 100% 0;
-  background-repeat: no-repeat;
-  background-size: 400% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  animation: official-claude-shimmer 2.25s ease 0s infinite;
-}
-
-@keyframes official-claude-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
-  65%,
-  100% {
-    background-position: 0 0;
-  }
-}
-
-.claude-starting {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: #97958d;
-  font-size: 12px;
-}
-
-.claude-trace {
-  --claude-rail: rgba(217, 119, 87, 0.3);
-  min-width: 0;
-}
-
-.claude-trace-head {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
-  color: #97958d;
-  font-size: 12px;
-  line-height: 20px;
-  text-align: left;
-  transition: color 150ms ease;
-}
-
-.claude-trace-head:hover {
-  color: var(--text-dim);
-}
-
-.claude-spark-slot {
-  position: relative;
-  display: flex;
-  overflow: hidden;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  margin-right: 2px;
-  transition:
-    width 150ms cubic-bezier(0.25, 0.9, 0.3, 1),
-    margin-right 150ms cubic-bezier(0.25, 0.9, 0.3, 1);
-}
-
-.claude-trace-head > span:nth-child(2) {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.claude-trace-head .official-chevron {
-  width: 12px;
-  height: 12px;
-  opacity: 0;
-  transform: rotate(-90deg);
-  transition:
-    opacity 200ms ease,
-    transform 150ms ease;
-}
-
-.claude-trace-head:hover .official-chevron,
-.claude-trace-head:focus-visible .official-chevron,
-.claude-trace.is-open .official-chevron {
-  opacity: 1;
-}
-
-.claude-trace.is-open .official-chevron {
-  transform: rotate(0deg);
-}
-
-.claude-trace-timeline {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 4px 0 2px 11px;
-  padding-left: 20px;
-}
-
-.claude-trace-timeline::before {
-  position: absolute;
-  top: 9px;
-  bottom: 12px;
-  left: 5px;
-  width: 1px;
-  content: "";
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--claude-rail) 0 2px,
-    transparent 2px 5px
-  );
-}
-
-.claude-trace-step,
-.claude-trace-tool {
-  position: relative;
-  min-width: 0;
-}
-
-.claude-trace-node {
-  position: absolute;
-  top: 5px;
-  left: -20px;
-  display: grid;
-  width: 12px;
-  height: 12px;
-  place-items: center;
-  border-radius: 50%;
-  color: #97958d;
-  background: var(--bg-pane);
-}
-
-.claude-trace-node svg {
-  width: 12px;
-  height: 12px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.1;
-  stroke-linecap: round;
-}
-
-.claude-trace-node.is-tool {
-  top: 8px;
-  border: 1px solid var(--claude-rail);
-}
-
-.claude-trace-step p {
-  margin: 0 0 4px;
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.48;
-  user-select: text;
-}
-
-.claude-trace-step.is-streaming p {
-  color: var(--text-dim);
-}
-
-.claude-trace-tool .official-tool {
-  border-color: transparent;
-  background: transparent;
-}
-
-.claude-live-tools,
-.claude-completed-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 4px;
-}
-
-.claude-live-tools {
-  margin-left: 28px;
-}
-
-.claude-completed-tools {
-  padding-left: 1px;
-}
-
-.claude-live-tools .official-tool,
-.claude-completed-tools .official-tool {
-  background: color-mix(in srgb, var(--bg-elevated) 58%, transparent);
 }
 
 .official-tool--claude.is-compact .official-tool-copy strong {
   color: #97958d;
 }
 
-/* Grok: the outer Lottie is 40 frames at 30fps, while its .507 time-stretched
-   dot composition spans ~80 source frames. The SVG key times preserve that
-   full lap-to-center sequence and its original (.45,0,.1,1) opacity curve. */
-.grok-dot-matrix {
-  width: 24px;
-  height: 24px;
-  overflow: visible;
-  fill: currentColor;
-}
-
-.grok-dot-matrix circle {
-  transition: opacity 160ms ease;
-}
-
-.grok-starting {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #9e9e9e;
-  font-size: 12px;
-  line-height: 24px;
-}
-
 .grok-experience .official-transcript {
   gap: 9px;
-}
-
-.grok-thought {
-  min-width: 0;
-  max-width: 100%;
-  align-self: flex-start;
-}
-
-.grok-thought-head {
-  position: relative;
-  display: inline-flex;
-  max-width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 5px;
-  padding: 2px;
-  color: #9e9e9e;
-  font-size: 11px;
-  line-height: 24px;
-  text-align: left;
-}
-
-.grok-thought-head:not(:disabled) {
-  cursor: pointer;
-}
-
-.grok-thought-head:not(:disabled):hover {
-  color: var(--text-dim);
-}
-
-.grok-thought.is-settled .grok-loader-slot {
-  opacity: 0.52;
-}
-
-.grok-thought.is-pending {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px;
-}
-
-.grok-loader-slot {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  place-items: center;
-  color: var(--text);
-  opacity: 1;
-  transition: opacity 200ms ease;
-}
-
-.grok-hover-chevron {
-  position: absolute;
-  inset: 0 auto auto 0;
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  opacity: 0;
-  transition: opacity 200ms ease;
-}
-
-.grok-hover-chevron svg {
-  width: 16px;
-  height: 16px;
-  stroke: currentColor;
-  stroke-width: 1.45;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: transform 100ms ease;
-}
-
-.grok-thought-head:hover .grok-loader-slot,
-.grok-thought-head:focus-visible .grok-loader-slot {
-  opacity: 0;
-}
-
-.grok-thought-head:hover .grok-hover-chevron,
-.grok-thought-head:focus-visible .grok-hover-chevron {
-  opacity: 1;
-}
-
-.grok-thought.is-open .grok-hover-chevron svg {
-  transform: rotate(-180deg);
-}
-
-.grok-thought-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.grok-thought-meta {
-  flex: none;
-  color: color-mix(in srgb, var(--text-faint) 78%, transparent);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.grok-thought.is-streaming .grok-thought-meta {
-  color: var(--text-dim);
-}
-
-.grok-thought-summary {
-  min-width: 0;
-  overflow: hidden;
-  color: color-mix(in srgb, var(--text-faint) 72%, transparent);
-  font-size: 10.75px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.grok-thought.is-streaming .grok-thought-summary {
-  color: var(--text-faint);
-}
-
-.grok-thought-body {
-  max-width: min(760px, calc(100cqw - 72px));
-  margin: 3px 2px 5px 29px;
-  padding: 4px 0 4px 11px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--text-faint);
-  font-size: 11px;
-  line-height: 1.55;
-  user-select: text;
-}
-
-.grok-thought-body[hidden] {
-  display: none;
-}
-
-.grok-thought-body .official-markdown {
-  opacity: 0.8;
-}
-
-.grok-thought-body .official-markdown pre {
-  max-height: none;
-}
-
-.grok-tool-wrap {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.grok-tool-history {
-  min-width: 0;
-  border-radius: 7px;
-}
-
-.grok-tool-history.is-open {
-  border-color: rgba(255, 255, 255, 0.055);
-  background: rgba(255, 255, 255, 0.012);
-}
-
-.grok-tool-history-head {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 2px;
-  border-radius: 7px;
-  color: #969696;
-  text-align: left;
-  transition:
-    color 120ms ease,
-    background 120ms ease;
-}
-
-.grok-tool-history-head:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.025);
-}
-
-.grok-tool-history-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.grok-tool-history-copy strong {
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: 10.75px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.grok-tool-history-copy > span {
-  flex: none;
-  color: var(--text-faint);
-  font-size: 9.5px;
-}
-
-.grok-tool-history-head > .official-chevron {
-  flex: none;
-}
-
-.grok-tool-history-list {
-  display: flex;
-  margin: 1px 5px 6px 29px;
-  padding: 4px 0 1px 9px;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
-  flex-direction: column;
-  gap: 2px;
-}
-
-.grok-tool-history-list .official-tool--grok.is-compact {
-  border: 0;
-  background: transparent;
-}
-
-.grok-tool-history-list .official-tool--grok.is-compact.is-open {
-  background: rgba(255, 255, 255, 0.018);
-}
-
-.grok-tool-history-list .official-tool--grok.is-compact .official-tool-head {
-  padding-inline: 2px 5px;
 }
 
 .official-answer-layer {
@@ -3681,43 +2901,6 @@ button.chatgpt-thinking-row.is-selected {
 @container agent-pane (max-width: 720px) {
   .official-user-turn {
     max-width: 90%;
-  }
-
-  .grok-thought-copy {
-    gap: 6px;
-  }
-
-  .chatgpt-experience.has-details {
-    display: block;
-    width: 100%;
-  }
-
-  .chatgpt-details-scrim {
-    position: absolute;
-    z-index: 4;
-    inset: 0;
-    display: block;
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.42);
-  }
-
-  .chatgpt-details {
-    position: absolute;
-    z-index: 5;
-    top: 0;
-    right: 0;
-    width: min(94%, 430px);
-    height: min(680px, 100%);
-  }
-}
-
-@container agent-pane (max-width: 420px) {
-  .grok-thought-summary {
-    display: none;
-  }
-
-  .grok-thought-body {
-    margin-left: 24px;
   }
 }
 
@@ -3772,10 +2955,6 @@ button.chatgpt-thinking-row.is-selected {
   .official-stream-caret,
   .official-plan-running-arrow,
   .official-tool-spinner,
-  .chatgpt-thinking-row.is-entering,
-  .chatgpt-shimmer,
-  .claude-spark.is-active img,
-  .claude-shimmer,
   .agent-activity-pulse.is-active > span {
     animation: none;
   }
@@ -3790,24 +2969,10 @@ button.chatgpt-thinking-row.is-selected {
     -webkit-text-fill-color: currentColor;
   }
 
-  .chatgpt-shimmer,
-  .claude-shimmer {
-    color: var(--text-faint);
-    background: none;
-    -webkit-text-fill-color: currentColor;
-  }
-
-  .claude-spark.is-active img {
-    transform: translateY(0);
-  }
-
   .official-chevron,
   .official-disclosure,
   .official-disclosure-inner,
-  .official-plan-progress span,
-  .grok-loader-slot,
-  .grok-hover-chevron,
-  .grok-hover-chevron svg {
+  .official-plan-progress span {
     transition: none;
   }
 }

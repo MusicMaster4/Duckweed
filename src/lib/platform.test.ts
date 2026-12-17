@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test";
 import {
   cKeyAction,
   isApplePlatform,
-  isAppModifier,
   isControlChord,
   isFullscreenHotkey,
   isFullscreenKey,
@@ -56,15 +55,6 @@ describe("isControlChord", () => {
     expect(isControlChord({ ctrlKey: true, metaKey: false })).toBe(true);
     expect(isControlChord({ ctrlKey: false, metaKey: true })).toBe(false);
     expect(isControlChord({ ctrlKey: true, metaKey: true })).toBe(false);
-  });
-});
-
-describe("isAppModifier", () => {
-  test("accepts either modifier on every platform for app shortcuts", () => {
-    expect(isAppModifier({ ctrlKey: true, metaKey: false }, true)).toBe(true);
-    expect(isAppModifier({ ctrlKey: false, metaKey: true }, true)).toBe(true);
-    expect(isAppModifier({ ctrlKey: true, metaKey: false }, false)).toBe(true);
-    expect(isAppModifier({ ctrlKey: false, metaKey: true }, false)).toBe(true);
   });
 });
 

@@ -22,7 +22,6 @@ type PushSender = (
 ) => Promise<void>;
 
 interface PairingRow {
-  pair_id: string;
   registration_token_hash: string;
   send_token_hash: string;
   expires_at: number | null;
@@ -119,8 +118,7 @@ async function readBody(request: Request): Promise<Json | null> {
 }
 
 function pathParts(pathname: string): string[] {
-  const parts = pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-  return parts[0] === "api" ? parts.slice(1) : parts;
+  return pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
 }
 
 function envelope(value: unknown, max: number): { nonce: string; ciphertext: string } | null {
@@ -133,7 +131,7 @@ function envelope(value: unknown, max: number): { nonce: string; ciphertext: str
 
 async function pairing(env: Env, pairId: string): Promise<PairingRow | null> {
   return env.DB.prepare(`
-    SELECT pair_id, registration_token_hash, send_token_hash, expires_at,
+    SELECT registration_token_hash, send_token_hash, expires_at,
            device_id, device_name, device_proof, fcm_token,
            receive_token_hash, paired_at
       FROM pairings

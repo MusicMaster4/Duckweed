@@ -8,7 +8,6 @@ import {
   CONFETTI_H,
   CONFETTI_SPAWN_S,
   CONFETTI_W,
-  confettiActive,
   paintChecklistConfetti,
 } from "./checklistConfetti";
 
@@ -77,16 +76,6 @@ describe("paintChecklistConfetti", () => {
   test("clears after the celebration window", () => {
     const done = paintChecklistConfetti(CONFETTI_DURATION_S + 0.05);
     expect(nonSpaceCount(done)).toBe(0);
-  });
-});
-
-describe("confettiActive", () => {
-  test("stays live only for the short celebration window", () => {
-    expect(confettiActive(0)).toBe(true);
-    expect(confettiActive(CONFETTI_SPAWN_S)).toBe(true);
-    expect(confettiActive(CONFETTI_DURATION_S - 0.01)).toBe(true);
-    expect(confettiActive(CONFETTI_DURATION_S)).toBe(false);
-    expect(confettiActive(-0.1)).toBe(false);
   });
 });
 

@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { syncWebviewBounds, toggleWindowFullscreen } from "./ipc";
 
 function isTauri(): boolean {
@@ -38,13 +37,4 @@ export async function toggleFullscreen(): Promise<boolean> {
     // The OS or the browser can refuse; leave the window as-is.
   }
   return false;
-}
-
-export async function isFullscreen(): Promise<boolean> {
-  if (isTauri()) return getCurrentWindow().isFullscreen();
-  return !!document.fullscreenElement;
-}
-
-export async function toggleMaximize(): Promise<void> {
-  await getCurrentWindow().toggleMaximize();
 }

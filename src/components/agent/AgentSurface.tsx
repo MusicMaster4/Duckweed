@@ -30,7 +30,7 @@ import {
 } from "../../lib/agentScroll";
 import {
   COMPLETED_WORKFLOW_TTL_MS,
-  latestWorkflow as findLatestWorkflow,
+  latestWorkflow,
   workflowIsComplete,
 } from "../../lib/agentWorkflow";
 import { workStatusLabel } from "../../lib/agentWorkDuration";
@@ -85,10 +85,6 @@ function formatTokens(count: number): string {
 function workflowVariant(agent: AgentSessionState["agent"]): OfficialVariant | "cursor" | "opencode" {
   if (agent === "codex") return "chatgpt";
   return agent;
-}
-
-export function latestWorkflow(items: AgentSessionState["items"]) {
-  return findLatestWorkflow(items);
 }
 
 const EMPTY_ITEMS: AgentSessionState["items"] = [];
@@ -910,12 +906,10 @@ export function AgentSurface({
           now={clockNow}
           rosters={rosters}
           peekedCallId={peekedCallId}
-          focusedCallId={focusedCallId}
           onShowMap={showAgentMap}
           onPeek={peekSubagent}
           onOpen={openSubagent}
           onClosePeek={closePeek}
-          onLeaveFocus={leaveFocus}
         >
           {multiPane ? (
             <SubagentMultiPane

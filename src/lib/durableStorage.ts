@@ -18,8 +18,6 @@ export const DURABLE_KEYS = [
   "duckweed:checklist:v1",
   // Model, reasoning, and access choices for each custom agent CLI.
   "duckweed:agent-preferences:v1",
-  // Named pane arrangements and their optional startup commands.
-  "duckweed:layouts:v1",
   // User-authored prompt templates shared by every terminal and agent.
   "duckweed:prompt-templates:v1",
   // Focused time, daily limit, and the local day it belongs to.
@@ -37,12 +35,37 @@ export const DURABLE_KEYS = [
 
 export type DurableKey = (typeof DURABLE_KEYS)[number];
 
+/**
+ * Keys that hold one window's threads. Each running Duckweed process owns a
+ * separate copy (see `WORKSPACE_KEYS` in main.rs). Two windows can share one
+ * WebView profile, so the local copies are kept apart here as well.
+ */
+const WORKSPACE_KEYS = new Set<string>([
+  "duckweed:state:v1",
+  "duckweed:workspace-recovery:v1",
+  "duckweed:inbox:v1",
+  "duckweed:checklist:v1",
+  "duckweed:thread-activity:v1",
+]);
+
+let workspaceSlot = 0;
+
+/** The localStorage name for `key` in this process's workspace. */
+export function localStorageKey(key: string): string {
+  return workspaceSlot > 0 && WORKSPACE_KEYS.has(key) ? `${key}@${workspaceSlot}` : key;
+}
+
+/** Test seam. The app learns its slot once, before any module reads storage. */
+export function setWorkspaceSlot(slot: number): void {
+  workspaceSlot = Number.isInteger(slot) && slot > 0 ? slot : 0;
+}
+
 // Native recovery may be larger than the WebView quota (for example images).
 const restoredFallbacks = new Map<DurableKey, string>();
 
 export function readStoredValue(key: DurableKey): string | null {
   if (restoredFallbacks.has(key)) return restoredFallbacks.get(key)!;
-  try { return (globalThis.window?.localStorage ?? globalThis.localStorage).getItem(key); }
+  try { return (globalThis.window?.localStorage ?? globalThis.localStorage).getItem(localStorageKey(key)); }
   catch { return null; }
 }
 
@@ -104,6 +127,9 @@ export async function restoreDurableStorage(): Promise<void> {
   if (!TAURI_RUNTIME) return;
   let saved: Record<string, string>;
   try {
+    // The slot decides which workspace settings_load returns, and which local
+    // copies belong to this window. Learn it before reading either.
+    setWorkspaceSlot(await invoke<number>("workspace_slot_get"));
     saved = await invoke<Record<string, string>>("settings_load");
   } catch (error) {
     // The WebView copy remains usable if native storage is temporarily
@@ -115,7 +141,8 @@ export async function restoreDurableStorage(): Promise<void> {
   for (const key of DURABLE_KEYS) {
     try {
       const nativeValue = saved[key];
-      const existing = localStorage.getItem(key);
+      const local = localStorageKey(key);
+      const existing = localStorage.getItem(local);
 
       if (key === COMMAND_HISTORY_KEY) {
         if (nativeValue === undefined && existing === null) continue;
@@ -133,7 +160,7 @@ export async function restoreDurableStorage(): Promise<void> {
           await invoke("settings_save", { key, value: existing });
         } else {
           restoredFallbacks.set(key, nativeValue);
-          localStorage.setItem(key, nativeValue);
+          localStorage.setItem(local, nativeValue);
           restoredFallbacks.delete(key);
         }
       } else if (existing !== null) {

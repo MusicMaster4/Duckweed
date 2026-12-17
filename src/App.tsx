@@ -102,6 +102,7 @@ import {
   acknowledgeCompletion,
   shouldAcknowledgeMobileCompletion,
   shouldFlashCompletionReview,
+  VISIBLE_COMPLETION_READ_MS,
   type CompletionFlash,
 } from "./lib/completionHighlights";
 import {
@@ -168,6 +169,7 @@ import {
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
+  mobileInboxMembership,
   mobileTerminalStatus,
   mobileUsageLimits,
   truncateUtf8,
@@ -280,10 +282,16 @@ function threadName(tab: Tab, term: string) {
   return tab.project ? tab.project.name + " / " + title : title;
 }
 
+function freshTab(): Tab {
+  const root = leaf(terminals.newTermId());
+  return { id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, project: null };
+}
+
 function boot() {
   const saved = load();
-  if (saved && saved.tabs.length > 0) {
-    const tabs: Tab[] = saved.tabs.map((entry, i) => {
+  // A second window starts with the saved preferences and no threads.
+  if (saved) {
+    const tabs: Tab[] = saved.tabs.length === 0 ? [freshTab()] : saved.tabs.map((entry, i) => {
       const root = rehydrate(entry.root);
       return {
         // Keep the saved id: per-tab checklists are filed under it.
@@ -291,7 +299,6 @@ function boot() {
         title: entry.title || `Terminal ${i + 1}`,
         root,
         activeLeaf: leaves(root).find((node) => node.id === entry.activeLeaf)?.id ?? leaves(root)[0].id,
-        zoomedLeaf: leaves(root).find((node) => node.id === entry.zoomedLeaf)?.id ?? null,
         project: entry.project ? provisionalProject(entry.project) : null,
         pinned: entry.pinned === true,
         color: entry.color ?? null,
@@ -315,6 +322,7 @@ function boot() {
       agentFollowupMode: saved.agentFollowupMode,
       advanceAfterSend: saved.advanceAfterSend,
       inboxReviewMinutes: saved.inboxReviewMinutes,
+      backgroundWaitInInbox: saved.backgroundWaitInInbox,
       closeUnusedThreads: saved.closeUnusedThreads,
       unusedThreadDays: saved.unusedThreadDays,
       sleepIdleThreads: saved.sleepIdleThreads,
@@ -329,21 +337,12 @@ function boot() {
       toolsWidth: saved.toolsWidth,
     };
   }
-  const term = terminals.newTermId();
-  const root = leaf(term);
-  const tab: Tab = {
-    id: uid("tab"),
-    title: "Terminal 1",
-    root,
-    activeLeaf: root.id,
-    zoomedLeaf: null,
-    project: null,
-  };
+  const tab = freshTab();
   return {
     tabs: [tab],
     activeTabId: tab.id,
     lastProject: null as string | null,
-    recents: saved?.recents ?? [],
+    recents: [] as string[],
     fontSize: DEFAULT_FONT_SIZE,
     shell: null as string | null,
     highlight: true,
@@ -354,6 +353,7 @@ function boot() {
     agentFollowupMode: "queue" as const,
     advanceAfterSend: true,
     inboxReviewMinutes: DEFAULT_INBOX_REVIEW_MINUTES,
+    backgroundWaitInInbox: false,
     closeUnusedThreads: true,
     unusedThreadDays: DEFAULT_UNUSED_THREAD_DAYS,
     sleepIdleThreads: DEFAULT_SLEEP_IDLE_THREADS,
@@ -412,6 +412,7 @@ export default function App() {
   const advanceAfterSendRef = useRef(advanceAfterSend);
   advanceAfterSendRef.current = advanceAfterSend;
   const [inboxReviewMinutes, setInboxReviewMinutes] = useState(initial.inboxReviewMinutes);
+  const [backgroundWaitInInbox, setBackgroundWaitInInbox] = useState(initial.backgroundWaitInInbox);
   const [closeUnusedThreads, setCloseUnusedThreads] = useState(initial.closeUnusedThreads);
   const [unusedThreadDays, setUnusedThreadDays] = useState(initial.unusedThreadDays);
   const [sleepIdleThreads, setSleepIdleThreads] = useState(initial.sleepIdleThreads);
@@ -538,7 +539,14 @@ export default function App() {
    * hiding the explorer, or opening settings cannot unmount a dirty buffer.
    */
   const [openFile, setOpenFile] = useState<OpenFileState | null>(null);
-  const updater = useUpdater({ beforeInstall: confirmUpdateWithRunningProcesses });
+  // The installer ends this process without a close request or an unload
+  // event, so anything still waiting for a checkpoint must reach disk first.
+  const saveBeforeUpdate = useCallback(async () => {
+    saveWorkspaceRef.current();
+    agentSessions.flushRecovery();
+    await flushDurableStorage();
+  }, []);
+  const updater = useUpdater({ beforeInstall: confirmUpdateWithRunningProcesses, beforeExit: saveBeforeUpdate });
 
   // Handlers read state through refs so keyboard shortcuts and pointer drags
   // never act on a stale snapshot.
@@ -594,7 +602,7 @@ export default function App() {
 
   const {
     reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
-    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, markedUnread, checkpointInbox,
   } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000, backgroundWaits);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
@@ -651,8 +659,8 @@ export default function App() {
       available: status && status !== "available" ? false : undefined,
     };
   }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
-  const mobileView = useRef({ mobileInfo, projectPaths, reviews });
-  mobileView.current = { mobileInfo, projectPaths, reviews };
+  const mobileView = useRef({ mobileInfo, projectPaths, reviews, backgroundWaitInInbox });
+  mobileView.current = { mobileInfo, projectPaths, reviews, backgroundWaitInInbox };
   const toggleProjectPin = useCallback((path: string) => {
     const key = projectKey(path);
     setProjectPins(prev => prev.some(item => projectKey(item) === key)
@@ -753,6 +761,7 @@ export default function App() {
   const acknowledgeTerm = useCallback((termId: string) => {
     const completionSeq = mobileCompletionSeqs.current.get(termId);
     if (completionSeq !== undefined) readCompletionSeqsRef.current.set(termId, completionSeq);
+    markedUnread.current.delete(termId);
     cancelPendingMobileCompletionsForTerm(termId);
     updateUnread(acknowledgeCompletion(unreadTermIdsRef.current, termId));
     window.dispatchEvent(new Event("duckweed:mobile-read"));
@@ -775,6 +784,7 @@ export default function App() {
   // review clock, and the next visit reads it again like a fresh completion.
   const markUnread = useCallback((termId: string) => {
     readCompletionSeqsRef.current.delete(termId);
+    markedUnread.current.add(termId);
     dismiss(termId);
     updateUnread(new Set(unreadTermIdsRef.current).add(termId));
   }, [dismiss, updateUnread]);
@@ -861,6 +871,37 @@ export default function App() {
     [isSelectedTerm],
   );
 
+  // A completion on the thread in front of the user starts unread like any
+  // other, then counts as read after a short look. Leaving the thread, the
+  // window or the app view before then keeps it unread in the Inbox.
+  const visibleTerm = home || settingsActive || dailyLocked ? null : activeTerm;
+  const visibleUnread = visibleTerm !== null && unreadTermIds.has(visibleTerm);
+  useEffect(() => {
+    if (!visibleUnread || visibleTerm === null) return;
+    let timer: number | null = null;
+    const cancel = () => {
+      if (timer === null) return;
+      window.clearTimeout(timer);
+      timer = null;
+    };
+    const arm = () => {
+      cancel();
+      if (!document.hasFocus()) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (document.hasFocus() && unreadTermIdsRef.current.has(visibleTerm)) reviewTerm(visibleTerm);
+      }, VISIBLE_COMPLETION_READ_MS);
+    };
+    arm();
+    window.addEventListener("focus", arm);
+    window.addEventListener("blur", cancel);
+    return () => {
+      cancel();
+      window.removeEventListener("focus", arm);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [visibleTerm, visibleUnread, reviewTerm, unreadTermIdsRef]);
+
   // Window focus dismisses the taskbar badge immediately.
   useEffect(() => {
     window.addEventListener("focus", syncTaskbarCompletionBadge);
@@ -934,6 +975,7 @@ export default function App() {
     spawnOpts.current.delete(term);
     mobileRawLaunches.current.delete(term);
     inboxAttention.current.delete(term);
+    markedUnread.current.delete(term);
     mobileCompletionSeqs.current.delete(term);
     readCompletionSeqsRef.current.delete(term);
     mobileHistoryRef.current.delete(term);
@@ -986,7 +1028,7 @@ export default function App() {
       ...(targets.length === 1 ? targets[0] : { targets }),
       payload, destination: scheduleDestination(agent, meta?.agent ?? null),
     });
-    workspaceRecovery.update(termId, { scheduled: next.get(termId) });
+    workspaceRecovery.commit(termId, { scheduled: next.get(termId) });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
     return true;
@@ -996,7 +1038,7 @@ export default function App() {
     if (!scheduledSendsRef.current.has(termId)) return;
     const next = new Map(scheduledSendsRef.current);
     next.delete(termId);
-    workspaceRecovery.update(termId, { scheduled: null });
+    workspaceRecovery.commit(termId, { scheduled: null });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
   }, []);
@@ -1028,7 +1070,7 @@ export default function App() {
 
     const next = new Map(timedSendsRef.current);
     next.set(termId, pending);
-    workspaceRecovery.update(termId, { timed: null, timedMessages: pending });
+    workspaceRecovery.commit(termId, { timed: null, timedMessages: pending });
     timedSendsRef.current = next;
     setTimedSends(next);
     return true;
@@ -1040,7 +1082,7 @@ export default function App() {
     const pending = messageId ? next.get(termId)!.filter(send => send.id !== messageId) : [];
     if (pending.length) next.set(termId, pending);
     else next.delete(termId);
-    workspaceRecovery.update(termId, { timed: null, timedMessages: pending });
+    workspaceRecovery.commit(termId, { timed: null, timedMessages: pending });
     timedSendsRef.current = next;
     setTimedSends(next);
   }, []);
@@ -1153,6 +1195,8 @@ export default function App() {
       for (const [termId, scheduled] of next) {
         if (previous.get(termId) !== scheduled) workspaceRecovery.update(termId, { scheduled });
       }
+      // An armed send whose trigger is lost after a reload would wait forever.
+      workspaceRecovery.flush();
       scheduledSendsRef.current = next;
       setScheduledSends(next);
     },
@@ -1283,7 +1327,7 @@ export default function App() {
     }
     const root = leaf(term);
     const next: Tab = {
-      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id, zoomedLeaf: null,
+      id: uid("tab"), title: folder.name, project: folder, root, activeLeaf: root.id,
     };
     // Only the initiating phone changes focus. Keep the desktop user's place.
     mobileFocusedTerminalsRef.current.set(command.deviceId, term);
@@ -1435,6 +1479,7 @@ export default function App() {
             const experience = session
               ? mobileAgentExperience(session, isFocused, experienceBudget)
               : undefined;
+            const backgroundWait = waitingForBackgroundWork(liveSession);
             if (session && experience && isFocused) {
               focusedExperienceByTerm.set(node.term, { session, experience });
             }
@@ -1444,9 +1489,14 @@ export default function App() {
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
                 session?.label ?? rawAgent, meta?.shellLabel || savedPane?.shell || undefined),
               pinned: !!tab.pinned,
-              inbox: status === "waiting" || status === "error" || waitingForBackgroundWork(liveSession) ||
-                (status !== "working" && status !== "starting" &&
-                  (unreadTermIdsRef.current.has(node.term) || mobileView.current.reviews.has(node.term))),
+              inbox: mobileInboxMembership({
+                status,
+                backgroundWait,
+                unread: unreadTermIdsRef.current.has(node.term),
+                reviewed: mobileView.current.reviews.has(node.term),
+                backgroundWaitInInbox: mobileView.current.backgroundWaitInInbox,
+              }),
+              backgroundWait: backgroundWait || undefined,
               shell: shellLabel,
               agent: session?.label ?? rawAgent,
               model: session?.model ?? null,
@@ -1458,6 +1508,7 @@ export default function App() {
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
               unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
+              markedUnread: markedUnread.current.has(node.term) || undefined,
               completionSeq: mobileCompletionSeqs.current.get(node.term) ?? 0,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
               experience,
@@ -1698,7 +1749,7 @@ export default function App() {
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, backgroundWaitInInbox]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1762,6 +1813,7 @@ export default function App() {
                 const liveSession = agentSessions.get(command.terminalId);
                 const session = liveSession ?? agentSessions.hibernatedState(command.terminalId);
                 if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
+                if (!session && command.action === "side") reject("The agent is unavailable. Open the thread and try the side chat again.");
                 if (!liveSession && (command.action === "model" || command.action === "effort")) {
                   if (session) wakeTerm(command.terminalId);
                   reject("The agent is waking up. Reopen the picker in a moment and try again.");
@@ -1788,6 +1840,15 @@ export default function App() {
                       mobileSentHistoryRef.current.delete(`${command.deviceId}:${command.terminalId}`);
                       await agentSessions.resume(command.terminalId, selected.id, selected.title);
                     }
+                  } else if (action === "side" && (command.text?.trim() || command.images.length > 0)) {
+                    if (!liveSession) {
+                      wakeTerm(command.terminalId);
+                      reject("The agent is waking up. Send the side message again in a moment.");
+                    } else if (!agentSessions.submitSide(command.terminalId, command.text ?? "", command.images)) {
+                      reject("The side chat is not available yet. Try again in a moment.");
+                    }
+                  } else if (action === "close_side") {
+                    agentSessions.dismissSideQuestion(command.terminalId);
                   } else if (action === "cancel_schedule") {
                     cancelSchedule(command.terminalId);
                     cancelTimedSend(command.terminalId);
@@ -1820,6 +1881,14 @@ export default function App() {
                 triggerWorkspaceRefresh = true;
               } else if (command.kind === "read" && command.terminalId) {
                 acknowledgeTermFromMobile(command.terminalId, command.completionSeq);
+              } else if (command.kind === "inbox" && command.terminalId) {
+                // Same as the sidebar's Settle and Mark as unread buttons.
+                const termId = command.terminalId;
+                if (tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === termId))) {
+                  if (command.action === "settle") resolveInbox(termId);
+                  else if (command.action === "unread") markUnread(termId);
+                }
+                triggerWorkspaceRefresh = true;
               } else if (
                 command.kind === "approval" &&
                 command.terminalId &&
@@ -1931,7 +2000,7 @@ export default function App() {
       stopped = true;
       void syncTick.then((off) => off());
     };
-  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
+  }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, resolveInbox, markUnread, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
 
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.
@@ -2013,9 +2082,14 @@ export default function App() {
       const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(termId));
       mobileCompletionSeqs.current.set(termId, receipt);
       const sessionExited = !previous.exited && current.exited;
+      // A turn that ends on background work stays under Running unless the
+      // user moved those waits to the Inbox, so it has not finished yet.
+      const quietBackgroundWait = !sessionExited &&
+        !mobileView.current.backgroundWaitInInbox && waitingForBackgroundWork(agentState);
       const completionCue =
         !dailyLockedRef.current &&
         completionSoundEnabledRef.current &&
+        !quietBackgroundWait &&
         (sessionExited || shouldPlayCompletionSound(previous, current))
           ? chooseCompletionCue()
           : null;
@@ -2081,8 +2155,10 @@ export default function App() {
         flashCompletion(termId, "focused");
       }
       // The selected thread may be open behind a draft or another window.
-      // Every completion starts a fresh unread cycle, including this one.
+      // Every completion starts a fresh unread cycle, including this one. The
+      // visible thread then reads itself after a short delay.
       dismiss(termId);
+      markedUnread.current.delete(termId);
       // A second completion can supersede one that is still unread. Publish
       // the new receipt even when membership did not change.
       updateUnread(new Set(unreadTermIdsRef.current).add(termId));
@@ -2122,7 +2198,8 @@ export default function App() {
    * - A pane the custom agent UI owns reports its own status, so `working`,
    *   `starting` and `waiting` are read straight off the session. `waiting`
    *   counts as busy: an agent blocked on a permission prompt has not finished,
-   *   and suspending the machine under it would strand the turn.
+   *   and suspending the machine under it would strand the turn. So does an
+   *   idle agent still waiting on a background process (the amber triangle).
    * - A pane running an agent CLI in the terminal stays "busy" for as long as
    *   the CLI is open, so outstanding turns are what count instead.
    * - Anything else is an ordinary command: `busy` means a child process.
@@ -2132,25 +2209,19 @@ export default function App() {
     for (const tab of tabsRef.current) {
       const panes = leaves(tab.root);
       panes.forEach(node => {
-        const meta = terminals.getMeta(node.term);
-        if (!meta || meta.exited) return;
         const where = threadName(tab, node.term);
 
+        // The session speaks for itself, so read it before the terminal meta:
+        // a live agent waiting on background work must never be skipped.
         const agent = agentSessions.get(node.term);
         if (agent) {
-          const reason =
-            agent.status === "working"
-              ? "agent-working"
-              : agent.status === "starting"
-                ? "agent-starting"
-                : agent.status === "waiting"
-                  ? "agent-waiting"
-                  : agent.status === "idle" && hasActiveSubagents(agent.items)
-                    ? "agent-subagents"
-                    : waitingForBackgroundWork(agent) ? "process" : null;
+          const reason = powerWatch.agentBusyReason(agent);
           if (reason) entries.push({ termId: node.term, label: `${where} · ${agent.label}`, reason });
           return;
         }
+
+        const meta = terminals.getMeta(node.term);
+        if (!meta || meta.exited) return;
 
         if (meta.agent) {
           if (terminals.hasPendingAgentTurn(node.term)) {
@@ -2351,7 +2422,7 @@ export default function App() {
     const root = leaf(term);
     const next: Tab = {
       id: uid("tab"), title: folder.name, root, activeLeaf: root.id,
-      zoomedLeaf: null, project: folder,
+      project: folder,
     };
     if (launch) {
       terminals.openThread(term, { cwd, shell }, launch, "", { exactSettings: true });
@@ -2375,7 +2446,7 @@ export default function App() {
     if (!remaining.length) {
       const root = leaf(createTerm({ cwd: null }));
       const fresh: Tab = {
-        id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, zoomedLeaf: null, project: null,
+        id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, project: null,
       };
       setTabs([fresh]);
       setActiveTabId(fresh.id);
@@ -2615,7 +2686,6 @@ export default function App() {
           title: info.name,
           root,
           activeLeaf: root.id,
-          zoomedLeaf: null,
           project: info,
         };
         setTabs(prev => [...prev, tab]);
@@ -2739,7 +2809,7 @@ export default function App() {
       updateTab(tab.id, t => ({ ...t, project: info, title, root, activeLeaf: root.id }));
       showThread(tab.id);
     } else {
-      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, zoomedLeaf: null, project: info };
+      const next: Tab = { id: uid("tab"), title, root, activeLeaf: root.id, project: info };
       setTabs(prev => [...prev, next]);
       showThread(next.id);
     }
@@ -2840,6 +2910,27 @@ export default function App() {
     void openLocalThread();
   }
 
+  // Leave a thread for the next Inbox thread never opened, or for the new
+  // thread page when none is left or the Inbox is not the visible list.
+  const leaveForNextInbox = useCallback((termId: string, order: readonly string[] | null) => {
+    const next = order && nextInboxThread(order, termId, unreadTermIdsRef.current, markedUnread.current,
+      inboxOrder.current ?? []);
+    const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
+    if (target) selectTab(target.id);
+    else showProjects();
+  }, [inboxOrder, markedUnread, unreadTermIdsRef, selectTab, showProjects]);
+
+  // Settling the open thread from the Inbox moves on like a reply does.
+  // A thread settled from another row or from the phone stays where it is.
+  const settleThread = useCallback((termId: string) => {
+    const order = inboxOrder.current;
+    const leaving = !!order?.includes(termId) && isSelectedTerm(termId) &&
+      !settingsActiveRef.current && !dailyLockedRef.current;
+    resolveInbox(termId);
+    if (!leaving) return;
+    leaveForNextInbox(termId, order);
+  }, [inboxOrder, isSelectedTerm, resolveInbox, leaveForNextInbox]);
+
   useEffect(() => {
     const offOpen = bus.on("thread:open", request => {
       if (dailyLockedRef.current || settingsActiveRef.current) return;
@@ -2871,10 +2962,7 @@ export default function App() {
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
             settingsActiveRef.current || dailyLockedRef.current) return;
-        const next = order && nextInboxThread(order, termId, reviews, inboxOrder.current ?? []);
-        const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
-        if (target) selectTab(target.id);
-        else showProjects();
+        leaveForNextInbox(termId, order);
       });
     });
     return () => { offOpen(); offProvider(); offSent(); };
@@ -3120,6 +3208,7 @@ export default function App() {
       agentFollowupMode,
       advanceAfterSend,
       inboxReviewMinutes,
+      backgroundWaitInInbox,
       closeUnusedThreads,
       unusedThreadDays,
       sleepIdleThreads,
@@ -3154,6 +3243,7 @@ export default function App() {
     agentFollowupMode,
     advanceAfterSend,
     inboxReviewMinutes,
+    backgroundWaitInInbox,
     closeUnusedThreads,
     unusedThreadDays,
     sleepIdleThreads,
@@ -4109,7 +4199,7 @@ export default function App() {
             <ThreadIcon name="back" />Back to workspace
           </button>
         ) : activeTab && activeTerm && (
-          <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects} changes={changes.stats}
+          <ThreadHeader tab={activeTab} projectName={displayProject?.name} term={activeTerm} title={activeTitle} home={home} onHome={showProjects}
             color={tabColorHex(projectColor)} scheduled={timedSends.has(activeTerm) || scheduledSends.has(activeTerm)}
             onChanges={() => setReviewTarget("active")}
             onTerminal={() => openSibling("terminal")}
@@ -4137,9 +4227,9 @@ export default function App() {
             active={home ? null : activeTerm}
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
-            highlighted={highlightedAgentTermId} onSettle={resolveInbox} onMarkUnread={markUnread}
+            highlighted={highlightedAgentTermId} onSettle={settleThread} onMarkUnread={markUnread}
             unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
-            inboxOrder={inboxOrder} working={workingAgentTermIds}
+            inboxOrder={inboxOrder} backgroundWaitInInbox={backgroundWaitInInbox} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
             onBrowse={() => { setSettingsActive(false); void openProject({ newTab: !!project }); }}
@@ -4208,6 +4298,7 @@ export default function App() {
                 agentFollowupMode={agentFollowupMode}
                 advanceAfterSend={advanceAfterSend}
                 inboxReviewMinutes={inboxReviewMinutes}
+                backgroundWaitInInbox={backgroundWaitInInbox}
                 closeUnusedThreads={closeUnusedThreads}
                 unusedThreadDays={unusedThreadDays}
                 sleepIdleThreads={sleepIdleThreads}
@@ -4242,6 +4333,7 @@ export default function App() {
                 }}
                 onToggleAdvanceAfterSend={() => setAdvanceAfterSend((enabled) => !enabled)}
                 onInboxReviewMinutes={(minutes) => setInboxReviewMinutes(inboxReviewMinutesSetting(minutes))}
+                onToggleBackgroundWaitInInbox={() => setBackgroundWaitInInbox((enabled) => !enabled)}
                 onToggleCloseUnusedThreads={() => setCloseUnusedThreads((enabled) => !enabled)}
                 onUnusedThreadDays={(days) => setUnusedThreadDays(unusedThreadDaysSetting(days))}
                 onToggleSleepIdleThreads={() => setSleepIdleThreads((enabled) => !enabled)}
@@ -4333,6 +4425,8 @@ export default function App() {
         onFontSize={applyFontSize}
         updater={updater}
         onProjectRefresh={() => void refreshProject(activeTab?.id)}
+        changes={home || settingsActive ? null : changes.stats}
+        onChanges={() => setReviewTarget("active")}
       />
 
       {dailyLocked && (

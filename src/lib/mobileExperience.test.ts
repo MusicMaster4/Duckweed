@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mobileAgentExperience, mobileExperienceOlderItems } from "./mobileExperience";
+import { mobileAgentExperience, mobileExperienceOlderItems, mobileSideConversation } from "./mobileExperience";
 import { fitMobileWorkspaceSnapshot, MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES, utf8ByteLength } from "./mobileWorkspace";
 import { emptyUsage, type AgentSessionState } from "./agents/types";
 import type { MobileWorkspaceSnapshot } from "./ipc";
@@ -65,5 +65,30 @@ describe("mobile desktop experience", () => {
     expect(older[0]?.id).toBe("u0");
     expect(older[1]?.id).toBe("a0");
     expect(older.length + focused.items.length).toBe(items.length);
+  });
+});
+
+describe("mobile side conversation", () => {
+  const side = {
+    id: "side", command: "/btw" as const,
+    turns: Array.from({ length: 12 }, (_, index) => ({
+      id: `t${index}`, conversationId: "side", command: "/btw" as const, question: `Question ${index}`,
+      answer: "a".repeat(9_000), status: "answered" as const,
+      images: [{ id: "img", name: "shot.png", mimeType: "image/png" as const, dataUrl: "data:image/png;base64,AAAA", size: 3 }],
+    })),
+  };
+  test("only the focused conversation carries the side chat", () => {
+    expect(mobileAgentExperience({ ...session, sideConversation: side }, true).sideConversation?.id).toBe("side");
+    expect(mobileAgentExperience({ ...session, sideConversation: side }, false).sideConversation).toBeUndefined();
+    expect(mobileAgentExperience(session, true).sideConversation).toBeUndefined();
+  });
+  test("keeps the newest turns inside a fixed budget and leaves images on the desktop", () => {
+    const result = mobileSideConversation(side)!;
+    expect(result.command).toBe("/btw");
+    expect(result.turns.at(-1)?.id).toBe("t11");
+    expect(result.turns.length).toBeLessThanOrEqual(8);
+    expect(utf8ByteLength(JSON.stringify(result))).toBeLessThan(36_000);
+    expect(result.turns.every(turn => !("images" in turn))).toBeTrue();
+    expect(side.turns[11].answer).toHaveLength(9_000);
   });
 });

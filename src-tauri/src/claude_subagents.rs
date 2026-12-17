@@ -18,10 +18,10 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
-
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::agent_sessions::modified_millis;
 
 use crate::agent_sessions::home_dir;
 
@@ -63,14 +63,6 @@ fn safe_component(value: &str) -> bool {
             .all(|char| char.is_ascii_alphanumeric() || char == '-' || char == '_')
 }
 
-fn modified_millis(path: &Path) -> i64 {
-    fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 fn project_roots(config_dir: Option<&str>) -> Vec<PathBuf> {
     let mut roots = Vec::new();

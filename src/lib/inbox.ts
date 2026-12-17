@@ -46,6 +46,8 @@ export interface InboxSnapshot {
   completionSeqs: Map<string, number>;
   readSeqs: Map<string, number>;
   attention: Set<string>;
+  // Unread threads the user marked by hand. They were already opened once.
+  marked: Set<string>;
 }
 
 // Persist only live thread identities and receipt metadata. A reviewed thread
@@ -60,7 +62,10 @@ export function inboxRowsToSave(terms: readonly string[], state: InboxSnapshot, 
     const until = state.reviews.get(term) ?? 0;
     const reviewUntil = !unread && until > now ? Math.min(until, now + span) : undefined;
     if (unread || reviewUntil || seq) {
-      rows.push({ term, unread, seq, read, reviewUntil, attention: state.attention.has(term) || undefined });
+      rows.push({
+        term, unread, seq, read, reviewUntil, attention: state.attention.has(term) || undefined,
+        marked: (unread && state.marked.has(term)) || undefined,
+      });
     }
   }
   return rows;
@@ -72,6 +77,7 @@ export function restoreInbox(raw: string | null, terms: readonly string[], now: 
   const reviews = new Map<string, number>();
   const result: InboxSnapshot = {
     unread: new Set(), reviews, completionSeqs: new Map(), readSeqs: new Map(), attention: new Set(),
+    marked: new Set(),
   };
   if (!raw) return result;
   try {
@@ -79,15 +85,17 @@ export function restoreInbox(raw: string | null, terms: readonly string[], now: 
     if (!Array.isArray(rows)) return result;
     for (const row of rows) {
       if (!row || !live.delete(row.term)) continue;
-      const { term, seq, read, unread, reviewUntil, attention } = row;
+      const { term, seq, read, unread, reviewUntil, attention, marked } = row;
       if (Number.isSafeInteger(seq) && seq > 0 && seq < Number.MAX_SAFE_INTEGER) {
         result.completionSeqs.set(term, seq);
         if (Number.isSafeInteger(read) && read > 0 && (read < seq || (read === seq && !unread))) {
           result.readSeqs.set(term, read);
         }
       }
-      if (unread === true) result.unread.add(term);
-      else if (Number.isSafeInteger(reviewUntil) && reviewUntil > now) {
+      if (unread === true) {
+        result.unread.add(term);
+        if (marked === true) result.marked.add(term);
+      } else if (Number.isSafeInteger(reviewUntil) && reviewUntil > now) {
         reviews.set(term, Math.min(reviewUntil, now + span));
       }
       if (attention === true && (result.unread.has(term) || reviews.has(term))) result.attention.add(term);
@@ -154,13 +162,16 @@ export function inboxNavigation(tabs: Tab[], order: readonly string[] | null): T
   return visible;
 }
 
-export function nextInboxThread(order: readonly string[], current: string, reviewed: InboxReviews,
-  visible: readonly string[] = order) {
+// Advance only to threads the user has never opened. Read threads and
+// threads marked unread by hand stay in the Inbox but are skipped. With
+// none left, the caller falls back to a new thread.
+export function nextInboxThread(order: readonly string[], current: string, unread: ReadonlySet<string>,
+  marked: ReadonlySet<string>, visible: readonly string[] = order) {
   const index = order.indexOf(current);
   if (index < 0) return;
   // A send animates asynchronously. Skip threads closed or answered while it
   // was in flight, and never jump to a newly arrived thread.
   const remaining = new Set(visible);
-  const others = [...order.slice(index + 1), ...order.slice(0, index)].filter(term => remaining.has(term));
-  return others.find(term => !reviewed.has(term)) ?? others[0];
+  return [...order.slice(index + 1), ...order.slice(0, index)]
+    .find(term => remaining.has(term) && unread.has(term) && !marked.has(term));
 }

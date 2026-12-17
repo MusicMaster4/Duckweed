@@ -218,10 +218,6 @@ object NotificationTools {
         messageIds.forEach { manager.cancel(it.hashCode()) }
     }
 
-    fun cancelAll(context: Context) {
-        NotificationManagerCompat.from(context).cancelAll()
-    }
-
     fun refreshApprovalActions(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val activeIds = context.getSystemService(NotificationManager::class.java)

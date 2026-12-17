@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
+import { useTicker } from "./agent/provider/ProviderExperienceParts";
 import {
   POWER_ACTION_GERUNDS,
   disarm,
@@ -19,7 +20,7 @@ import {
 export function PowerWatchBanner() {
   const state = useSyncExternalStore(subscribe, getState, getState);
   const visible = state.phase === "countdown";
-  const now = useTick(visible);
+  const now = useTicker(visible, 500);
 
   if (!visible) return null;
 
@@ -35,15 +36,4 @@ export function PowerWatchBanner() {
       </button>
     </div>
   );
-}
-
-function useTick(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
 }

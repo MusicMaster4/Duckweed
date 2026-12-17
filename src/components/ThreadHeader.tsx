@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as bus from "../lib/bus";
-import type { DiffStats, Tab } from "../lib/types";
+import type { Tab } from "../lib/types";
 import { ThreadIcon } from "./ThreadIcon";
 
 interface Props {
@@ -12,7 +12,6 @@ interface Props {
   onHome: () => void;
   color: string | null;
   scheduled: boolean;
-  changes: DiffStats | null;
   onChanges: () => void;
   onTerminal: () => void;
   toolsOpen: boolean;
@@ -23,7 +22,7 @@ interface Props {
 
 let pendingRename: string | null = null;
 
-export function ThreadHeader({ tab, projectName, term, title, home, onHome, color, scheduled, changes, onChanges, onTerminal, toolsOpen, toolsActive, onTools, onRename }: Props) {
+export function ThreadHeader({ tab, projectName, term, title, home, onHome, color, scheduled, onChanges, onTerminal, toolsOpen, toolsActive, onTools, onRename }: Props) {
   const project = tab.project;
   const [editing, setEditing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -68,7 +67,6 @@ export function ThreadHeader({ tab, projectName, term, title, home, onHome, colo
           }}><ThreadIcon name="clock" /></button>
         {project.is_git && <button className="thread-btn" title="Review changes (Ctrl+Shift+G)" aria-label="Review changes" onClick={onChanges}>
           <ThreadIcon name="diff" />
-          {!!changes?.files && <span className="thread-stats">+{changes.insertions} <i>-{changes.deletions}</i></span>}
         </button>}
         <button className="thread-btn" aria-label="New terminal in this folder" title="New terminal in this folder (Ctrl+Shift+E)" onClick={onTerminal}>
           <ThreadIcon name="terminal" />

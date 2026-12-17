@@ -122,11 +122,15 @@ export interface MobileTerminalSnapshot {
   pinned?: boolean;
   /** Desktop Inbox membership, including its grace period after reading. */
   inbox?: boolean;
+  /** The reply is ready but the agent is still waiting on a background process. */
+  backgroundWait?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */
   mode: "terminal" | "conversation";
   terminalColumns?: number;
   terminalRows?: number;
   unreadOnDesktop: boolean;
+  /** Unread because the user marked it by hand. Replies do not advance to it. */
+  markedUnread?: boolean;
   /** Current terminal completion identity, used to reject stale read receipts. */
   completionSeq: number;
   readCompletionSeq?: number | null;
@@ -281,7 +285,7 @@ export interface MobileRemoteCommand {
   deviceId: string;
   commandId: string;
   expectedMode?: "conversation" | "terminal" | null;
-  kind: "input" | "refresh" | "approval" | "question" | "read" | "create_terminal" | "close_terminal" | "agent_control";
+  kind: "input" | "refresh" | "approval" | "question" | "read" | "inbox" | "create_terminal" | "close_terminal" | "agent_control";
   terminalId: string | null;
   projectId: string | null;
   text: string | null;
@@ -297,7 +301,12 @@ export interface MobileRemoteCommand {
     dataUrl: string;
     size: number;
   }>;
-  action?: "interrupt" | "new_chat" | "model" | "effort" | "history" | "resume" | "schedule" | "cancel_schedule";
+  /**
+   * Actions for `agent_control`, plus `settle` and `unread` for `inbox`.
+   * `side` sends `text` to the side chat and `close_side` closes it.
+   */
+  action?: "interrupt" | "new_chat" | "model" | "effort" | "history" | "resume" | "schedule" | "cancel_schedule" |
+    "side" | "close_side" | "settle" | "unread";
   value?: string | null;
   scheduledAt?: number | null;
   targetTerminalId?: string | null;
@@ -340,9 +349,6 @@ export const mobilePairPoll = () =>
 
 export const mobileDeviceRemove = (id: string) =>
   invoke<MobileNotificationStatus>("mobile_device_remove", { id });
-
-export const mobileSendCompletion = (message: MobileCompletionMessage) =>
-  invoke<MobileSendResult>("mobile_send_completion", { message });
 
 /**
  * Delay completion delivery in the native process. WebView timers can be
@@ -391,9 +397,6 @@ export const mobileSendPromptTemplates = (templates: readonly import("./promptTe
 export const mobileSendExperienceHistory = (batch: MobileExperienceHistoryBatch) =>
   invoke<MobileSendResult>("mobile_send_experience_history", { batch });
 
-export const mobileSendPresence = () =>
-  invoke<MobileSendResult>("mobile_send_presence");
-
 export const mobilePollCommands = () =>
   invoke<MobileRemoteCommand[]>("mobile_poll_commands");
 
@@ -438,10 +441,6 @@ export interface PortSnapshot {
 
 /** Listening TCP ports owned by terminal and agent process trees. */
 export const portsList = () => invoke<PortSnapshot>("ports_list");
-
-/** Stop the process currently owning this Duckweed-created listener. */
-export const portClose = (pid: number, port: number) =>
-  invoke<void>("port_close", { pid, port });
 
 /** Expose a local HTTP listener through a temporary public tunnel. */
 export const portForward = (pid: number, port: number, ownerIds: string[] = []) =>

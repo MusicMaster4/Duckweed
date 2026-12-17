@@ -69,18 +69,6 @@ describe("usage formatting", () => {
     expect(usage.quotaRemaining({ used: 500, limit: null, percent: 0, unit: "tokens" })).toBe(0);
   });
 
-  test("run-out clocks read relative to today", () => {
-    const now = new Date(2026, 6, 26, 14, 0, 0).getTime(); // local Jul 26 2pm
-    expect(usage.formatEtaClock(now, now)).toBe("now");
-    expect(usage.formatEtaClock(now + 60_000, now)).not.toBe("now");
-    // Same calendar day → clock only
-    const sameDay = new Date(2026, 6, 26, 18, 30, 0).getTime();
-    expect(usage.formatEtaClock(sameDay, now).toLowerCase()).not.toContain("tomorrow");
-    // Next day
-    const tomorrow = new Date(2026, 6, 27, 9, 15, 0).getTime();
-    expect(usage.formatEtaClock(tomorrow, now).toLowerCase()).toContain("tomorrow");
-  });
-
   test("burn rates keep a decimal only while they are small", () => {
     expect(usage.formatPace(21.4)).toBe("21%/h");
     expect(usage.formatPace(2.5)).toBe("2.5%/h");
@@ -94,10 +82,6 @@ describe("usage formatting", () => {
     expect(usage.untilReset(now + 30 * 60_000, now)).toBe("in 30m");
     expect(usage.untilReset(now + 3 * 3_600_000 + 20 * 60_000, now)).toBe("in 3h 20m");
     expect(usage.untilReset(now + 50 * 3_600_000, now)).toBe("in 2d");
-
-    expect(usage.relativeTime(now, now)).toBe("just now");
-    expect(usage.relativeTime(now - 4 * 60_000, now)).toBe("4m ago");
-    expect(usage.relativeTime(now - 26 * 3_600_000, now)).toBe("yesterday");
   });
 });
 

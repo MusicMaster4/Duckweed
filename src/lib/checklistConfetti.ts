@@ -38,14 +38,6 @@ const FLAKE_COUNT = 68;
 const GLYPH_RATE = 8;
 
 /**
- * Whether the celebration overlay should still be mounted at time `t`
- * (seconds since the all-clear edge).
- */
-export function confettiActive(t: number): boolean {
-  return t >= 0 && t < CONFETTI_DURATION_S;
-}
-
-/**
  * Falling, morphing ASCII confetti.
  *
  * Deterministic in `t`. Spawns only during {@link CONFETTI_SPAWN_S}; every flake

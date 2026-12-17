@@ -134,15 +134,6 @@ export interface UsageQuery {
   refresh: boolean;
 }
 
-export interface Rates {
-  input: number;
-  output: number;
-  cache_read: number;
-  cache_write: number;
-}
-
-export type PriceOverrides = Record<string, Rates>;
-
 /**
  * Read every agent's transcripts and summarize them. The first call builds an
  * index and can take a moment; later calls only re-read files that changed.
@@ -202,12 +193,6 @@ export function prefetchUsage(
   );
   return task;
 }
-
-/** Saved rate overrides, plus the model names the built-in table covers. */
-export const usagePricing = () => invoke<[string[], PriceOverrides]>("usage_pricing");
-
-export const usageSetPricing = (overrides: PriceOverrides) =>
-  invoke<void>("usage_set_pricing", { overrides });
 
 // ---------------------------------------------------------------- colours
 
@@ -335,22 +320,6 @@ export function untilReset(at: number, now: number): string {
   return `in ${formatSpan(ms)}`;
 }
 
-/** `4m ago` / `yesterday` — when an agent last ran. */
-export function relativeTime(at: number, now: number): string {
-  const ms = now - at;
-  if (ms < 0) return "just now";
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "yesterday";
-  if (days < 30) return `${days}d ago`;
-  const months = Math.round(days / 30);
-  return months < 12 ? `${months}mo ago` : `${Math.round(days / 365)}y ago`;
-}
-
 export function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 ** 2) return `${(value / 1024).toFixed(0)} KB`;
@@ -379,37 +348,6 @@ export function quotaRemaining(
     return Math.max(0, limit.limit - limit.used);
   }
   return 0;
-}
-
-/**
- * When a limit is expected to empty, as a clock time rather than a countdown:
- * "4:40 PM" is something you can plan a session around, "in 2h 37m" is not.
- */
-export function formatEtaClock(at: number, now: number): string {
-  if (at <= now + 30_000) return "now";
-  const date = new Date(at);
-  const clock = date.toLocaleTimeString(USAGE_DATE_LOCALE, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfTarget = new Date(at);
-  startOfTarget.setHours(0, 0, 0, 0);
-  const dayDelta = Math.round(
-    (startOfTarget.getTime() - startOfToday.getTime()) / 86_400_000,
-  );
-  if (dayDelta === 0) return clock;
-  if (dayDelta === 1) return `tomorrow ${clock}`;
-  if (dayDelta > 1 && dayDelta < 7) {
-    const weekday = date.toLocaleDateString(USAGE_DATE_LOCALE, { weekday: "short" });
-    return `${weekday} ${clock}`;
-  }
-  const day = date.toLocaleDateString(USAGE_DATE_LOCALE, {
-    month: "short",
-    day: "numeric",
-  });
-  return `${day}, ${clock}`;
 }
 
 /** `21%/h` — a burn rate, kept to one significant decimal while it is small. */

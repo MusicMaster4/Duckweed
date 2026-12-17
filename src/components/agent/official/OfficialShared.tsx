@@ -17,7 +17,7 @@ import { AgentImageAttachments } from "../AgentImageAttachments";
 import { AgentMessageText } from "../AgentMessageText";
 import { MessageCopyButton } from "../MessageCopyButton";
 import { AgentProviderIcon } from "../AgentProviderIcon";
-import { SubagentBoardAnchor } from "../subagents/SubagentBoard";
+import { SubagentBoardAnchor, SubagentBoardForActivities } from "../subagents/SubagentBoard";
 import { useSubagentActivityUi } from "../subagents/SubagentUiContext";
 import { toolLoadingPhase } from "../toolLoadingPhase";
 import { preparingMessageFor, thinkingHeadlineFor } from "./preparingMessages";
@@ -1262,20 +1262,6 @@ export function ProviderEmpty({
   );
 }
 
-export function latestPlan(items: AgentItem[]): PlanItem | null {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (items[index].kind === "plan") return items[index] as PlanItem;
-  }
-  return null;
-}
-
-export function activityItems(items: AgentItem[]): Array<ToolItem | Extract<AgentItem, { kind: "thinking" }>> {
-  return items.filter(
-    (item): item is ToolItem | Extract<AgentItem, { kind: "thinking" }> =>
-      item.kind === "tool" || item.kind === "thinking",
-  );
-}
-
 /**
  * Present short assistant updates as thinking traces while preserving the last
  * assistant item of every completed turn as its final response.
@@ -1488,4 +1474,215 @@ export function activeAssistantId(
   if (!working) return null;
   const latest = items[items.length - 1];
   return latest?.kind === "assistant" && latest.streaming ? latest.id : null;
+}
+
+export interface OfficialTranscriptConfig {
+  variant: OfficialVariant;
+  transformItems?: (items: AgentItem[], working: boolean) => AgentItem[];
+  continuedIds?: (items: AgentItem[], status: ExperienceProps["status"]) => Set<string>;
+  excludeContinuedFromAnswer?: boolean;
+  answerLayerClass?: string;
+  answerDividerClass?: string;
+  answerShowStreaming?: boolean;
+  compactAssistantUpdate?: (text: string) => boolean;
+  stillWorking?: boolean;
+  errorStopsStillWorking?: boolean;
+  emptyLiveTraceMode?: "no-group" | "after-prompt-empty" | "no-activity";
+}
+
+export function OfficialTranscriptExperience({
+  props,
+  config,
+}: {
+  props: ExperienceProps;
+  config: OfficialTranscriptConfig;
+}) {
+  const { items, termId, status, started, agent, label, program, cwd } = props;
+  const working = status === "working";
+  const transcriptItems = useMemo(
+    () => (config.transformItems ? config.transformItems(items, working) : items),
+    [items, working, config],
+  );
+  const groups = useMemo(() => activityGroups(transcriptItems), [transcriptItems]);
+  const answerIds = useMemo(
+    () => new Set(groups.flatMap((group) => (group.answerId ? [group.answerId] : []))),
+    [groups],
+  );
+  const continuedIds = useMemo(
+    () => (config.continuedIds ? config.continuedIds(transcriptItems, status) : continuedAssistantIds(transcriptItems)),
+    [transcriptItems, status, config],
+  );
+  const liveAssistantId = useMemo(
+    () => activeAssistantId(transcriptItems, working),
+    [transcriptItems, working],
+  );
+  const groupByActivity = useMemo(
+    () =>
+      new Map(
+        groups.flatMap((group) =>
+          group.activities.map((activity) => [activity.id, group] as const),
+        ),
+      ),
+    [groups],
+  );
+
+  let latestUserIndex = -1;
+  for (let index = transcriptItems.length - 1; index >= 0; index -= 1) {
+    if (transcriptItems[index]?.kind === "user") {
+      latestUserIndex = index;
+      break;
+    }
+  }
+  let liveGroup: (typeof groups)[number] | undefined;
+  for (const group of groups) {
+    if (group.firstIndex > latestUserIndex) liveGroup = group;
+  }
+
+  let latestLiveContent: (typeof transcriptItems)[number] | undefined;
+  if (config.stillWorking !== false) {
+    for (let index = transcriptItems.length - 1; index > latestUserIndex; index -= 1) {
+      const item = transcriptItems[index];
+      if (
+        item.kind === "assistant" ||
+        item.kind === "thinking" ||
+        item.kind === "tool" ||
+        (config.errorStopsStillWorking && item.kind === "notice" && item.tone === "error")
+      ) {
+        latestLiveContent = item;
+        break;
+      }
+    }
+  }
+  const needsStillWorking =
+    config.stillWorking !== false && working && latestLiveContent?.kind === "assistant";
+
+  let needsEmptyLiveTrace = false;
+  if (working) {
+    if (config.emptyLiveTraceMode === "after-prompt-empty") {
+      const hasActivityAfterPrompt = transcriptItems.slice(latestUserIndex + 1).some((item) => {
+        if (item.kind === "user") return false;
+        if (item.kind === "assistant") return Boolean(item.text.trim());
+        if (item.kind === "notice" && item.tone === "error") return true;
+        return item.kind === "thinking" || item.kind === "tool" || item.kind === "plan";
+      });
+      needsEmptyLiveTrace = latestUserIndex >= 0 && !hasActivityAfterPrompt;
+    } else if (config.emptyLiveTraceMode === "no-activity") {
+      const hasLiveActivity = transcriptItems
+        .slice(latestUserIndex + 1)
+        .some((item) => item.kind === "thinking" || item.kind === "tool");
+      needsEmptyLiveTrace = !hasLiveActivity;
+    } else {
+      needsEmptyLiveTrace = !liveGroup && !needsStillWorking;
+    }
+  }
+
+  const liveUserId =
+    latestUserIndex >= 0 ? transcriptItems[latestUserIndex]?.id : "session-start";
+
+  if (!started && status !== "error") {
+    return (
+      <ProviderEmpty
+        agent={agent}
+        termId={termId}
+        label={label}
+        program={program}
+        cwd={cwd}
+        status={status}
+      />
+    );
+  }
+
+  const { variant } = config;
+  const answerLayerClass = config.answerLayerClass
+    ? `official-answer-layer ${config.answerLayerClass}`
+    : "official-answer-layer";
+  const answerDividerClass = config.answerDividerClass
+    ? `official-answer-divider ${config.answerDividerClass}`
+    : "official-answer-divider";
+
+  return (
+    <div className={`agent-experience ${variant}-experience`}>
+      <div className="official-transcript">
+        {transcriptItems.map((item) => {
+          if (item.kind === "thinking" || item.kind === "tool") {
+            const group = groupByActivity.get(item.id);
+            if (!group || item.id !== group.firstId) return null;
+            if (activityClusterHiddenByComment(group, working, liveGroup)) {
+              return (
+                <SubagentBoardForActivities
+                  key={`${variant}-roster-${group.firstId}`}
+                  activities={group.activities}
+                />
+              );
+            }
+            return (
+              <ActivityHistory
+                key={`${variant}-activity-${group.firstId}`}
+                activities={group.activities}
+                variant={variant}
+                working={working && group === liveGroup}
+                showLatestThinking={group === groups[groups.length - 1]}
+                clusterId={`${termId}:${group.firstId}`}
+              />
+            );
+          }
+          if (item.kind === "plan") {
+            return <PlanTracker key={item.id} item={item} variant={variant} />;
+          }
+          if (
+            item.kind === "assistant" &&
+            answerIds.has(item.id) &&
+            (!config.excludeContinuedFromAnswer || !continuedIds.has(item.id)) &&
+            !working
+          ) {
+            return (
+              <div className={answerLayerClass} key={item.id}>
+                <div className={answerDividerClass} aria-hidden="true">
+                  <span>Answer</span>
+                </div>
+                <MessageItem
+                  item={item}
+                  variant={variant}
+                  showStreaming={config.answerShowStreaming ? item.id === liveAssistantId : undefined}
+                />
+              </div>
+            );
+          }
+          const isContinued = item.kind === "assistant" && continuedIds.has(item.id);
+          const className = isContinued
+            ? config.compactAssistantUpdate?.(item.text)
+              ? "is-compact-update"
+              : "is-interim-update"
+            : item.kind === "assistant" && working && liveGroup?.answerId === item.id
+              ? "is-interim-update"
+              : undefined;
+          return (
+            <MessageItem
+              key={item.id}
+              item={item}
+              variant={variant}
+              className={className}
+              showStreaming={
+                item.kind === "assistant" ? item.id === liveAssistantId : undefined
+              }
+            />
+          );
+        })}
+        {needsEmptyLiveTrace && (
+          <ActivityHistory
+            activities={[]}
+            variant={variant}
+            working
+            clusterId={`${termId}:live:${liveUserId}`}
+          />
+        )}
+        {needsStillWorking && (
+          <StillWorking
+            variant={variant}
+            clusterId={`${termId}:still:${liveUserId}`}
+          />
+        )}
+      </div>
+    </div>
+  );
 }

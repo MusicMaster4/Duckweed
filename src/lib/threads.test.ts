@@ -6,7 +6,7 @@ function row(title: string, project: string, overrides: Partial<Thread> = {}): T
   const root = { id: title, term: title, kind: "leaf" as const };
   return {
     title, project, term: title, leaf: title,
-    tab: { id: title, title, project: null, activeLeaf: title, root, zoomedLeaf: null },
+    tab: { id: title, title, project: null, activeLeaf: title, root },
     status: "idle", agent: "claude", label: "Claude Code", unread: false, at: 0, pending: 0,
     hasContext: false, scheduled: [], after: null, sessionId: null, ...overrides,
   };
@@ -117,7 +117,6 @@ describe("single-thread workspace", () => {
       ],
     };
     tab.activeLeaf = "two";
-    tab.zoomedLeaf = "two";
     tab.project = { name: "work", path: "/work", is_git: true, branch: "main" };
     const threads = flattenThreads([tab], id => id === "term-three" ? "Server" : undefined);
     expect(threads.map(t => t.root.kind === "leaf" && t.root.term)).toEqual(["term-one", "term-two", "term-three"]);
@@ -125,7 +124,7 @@ describe("single-thread workspace", () => {
     expect(threads[1].id).toBe(tab.id);
     expect(new Set(threads.map(t => t.id)).size).toBe(3);
     expect(threads[0].pinned).toBeTrue();
-    expect(threads.every(t => t.root.id === t.activeLeaf && t.zoomedLeaf === null && t.project === tab.project)).toBeTrue();
+    expect(threads.every(t => t.root.id === t.activeLeaf && t.project === tab.project)).toBeTrue();
     threads[0].pinned = false;
     expect(flattenThreads(threads)).toEqual(threads);
   });

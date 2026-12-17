@@ -4,6 +4,7 @@ import {
   fitMobileWorkspaceSnapshot,
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
+  mobileInboxMembership,
   mobileTerminalStatus,
   mobileUsageLimits,
   mobileSlashCommands,
@@ -496,5 +497,23 @@ describe("mobile terminal activity", () => {
 
     expect(activity).toHaveLength(20);
     expect(activity.some((item) => item.id === "plan" && item.kind === "plan")).toBe(true);
+  });
+});
+
+describe("mobile inbox membership", () => {
+  const idle = { status: "idle" as const, backgroundWait: false, unread: false, reviewed: false, backgroundWaitInInbox: false };
+  test("matches the desktop sidebar for ordinary threads", () => {
+    expect(mobileInboxMembership(idle)).toBeFalse();
+    expect(mobileInboxMembership({ ...idle, unread: true })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, reviewed: true })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, status: "working", unread: true })).toBeFalse();
+    expect(mobileInboxMembership({ ...idle, status: "waiting" })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, status: "error" })).toBeTrue();
+  });
+  test("keeps background work in Running unless Settings sends it to the Inbox", () => {
+    const waiting = { ...idle, backgroundWait: true, unread: true };
+    expect(mobileInboxMembership(waiting)).toBeFalse();
+    expect(mobileInboxMembership({ ...waiting, backgroundWaitInInbox: true })).toBeTrue();
+    expect(mobileInboxMembership({ ...waiting, unread: false, backgroundWaitInInbox: true })).toBeTrue();
   });
 });

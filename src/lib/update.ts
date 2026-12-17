@@ -2,7 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 
-import { channelOf, isUpdateFor, type Channel } from "./version";
+import { isUpdateFor, type Channel } from "./version";
 
 /**
  * The app's half of the update system.
@@ -16,11 +16,6 @@ import { channelOf, isUpdateFor, type Channel } from "./version";
  */
 
 export type { Channel };
-
-/** Short label for the running build's channel. */
-export function channelLabel(version: string): string {
-  return channelOf(version) === "testing" ? "beta" : "stable";
-}
 
 let cached: string | null = null;
 
@@ -41,8 +36,14 @@ export interface AvailableUpdate {
    * On Windows this hands over to the (per-user, so no admin prompt) installer
    * and the app exits — the installer restarts it. The relaunch below is for
    * the platforms where the process survives.
+   *
+   * `beforeExit` runs after the download, right before the installer takes
+   * over. Nothing else gets a chance to save once it starts.
    */
-  install: (onProgress?: (fraction: number | null) => void) => Promise<void>;
+  install: (
+    onProgress?: (fraction: number | null) => void,
+    beforeExit?: () => Promise<void>,
+  ) => Promise<void>;
 }
 
 /** null when the app is already up to date on its own channel. */
@@ -56,10 +57,10 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
     version: update.version,
     notes: update.body ?? null,
     date: update.date ?? null,
-    install: async (onProgress) => {
+    install: async (onProgress, beforeExit) => {
       let total = 0;
       let received = 0;
-      await update.downloadAndInstall((event) => {
+      await update.download((event) => {
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
           onProgress?.(total > 0 ? 0 : null);
@@ -70,6 +71,8 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
           onProgress?.(1);
         }
       });
+      await beforeExit?.();
+      await update.install();
       await relaunch();
     },
   };

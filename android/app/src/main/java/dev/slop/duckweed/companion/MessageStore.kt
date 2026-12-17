@@ -429,38 +429,6 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             .sortedBy { it.sentAt }
     }
 
-    fun putOutgoing(
-        target: ConversationTarget,
-        id: String,
-        sentAt: Long,
-        text: String,
-        attachments: List<MobileImageAttachment> = emptyList(),
-        deliveryState: String = "sending",
-        deliveryError: String? = null,
-    ) {
-        put(
-            CompletionRecord(
-                id = id,
-                pairId = target.pairId,
-                sentAt = sentAt,
-                agent = "You",
-                project = target.projectName,
-                projectId = target.projectId,
-                terminalId = target.terminal.id,
-                terminalTitle = target.terminal.title,
-                kind = "user",
-                response = text,
-                durationMs = null,
-                soundCue = null,
-                workspace = null,
-                attachments = attachments,
-                deliveryState = deliveryState,
-                expectedMode = target.terminal.mode,
-                deliveryError = deliveryError,
-            ),
-        )
-    }
-
     fun updateOutgoingState(messageId: String, state: String, error: String? = null) {
         val database = writableDatabase
         database.beginTransaction()

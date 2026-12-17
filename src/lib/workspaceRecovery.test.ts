@@ -167,6 +167,19 @@ describe("workspace crash recovery", () => {
     expect(parseRecovery(writes[0]).panes["shell-only"]?.draft).toBe("last keystroke");
   });
 
+  test("a committed schedule is written without waiting for the next checkpoint", () => {
+    const { store, writes, pending } = recoveryHarness();
+    store.update("agent", { draft: "typing" });
+    expect(writes).toHaveLength(0);
+    const send = { at: Date.now() + 60_000, id: "m1", text: "later", destination: { kind: "shell" as const } };
+    store.commit("agent", { timed: null, timedMessages: [send] });
+    expect(pending.size).toBe(0);
+    expect(writes).toHaveLength(1);
+    const pane = parseRecovery(writes[0]).panes.agent;
+    expect(pane?.timedMessages).toEqual([send]);
+    expect(pane?.draft).toBe("typing");
+  });
+
   test("large snapshots are checkpointed less often", () => {
     const delays: number[] = [];
     const pending = new Set<() => void>();

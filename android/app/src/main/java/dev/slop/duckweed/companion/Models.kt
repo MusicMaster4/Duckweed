@@ -126,6 +126,10 @@ data class RemoteTerminal(
     val pinned: Boolean = false,
     // Null means the paired desktop predates explicit Inbox membership.
     val inbox: Boolean? = null,
+    // The reply is ready but the agent still waits on a background process.
+    val backgroundWait: Boolean = false,
+    // Unread because the user marked it by hand on the desktop.
+    val markedUnread: Boolean = false,
 ) {
     val isWorking: Boolean get() = status == "working" || status == "waiting"
 }
@@ -241,4 +245,6 @@ data class ConversationTarget(
     val projectIcon: String? = null,
     val projectPath: String = "",
     val projectBranch: String? = null,
+    // Unread because the user marked it by hand on the phone.
+    val markedUnread: Boolean = false,
 )

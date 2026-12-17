@@ -87,6 +87,7 @@ class TerminalAdapter(
             "Scheduled".takeIf { !terminal.scheduled.isNullOrBlank() })
             .distinct().joinToString(" \u00b7 ")
         val needsAction = WorkspaceFilter.needsAction(terminal)
+        val backgroundWait = target.desktopOnline && pending == null && WorkspaceFilter.backgroundWait(terminal)
         val preview = when {
             pending?.kind == PendingMobileAction.CREATE_TERMINAL -> "Start typing while the desktop opens this thread."
             terminal.permission != null -> terminal.permission.title
@@ -107,15 +108,20 @@ class TerminalAdapter(
             needsAction -> "Needs you"
             terminal.status == "starting" -> "Opening"
             active -> "Running"
+            backgroundWait -> "Background work"
             terminal.status == "exited" -> "Closed"
             else -> ""
         }
         holder.status.setTextColor(color(when {
             !target.desktopOnline || pending != null -> R.color.duckweed_text_dim
             terminal.status == "error" -> R.color.duckweed_error
-            needsAction -> R.color.duckweed_attention
+            needsAction || backgroundWait -> R.color.duckweed_attention
             else -> R.color.duckweed_text_dim
         }))
+        val waitIcon = backgroundWait && terminal.status != "error" && !needsAction
+        holder.status.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (waitIcon) R.drawable.ic_background_wait else 0, 0, 0, 0,
+        )
         view.setOnClickListener { if (canOpen) onOpen(target) else onPending?.invoke() }
         view.setOnLongClickListener {
             if (pending == null) onClose?.invoke(target) else onPending?.invoke()
@@ -123,7 +129,8 @@ class TerminalAdapter(
         }
         view.contentDescription = listOfNotNull(
             "Unread".takeIf { target.unread }, "Pinned".takeIf { terminal.pinned }, holder.title.text,
-            target.projectName, holder.context.text, holder.status.text, preview,
+            target.projectName, holder.context.text,
+            if (waitIcon) "Waiting for background work" else holder.status.text, preview,
         ).filter { it.isNotBlank() }.joinToString(", ")
     }
 

@@ -16,6 +16,8 @@ import "./ThreadSidebar.css";
 
 interface Props extends ThreadSource {
   inboxOrder: MutableRefObject<readonly string[] | null>;
+  /** Show threads waiting on background work in the Inbox instead of Running. */
+  backgroundWaitInInbox: boolean;
   /** How long a read thread stays in the Inbox after you leave it. */
   reviewMs: number;
   projects: ProjectControls;
@@ -149,10 +151,11 @@ export function ThreadSidebar(props: Props) {
   const input = useRef<HTMLInputElement>(null);
   const selected = useRef<HTMLButtonElement>(null);
   const previous = useRef<readonly string[]>([]);
-  const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox")));
-  const running = rows.filter(row => inFilter(row, "Running")).length;
+  const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox", props.backgroundWaitInInbox)));
+  const running = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox)).length;
   const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
-  const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name);
+  const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name,
+    props.backgroundWaitInInbox);
   const list = useRef<HTMLDivElement>(null);
   const displayed = filter === "Inbox" ? groups.flatMap(([, group]) => group.map(row => row.term)) : null;
   useInboxMotion(list, displayed, query);
@@ -272,7 +275,7 @@ export function ThreadSidebar(props: Props) {
                 const provider = row.agent ?? (isSupportedAgent(row.label) ? row.label : null);
                 const rowColor = pinned ? tabColorHex(props.colors[projectKey(row.project)]) : undefined;
                 // Waiting and failed threads stay in the Inbox until they are answered.
-                const reviewable = inFilter(row, "Inbox") && row.status !== "waiting" && row.status !== "error";
+                const reviewable = inFilter(row, "Inbox", props.backgroundWaitInInbox) && row.status !== "waiting" && row.status !== "error";
                 const settle = reviewable && !row.backgroundWait;
                 return (
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
@@ -297,9 +300,8 @@ export function ThreadSidebar(props: Props) {
                       <span className="thread-row-state">
                         {scheduled && <ThreadIcon name="clock" />}{status}
                         {row.backgroundWait && <svg className="thread-background-wait" width="15" height="15"
-                          viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                          viewBox="0 0 16 16" aria-hidden="true" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
                           <path d="M7 2.5a1.15 1.15 0 0 1 2 0l5.5 10a1.1 1.1 0 0 1-1 1.6h-11a1.1 1.1 0 0 1-1-1.6Z" />
-                          <path d="M8 6v3.4M8 11.6v.1" />
                         </svg>}
                         {timer && <InboxTimer until={until} span={props.reviewMs} />}
                       </span>

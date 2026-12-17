@@ -14,7 +14,7 @@
  * itself.
  */
 
-import { saveDurably } from "./durableStorage";
+import { localStorageKey, saveDurably } from "./durableStorage";
 
 export interface ChecklistItem {
   id: string;
@@ -129,7 +129,7 @@ function parse(raw: string | null): Record<string, ChecklistItem[]> {
 function persist(): void {
   try {
     const raw = JSON.stringify(store);
-    localStorage.setItem(CHECKLIST_KEY, raw);
+    localStorage.setItem(localStorageKey(CHECKLIST_KEY), raw);
     saveDurably(CHECKLIST_KEY, raw);
   } catch {
     // Storage can be unavailable; the in-memory list still works this session.
@@ -147,7 +147,7 @@ function commit(lists: Record<string, ChecklistItem[]>): void {
  * durable storage has been restored into the WebView copy.
  */
 export function init(): void {
-  store = { version: 1, lists: sweep(parse(localStorage.getItem(CHECKLIST_KEY)), Date.now()) };
+  store = { version: 1, lists: sweep(parse(localStorage.getItem(localStorageKey(CHECKLIST_KEY))), Date.now()) };
   if (sweepTimer === null) {
     sweepTimer = setInterval(() => {
       const swept = sweep(store.lists, Date.now());

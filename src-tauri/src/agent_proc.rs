@@ -557,13 +557,13 @@ impl AgentProcManager {
     }
 
     pub fn stop(&self, id: &str) -> Result<(), String> {
-        self.stop_inner(id, false)
-    }
-
-    /// Drop only our shared-service proxy during recovery. Its turns, goals and
-    /// background terminals belong to the daemon and must survive reconnection.
-    pub fn disconnect(&self, id: &str) -> Result<(), String> {
-        self.stop_inner(id, true)
+        let handle = match self.inner.processes.lock().unwrap().remove(id) {
+            Some(process) => process,
+            // Stopping an agent that already exited is how every teardown path
+            // ends; it is not an error.
+            None => return Ok(()),
+        };
+        Self::stop_handle(handle, false)
     }
 
     /// Detach `id` immediately and tear down its process tree off the caller's
@@ -582,16 +582,6 @@ impl AgentProcManager {
             return Self::stop_handle(handle, preserve_codex_work);
         }
         Ok(())
-    }
-
-    fn stop_inner(&self, id: &str, preserve_codex_work: bool) -> Result<(), String> {
-        let handle = match self.inner.processes.lock().unwrap().remove(id) {
-            Some(process) => process,
-            // Stopping an agent that already exited is how every teardown path
-            // ends; it is not an error.
-            None => return Ok(()),
-        };
-        Self::stop_handle(handle, preserve_codex_work)
     }
 
     /// Finish stopping a process already removed from the registry.
@@ -1596,7 +1586,7 @@ mod tests {
             // The helper exits on EOF once the cleanup writer releases stdin.
             match mode {
                 "renderer" => manager.recover_renderer(),
-                "disconnect" => manager.disconnect("fixture").unwrap(),
+                "disconnect" => manager.stop_detached("fixture", true).unwrap(),
                 _ => manager.stop("fixture").unwrap(),
             }
             // Renderer recovery kills off the calling thread, so never hold the

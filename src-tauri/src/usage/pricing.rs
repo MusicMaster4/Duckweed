@@ -235,14 +235,6 @@ pub fn load_overrides(path: &Path) -> Overrides {
         .unwrap_or_default()
 }
 
-pub fn save_overrides(path: &Path, overrides: &Overrides) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let body = serde_json::to_string_pretty(overrides).map_err(|error| error.to_string())?;
-    std::fs::write(path, body).map_err(|error| error.to_string())
-}
-
 /// Rates for `model`, and whether they came from the table at all.
 ///
 /// An unknown model costs nothing rather than guessing — a wrong number
@@ -279,14 +271,6 @@ pub fn lookup(model: &str, overrides: &Overrides) -> (Rates, bool) {
         }
         None => (Rates::new(0.0, 0.0), false),
     }
-}
-
-/// Every model the built-in table knows, for the settings tab's rate editor.
-pub fn known_models() -> Vec<String> {
-    TABLE
-        .iter()
-        .map(|(fragment, _, _)| (*fragment).to_string())
-        .collect()
 }
 
 #[cfg(test)]

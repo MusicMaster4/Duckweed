@@ -10,6 +10,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /** Local, bundled desktop renderer. It receives data, never credentials or network access. */
 @SuppressLint("SetJavaScriptEnabled")
@@ -20,6 +22,9 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
     private var renderedPayload: String? = null
     private var lastOnline: Boolean = true
     var onUnavailable: (() -> Unit)? = null
+    /** Send a side chat message. Runs on the UI thread; false when it cannot be sent now. */
+    var onSideSubmit: ((String) -> Boolean)? = null
+    var onSideClose: (() -> Unit)? = null
 
     private inner class ReadyBridge {
         @JavascriptInterface
@@ -28,6 +33,22 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
                 jsReady = true
                 flush()
             }
+        }
+
+        // The page needs an answer to keep or clear its draft, so wait briefly
+        // for the UI thread. It never waits on this bridge thread.
+        @JavascriptInterface
+        fun sendSide(text: String?): Boolean {
+            val value = text?.trim()?.take(4_000).orEmpty()
+            if (value.isEmpty()) return false
+            val task = FutureTask { onSideSubmit?.invoke(value) == true }
+            if (!post(task)) return false
+            return runCatching { task.get(2, TimeUnit.SECONDS) }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun closeSide() {
+            post { onSideClose?.invoke() }
         }
     }
 
