@@ -1,5 +1,5 @@
 import { completionTargets, scheduleDestination, validRepeat } from "./scheduledSend";
-import { readStoredValue, saveDurably } from "./durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
 import type { AgentImageAttachment, AgentItem, AgentPrompt, AgentSessionState } from "./agents/types";
@@ -270,8 +270,9 @@ export const workspaceRecovery = createRecoveryStore(
       const storage = globalThis.window?.localStorage ?? globalThis.localStorage;
       // A doomed write still copies the whole snapshot before the quota
       // rejects it. Drop the stale local copy so it cannot outvote app-data.
-      if (raw.length > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(RECOVERY_KEY);
-      else storage.setItem(RECOVERY_KEY, raw);
+      const local = localStorageKey(RECOVERY_KEY);
+      if (raw.length > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(local);
+      else storage.setItem(local, raw);
     } catch (error) { console.error("failed to save local workspace recovery", error); }
     // Images can exceed the WebView quota. Still save the native copy.
     saveDurably(RECOVERY_KEY, raw);

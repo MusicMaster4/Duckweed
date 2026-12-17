@@ -3,7 +3,7 @@ import { readTabGroup } from "./tabGroups";
 import { uid } from "./layout";
 import { newTermId, type InputMode } from "./terminals";
 import type { LayoutNode, Tab, TabGroup } from "./types";
-import { readStoredValue, saveDurably } from "./durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
 import type { AgentFollowupMode } from "./agents/types";
 import { agentUiPreferences, type AgentUiPreferences } from "./agents/uiPreferences";
 import { codexCapacityReplySettings, type CodexCapacityReplySettings } from "./agents/capacityReply";
@@ -284,7 +284,7 @@ export function save(state: {
       ),
     };
     const raw = JSON.stringify(payload);
-    try { localStorage.setItem(KEY, raw); }
+    try { localStorage.setItem(localStorageKey(KEY), raw); }
     catch (error) { console.error("failed to save local workspace", error); }
     saveDurably(KEY, raw);
   } catch {

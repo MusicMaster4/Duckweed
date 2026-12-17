@@ -282,10 +282,16 @@ function threadName(tab: Tab, term: string) {
   return tab.project ? tab.project.name + " / " + title : title;
 }
 
+function freshTab(): Tab {
+  const root = leaf(terminals.newTermId());
+  return { id: uid("tab"), title: "Terminal 1", root, activeLeaf: root.id, project: null };
+}
+
 function boot() {
   const saved = load();
-  if (saved && saved.tabs.length > 0) {
-    const tabs: Tab[] = saved.tabs.map((entry, i) => {
+  // A second window starts with the saved preferences and no threads.
+  if (saved) {
+    const tabs: Tab[] = saved.tabs.length === 0 ? [freshTab()] : saved.tabs.map((entry, i) => {
       const root = rehydrate(entry.root);
       return {
         // Keep the saved id: per-tab checklists are filed under it.
@@ -331,20 +337,12 @@ function boot() {
       toolsWidth: saved.toolsWidth,
     };
   }
-  const term = terminals.newTermId();
-  const root = leaf(term);
-  const tab: Tab = {
-    id: uid("tab"),
-    title: "Terminal 1",
-    root,
-    activeLeaf: root.id,
-    project: null,
-  };
+  const tab = freshTab();
   return {
     tabs: [tab],
     activeTabId: tab.id,
     lastProject: null as string | null,
-    recents: saved?.recents ?? [],
+    recents: [] as string[],
     fontSize: DEFAULT_FONT_SIZE,
     shell: null as string | null,
     highlight: true,

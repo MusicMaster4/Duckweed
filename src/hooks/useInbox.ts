@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { readStoredValue, saveDurably } from "../lib/durableStorage";
+import { localStorageKey, readStoredValue, saveDurably } from "../lib/durableStorage";
 import { inboxRowsToSave, restoreInbox, updateReviews, type InboxReviews } from "../lib/inbox";
 
 const key = "duckweed:inbox:v1";
@@ -66,7 +66,7 @@ export function useInbox(active: string | null, terms: readonly string[], review
     if (serialized === previous.current) return;
     previous.current = serialized;
     const raw = JSON.stringify({ savedAt, rows });
-    try { localStorage.setItem(key, raw); } catch { /* Use the native mirror. */ }
+    try { localStorage.setItem(localStorageKey(key), raw); } catch { /* Use the native mirror. */ }
     saveDurably(key, raw);
   }, [terms, reviews, reviewMs]);
 

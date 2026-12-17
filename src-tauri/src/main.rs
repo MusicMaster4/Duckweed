@@ -59,6 +59,10 @@ use watch::ProjectWatchManager;
 #[derive(Default)]
 struct DurableSettings(Mutex<()>);
 
+/// The workspace this process owns, and the lock that keeps it owned.
+#[derive(Default)]
+struct WorkspaceSlot(std::sync::OnceLock<(u32, Option<std::fs::File>)>);
+
 /// Whether F11 was pressed from a maximized window. Exclusive fullscreen
 /// on a frameless HWND has to drop maximize first or the webview undersizes,
 /// so we put maximize back ourselves on the way out.
@@ -250,6 +254,100 @@ fn read_settings(path: &Path) -> HashMap<String, String> {
 }
 
 const RECOVERY_KEY: &str = "duckweed:workspace-recovery:v1";
+const STATE_KEY: &str = "duckweed:state:v1";
+
+/// Keys that describe one window's threads rather than the user's preferences.
+/// Each running process keeps its own copy, because every save writes the
+/// whole snapshot: a second window (or a dev build next to the installed app)
+/// sharing them would replace the other's threads and scheduled messages with
+/// its own stale copy.
+const WORKSPACE_KEYS: [&str; 4] = [
+    STATE_KEY,
+    RECOVERY_KEY,
+    "duckweed:inbox:v1",
+    // Checklists are filed under tab ids and pruned to the open tabs.
+    "duckweed:checklist:v1",
+];
+
+/// The first process takes slot 0, the workspace stored where it always was.
+/// Others take the next free slot. The OS drops a lock when its process ends,
+/// including after a crash, so a slot never stays claimed by a dead process.
+fn claim_workspace_slot(dir: &Path) -> (u32, Option<std::fs::File>) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return (0, None);
+    }
+    for slot in 0..64u32 {
+        let name = if slot == 0 { "workspace.lock".to_string() } else { format!("workspace-{slot}.lock") };
+        let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name)) else {
+            break;
+        };
+        match file.try_lock() {
+            Ok(()) => return (slot, Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            // Without working locks, keep the single shared workspace.
+            Err(_) => break,
+        }
+    }
+    (0, None)
+}
+
+fn workspace_slot(app: &AppHandle) -> u32 {
+    app.state::<WorkspaceSlot>()
+        .0
+        .get_or_init(|| match app.path().app_data_dir() {
+            Ok(dir) => claim_workspace_slot(&dir),
+            Err(_) => (0, None),
+        })
+        .0
+}
+
+/// Where a secondary workspace keeps its own copy of the workspace keys.
+fn slot_settings_path(settings: &Path, slot: u32) -> PathBuf {
+    settings
+        .with_file_name("workspaces")
+        .join(slot.to_string())
+        .join("durable-settings.json")
+}
+
+fn settings_path_for(settings: &Path, slot: u32, key: &str) -> PathBuf {
+    if slot > 0 && WORKSPACE_KEYS.contains(&key) {
+        slot_settings_path(settings, slot)
+    } else {
+        settings.to_path_buf()
+    }
+}
+
+/// A new window starts with the user's preferences but none of the threads
+/// that another window owns.
+fn preferences_only(state: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(state).ok()?;
+    let object = value.as_object_mut()?;
+    object.insert("tabs".into(), serde_json::Value::Array(Vec::new()));
+    object.insert("activeTabIndex".into(), 0.into());
+    serde_json::to_string(&value).ok()
+}
+
+/// Shared preferences plus the workspace keys owned by `slot`.
+fn load_settings_for(settings: &Path, slot: u32) -> HashMap<String, String> {
+    let mut loaded = load_settings_at(settings);
+    if slot == 0 {
+        return loaded;
+    }
+    let shared_state = loaded.get(STATE_KEY).cloned();
+    loaded.retain(|key, _| !WORKSPACE_KEYS.contains(&key.as_str()));
+    let own = load_settings_at(&slot_settings_path(settings, slot));
+    for key in WORKSPACE_KEYS {
+        if let Some(value) = own.get(key) {
+            loaded.insert(key.into(), value.clone());
+        }
+    }
+    if !loaded.contains_key(STATE_KEY) {
+        if let Some(seed) = shared_state.as_deref().and_then(preferences_only) {
+            loaded.insert(STATE_KEY.into(), seed);
+        }
+    }
+    loaded
+}
 
 /// The recovery snapshot holds whole transcripts and is checkpointed while
 /// agents stream. Kept inside the shared settings file, every save of any small
@@ -319,9 +417,15 @@ async fn settings_load(app: AppHandle) -> Result<HashMap<String, String>, String
     blocking(move || {
         let state = app.state::<DurableSettings>();
         let _guard = state.0.lock().map_err(|error| error.to_string())?;
-        Ok(load_settings_at(&settings_path(&app)?))
+        Ok(load_settings_for(&settings_path(&app)?, workspace_slot(&app)))
     })
     .await
+}
+
+/// 0 for the main workspace. The WebView namespaces its own copies by this.
+#[tauri::command]
+async fn workspace_slot_get(app: AppHandle) -> Result<u32, String> {
+    blocking(move || Ok(workspace_slot(&app))).await
 }
 
 #[tauri::command]
@@ -347,7 +451,8 @@ async fn settings_save(
 
         let state = app.state::<DurableSettings>();
         let _guard = state.0.lock().map_err(|error| error.to_string())?;
-        save_setting_at(&settings_path(&app)?, key, value, replace.unwrap_or(false))?;
+        let path = settings_path_for(&settings_path(&app)?, workspace_slot(&app), &key);
+        save_setting_at(&path, key, value, replace.unwrap_or(false))?;
         if let Some(manager) = app.try_state::<AgentProcManager>() {
             for (id, instance_id, sequence) in cursors { manager.checkpoint_saved(&id, &instance_id, sequence); }
         }
@@ -1551,6 +1656,7 @@ fn main() {
         .manage(ProjectWatchManager::default())
         .manage(UsageState::default())
         .manage(DurableSettings::default())
+        .manage(WorkspaceSlot::default())
         .manage(DiscordPresence::start(agent_processes))
         .manage(SearchGeneration::default())
         .manage(SoundPlayer::default())
@@ -1661,6 +1767,7 @@ fn main() {
             usage_scan,
             settings_load,
             settings_save,
+            workspace_slot_get,
             mobile_push::mobile_status,
             mobile_push::mobile_pair_start,
             mobile_push::mobile_pair_poll,
@@ -1778,6 +1885,61 @@ mod tests {
         // A damaged snapshot falls back to its previous copy.
         std::fs::write(recovery_path(&path), "damaged").unwrap();
         assert_eq!(load_settings_at(&path)[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{}}}"#);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("duckweed-{label}-{}-{unique}", std::process::id()))
+    }
+
+    #[test]
+    fn a_second_process_never_writes_over_the_first_workspace() {
+        let directory = scratch_dir("slots");
+        let path = directory.join("durable-settings.json");
+        let state = r#"{"version":1,"fontSize":16,"tabs":[{"id":"a"}],"activeTabIndex":0}"#;
+        save_setting_at(&path, STATE_KEY.into(), state.into(), false).unwrap();
+        save_setting_at(&path, RECOVERY_KEY.into(), r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#.into(), false).unwrap();
+        save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
+
+        // The second window starts with preferences, not the first window's threads.
+        let second = load_settings_for(&path, 1);
+        assert!(!second.contains_key(RECOVERY_KEY));
+        let seeded: serde_json::Value = serde_json::from_str(&second[STATE_KEY]).unwrap();
+        assert_eq!(seeded["fontSize"], 16);
+        assert_eq!(seeded["tabs"], serde_json::json!([]));
+        assert_eq!(second["duckweed:usage:v1"], "{}");
+
+        // Its workspace saves land in its own slot; shared preferences do not.
+        for (key, value) in [
+            (STATE_KEY, r#"{"version":1,"tabs":[{"id":"b"}]}"#),
+            (RECOVERY_KEY, r#"{"version":1,"panes":{"b":{}}}"#),
+            ("duckweed:usage:v1", r#"{"shared":true}"#),
+        ] {
+            save_setting_at(&settings_path_for(&path, 1, key), key.into(), value.into(), false).unwrap();
+        }
+        let first = load_settings_for(&path, 0);
+        assert_eq!(first[STATE_KEY], state);
+        assert_eq!(first[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#);
+        assert_eq!(first["duckweed:usage:v1"], r#"{"shared":true}"#);
+        let second = load_settings_for(&path, 1);
+        assert_eq!(second[STATE_KEY], r#"{"version":1,"tabs":[{"id":"b"}]}"#);
+        assert_eq!(second[RECOVERY_KEY], r#"{"version":1,"panes":{"b":{}}}"#);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn each_live_process_claims_its_own_workspace_slot() {
+        let directory = scratch_dir("slot-locks");
+        let (first, first_lock) = claim_workspace_slot(&directory);
+        let (second, second_lock) = claim_workspace_slot(&directory);
+        assert_eq!((first, second), (0, 1));
+        // A closed (or crashed) owner frees its slot for the next start.
+        drop(first_lock);
+        let (again, again_lock) = claim_workspace_slot(&directory);
+        assert_eq!(again, 0);
+        drop((second_lock, again_lock));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

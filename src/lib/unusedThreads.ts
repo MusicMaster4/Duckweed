@@ -1,3 +1,4 @@
+import { localStorageKey } from "./durableStorage";
 import { leaves } from "./layout";
 import type { Tab } from "./types";
 
@@ -28,12 +29,12 @@ export function parseThreadActivity(raw: string | null): Map<string, number> {
 }
 
 export function readThreadActivity() {
-  try { return parseThreadActivity(localStorage.getItem(KEY)); }
+  try { return parseThreadActivity(localStorage.getItem(localStorageKey(KEY))); }
   catch { return new Map<string, number>(); }
 }
 
 export function saveThreadActivity(activity: ThreadActivity) {
-  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(activity))); }
+  try { localStorage.setItem(localStorageKey(KEY), JSON.stringify(Object.fromEntries(activity))); }
   catch { /* Losing this record only restarts the idle clocks. */ }
 }
 

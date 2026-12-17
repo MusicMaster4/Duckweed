@@ -6,6 +6,8 @@ import {
   COMMAND_HISTORY_KEY,
   DURABLE_KEYS,
   createDurableWriteQueue,
+  localStorageKey,
+  setWorkspaceSlot,
 } from "./durableStorage";
 
 /** Pull every `duckweed:…` string literal from the Rust allowlist block. */
@@ -33,6 +35,37 @@ describe("durable settings keys", () => {
     const allowed = new Set(rustDurableKeys(rust));
     for (const key of DURABLE_KEYS) {
       expect(allowed.has(key)).toBe(true);
+    }
+  });
+});
+
+describe("workspace slots", () => {
+  test("a second window keeps its own threads but shares preferences", () => {
+    try {
+      expect(localStorageKey("duckweed:state:v1")).toBe("duckweed:state:v1");
+      setWorkspaceSlot(2);
+      expect(localStorageKey("duckweed:state:v1")).toBe("duckweed:state:v1@2");
+      expect(localStorageKey("duckweed:workspace-recovery:v1")).toBe("duckweed:workspace-recovery:v1@2");
+      expect(localStorageKey("duckweed:prompt-templates:v1")).toBe("duckweed:prompt-templates:v1");
+    } finally {
+      setWorkspaceSlot(0);
+    }
+  });
+
+  test("every per-window durable key is also per-window in Rust", () => {
+    const rust = readFileSync(join(import.meta.dir, "../../src-tauri/src/main.rs"), "utf8");
+    const block = rust.match(/const WORKSPACE_KEYS: \[&str; \d+] = \[([\s\S]*?)\];/)?.[1] ?? "";
+    setWorkspaceSlot(1);
+    try {
+      for (const key of DURABLE_KEYS) {
+        const own = localStorageKey(key) !== key;
+        const named = block.includes(`"${key}"`) ||
+          (key === "duckweed:state:v1" && block.includes("STATE_KEY")) ||
+          (key === "duckweed:workspace-recovery:v1" && block.includes("RECOVERY_KEY"));
+        expect([key, named]).toEqual([key, own]);
+      }
+    } finally {
+      setWorkspaceSlot(0);
     }
   });
 });
