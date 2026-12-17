@@ -18,6 +18,7 @@ export function useInbox(active: string | null, terms: readonly string[], review
   const mobileCompletionSeqs = useRef(initial.completionSeqs);
   const readCompletionSeqsRef = useRef(initial.readSeqs);
   const attention = useRef(initial.attention);
+  const markedUnread = useRef(initial.marked);
   const order = useRef<readonly string[] | null>(null);
   const [reviews, setReviews] = useState<InboxReviews>(initial.reviews);
   const review = useCallback((term: string) => {
@@ -60,7 +61,7 @@ export function useInbox(active: string | null, terms: readonly string[], review
     const rows = inboxRowsToSave(terms, {
       unread: unreadTermIdsRef.current, reviews,
       completionSeqs: mobileCompletionSeqs.current, readSeqs: readCompletionSeqsRef.current,
-      attention: attention.current,
+      attention: attention.current, marked: markedUnread.current,
     }, savedAt, reviewMs);
     const serialized = JSON.stringify(rows);
     if (serialized === previous.current) return;
@@ -73,6 +74,6 @@ export function useInbox(active: string | null, terms: readonly string[], review
   useEffect(checkpointInbox, [checkpointInbox, unreadTermIds]);
   return {
     reviews, review, dismiss, order, unreadTermIds, unreadTermIdsRef, updateUnread,
-    mobileCompletionSeqs, readCompletionSeqsRef, attention, checkpointInbox,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention, markedUnread, checkpointInbox,
   };
 }

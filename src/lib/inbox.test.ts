@@ -69,15 +69,38 @@ test("arrivals preserve the reader's place regardless of tab creation order", ()
   expect(updated[0]).toBe(rows[1]);
 });
 
-test("replies advance through visible unread rows first and wrap only within the Inbox", () => {
-  const read = new Map([["a", 1000], ["b", Infinity]]);
-  expect(nextInboxThread(["a", "b", "c"], "b", read)).toBe("c");
-  expect(nextInboxThread(["c", "a", "b"], "b", read)).toBe("c");
-  expect(nextInboxThread(["a", "b"], "b", read)).toBe("a");
-  expect(nextInboxThread(["b"], "b", read)).toBeUndefined();
-  expect(nextInboxThread(["a", "c"], "b", read)).toBeUndefined();
-  expect(nextInboxThread(["a", "b", "c"], "b", read, ["new", "a"])).toBe("a");
-  expect(nextInboxThread(["a", "b", "c"], "b", read, ["new"])).toBeUndefined();
+test("replies advance only to unopened rows and wrap only within the Inbox", () => {
+  const unread = new Set(["a", "c"]);
+  const none = new Set<string>();
+  expect(nextInboxThread(["a", "b", "c"], "b", unread, none)).toBe("c");
+  expect(nextInboxThread(["c", "a", "b"], "b", unread, none)).toBe("c");
+  expect(nextInboxThread(["a", "b"], "b", unread, none)).toBe("a");
+  expect(nextInboxThread(["b"], "b", unread, none)).toBeUndefined();
+  expect(nextInboxThread(["a", "c"], "b", unread, none)).toBeUndefined();
+  expect(nextInboxThread(["a", "b", "c"], "b", unread, none, ["new", "a"])).toBe("a");
+  expect(nextInboxThread(["a", "b", "c"], "b", unread, none, ["new"])).toBeUndefined();
+});
+
+test("replies skip read rows and rows marked unread by hand", () => {
+  const order = ["a", "b", "c", "d"];
+  // "c" was opened already, so the reply lands on "d".
+  expect(nextInboxThread(order, "b", new Set(["a", "d"]), new Set())).toBe("d");
+  // "d" was marked unread by hand, so the reply wraps to "a".
+  expect(nextInboxThread(order, "b", new Set(["a", "d"]), new Set(["d"]))).toBe("a");
+  // Only opened or hand-marked rows remain: start a new thread instead.
+  expect(nextInboxThread(order, "b", new Set(["a"]), new Set(["a"]))).toBeUndefined();
+  expect(nextInboxThread(order, "b", new Set(), new Set())).toBeUndefined();
+});
+
+test("marks by hand survive a reload only while the row is still unread", () => {
+  const state = restoreInbox(null, [], 0);
+  state.unread.add("marked");
+  state.marked.add("marked");
+  state.marked.add("stale");
+  state.completionSeqs.set("stale", 3);
+  const raw = JSON.stringify({ rows: inboxRowsToSave(["marked", "stale"], state, 1000) });
+  const restored = restoreInbox(raw, ["marked", "stale"], 2000);
+  expect([...restored.marked]).toEqual(["marked"]);
 });
 
 test("reload retains unread and last-read sequences, pruning closed or unrelated terminals", () => {

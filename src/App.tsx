@@ -602,7 +602,7 @@ export default function App() {
 
   const {
     reviews, review, dismiss, order: inboxOrder, unreadTermIds, unreadTermIdsRef, updateUnread,
-    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, checkpointInbox,
+    mobileCompletionSeqs, readCompletionSeqsRef, attention: inboxAttention, markedUnread, checkpointInbox,
   } = useInbox(home || settingsActive || dailyLocked ? null : activeTerm, termIds, inboxReviewMinutes * 60_000, backgroundWaits);
   const activeChecklistScope = activeTab?.id ?? null;
   const readActiveChecklistItems = useCallback(
@@ -761,6 +761,7 @@ export default function App() {
   const acknowledgeTerm = useCallback((termId: string) => {
     const completionSeq = mobileCompletionSeqs.current.get(termId);
     if (completionSeq !== undefined) readCompletionSeqsRef.current.set(termId, completionSeq);
+    markedUnread.current.delete(termId);
     cancelPendingMobileCompletionsForTerm(termId);
     updateUnread(acknowledgeCompletion(unreadTermIdsRef.current, termId));
     window.dispatchEvent(new Event("duckweed:mobile-read"));
@@ -783,6 +784,7 @@ export default function App() {
   // review clock, and the next visit reads it again like a fresh completion.
   const markUnread = useCallback((termId: string) => {
     readCompletionSeqsRef.current.delete(termId);
+    markedUnread.current.add(termId);
     dismiss(termId);
     updateUnread(new Set(unreadTermIdsRef.current).add(termId));
   }, [dismiss, updateUnread]);
@@ -973,6 +975,7 @@ export default function App() {
     spawnOpts.current.delete(term);
     mobileRawLaunches.current.delete(term);
     inboxAttention.current.delete(term);
+    markedUnread.current.delete(term);
     mobileCompletionSeqs.current.delete(term);
     readCompletionSeqsRef.current.delete(term);
     mobileHistoryRef.current.delete(term);
@@ -2149,6 +2152,7 @@ export default function App() {
       // Every completion starts a fresh unread cycle, including this one. The
       // visible thread then reads itself after a short delay.
       dismiss(termId);
+      markedUnread.current.delete(termId);
       // A second completion can supersede one that is still unread. Publish
       // the new receipt even when membership did not change.
       updateUnread(new Set(unreadTermIdsRef.current).add(termId));
@@ -2931,7 +2935,8 @@ export default function App() {
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
             settingsActiveRef.current || dailyLockedRef.current) return;
-        const next = order && nextInboxThread(order, termId, reviews, inboxOrder.current ?? []);
+        const next = order && nextInboxThread(order, termId, unreadTermIdsRef.current, markedUnread.current,
+          inboxOrder.current ?? []);
         const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
         if (target) selectTab(target.id);
         else showProjects();
