@@ -2082,9 +2082,14 @@ export default function App() {
       const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(termId));
       mobileCompletionSeqs.current.set(termId, receipt);
       const sessionExited = !previous.exited && current.exited;
+      // A turn that ends on background work stays under Running unless the
+      // user moved those waits to the Inbox, so it has not finished yet.
+      const quietBackgroundWait = !sessionExited &&
+        !mobileView.current.backgroundWaitInInbox && waitingForBackgroundWork(agentState);
       const completionCue =
         !dailyLockedRef.current &&
         completionSoundEnabledRef.current &&
+        !quietBackgroundWait &&
         (sessionExited || shouldPlayCompletionSound(previous, current))
           ? chooseCompletionCue()
           : null;
