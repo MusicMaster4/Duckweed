@@ -4,8 +4,11 @@ import type { AgentSideConversation } from "./agents/types";
 export interface MobilePendingSide {
   /** Side conversation open when the message was sent, if any. */
   conversationId: string | null;
-  /** Turns that conversation had at send time. */
-  baseline: number;
+  /**
+   * Newest turn that conversation reported at send time. The phone only sees
+   * a window of recent turns, so a count cannot tell when a new one arrives.
+   */
+  lastTurnId: string | null;
   question: string;
   expiresAt: number;
 }
@@ -31,7 +34,7 @@ export function mobileSideView(
   const visible = conversation && conversation.id !== closedId ? conversation : null;
   const active = pending && pending.expiresAt > now ? pending : null;
   const reported = !!active && !!visible &&
-    (visible.id !== active.conversationId || visible.turns.length > active.baseline);
+    (visible.id !== active.conversationId || (visible.turns.at(-1)?.id ?? null) !== active.lastTurnId);
   if (!active || reported) return { conversation: visible, pending: false };
   const base = visible ?? { id: "mobile-pending-side", command: "/side" as const, turns: [] };
   return {

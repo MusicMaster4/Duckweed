@@ -313,7 +313,7 @@ function Conversation() {
     const current = update?.experience.sideConversation;
     setPendingSide({
       conversationId: current?.id ?? null,
-      baseline: current?.turns.length ?? 0,
+      lastTurnId: current?.turns.at(-1)?.id ?? null,
       question: text,
       expiresAt: Date.now() + 45_000,
     });
