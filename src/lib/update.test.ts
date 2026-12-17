@@ -11,6 +11,7 @@ let served = null; // what the updater plugin reports, or null for "up to date"
 let servedLength = 200; // Content-Length of the download; undefined when unknown
 let installed = 0;
 let relaunched = 0;
+let steps = [];
 let currentVersion = "1.0.0";
 
 mock.module("@tauri-apps/api/app", () => ({ getVersion: async () => currentVersion }));
@@ -23,11 +24,15 @@ mock.module("@tauri-apps/plugin-updater", () => ({
   check: async () =>
     served && {
       ...served,
-      downloadAndInstall: async (onEvent) => {
-        installed += 1;
+      download: async (onEvent) => {
+        steps.push("download");
         onEvent?.({ event: "Started", data: { contentLength: servedLength } });
         onEvent?.({ event: "Progress", data: { chunkLength: 100 } });
         onEvent?.({ event: "Finished" });
+      },
+      install: async () => {
+        steps.push("install");
+        installed += 1;
       },
     },
 }));
@@ -44,6 +49,7 @@ afterEach(() => {
   servedLength = 200;
   installed = 0;
   relaunched = 0;
+  steps = [];
 });
 
 describe("what the app accepts as an update", () => {
@@ -106,6 +112,13 @@ describe("installing", () => {
     const seen = [];
     await update.install((fraction) => seen.push(fraction));
     expect(seen).toEqual([null, null, 1]);
+  });
+
+  test("the workspace is saved after the download, before the installer ends the app", async () => {
+    served = { version: "1.0.1" };
+    const { checkForUpdate } = await updateModule("1.0.0");
+    await (await checkForUpdate()).install(undefined, async () => { steps.push("save"); });
+    expect(steps).toEqual(["download", "save", "install"]);
   });
 
   test("progress is optional", async () => {

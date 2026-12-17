@@ -541,7 +541,14 @@ export default function App() {
    * hiding the explorer, or opening settings cannot unmount a dirty buffer.
    */
   const [openFile, setOpenFile] = useState<OpenFileState | null>(null);
-  const updater = useUpdater({ beforeInstall: confirmUpdateWithRunningProcesses });
+  // The installer ends this process without a close request or an unload
+  // event, so anything still waiting for a checkpoint must reach disk first.
+  const saveBeforeUpdate = useCallback(async () => {
+    saveWorkspaceRef.current();
+    agentSessions.flushRecovery();
+    await flushDurableStorage();
+  }, []);
+  const updater = useUpdater({ beforeInstall: confirmUpdateWithRunningProcesses, beforeExit: saveBeforeUpdate });
 
   // Handlers read state through refs so keyboard shortcuts and pointer drags
   // never act on a stale snapshot.
@@ -1020,7 +1027,7 @@ export default function App() {
       ...(targets.length === 1 ? targets[0] : { targets }),
       payload, destination: scheduleDestination(agent, meta?.agent ?? null),
     });
-    workspaceRecovery.update(termId, { scheduled: next.get(termId) });
+    workspaceRecovery.commit(termId, { scheduled: next.get(termId) });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
     return true;
@@ -1030,7 +1037,7 @@ export default function App() {
     if (!scheduledSendsRef.current.has(termId)) return;
     const next = new Map(scheduledSendsRef.current);
     next.delete(termId);
-    workspaceRecovery.update(termId, { scheduled: null });
+    workspaceRecovery.commit(termId, { scheduled: null });
     scheduledSendsRef.current = next;
     setScheduledSends(next);
   }, []);
@@ -1062,7 +1069,7 @@ export default function App() {
 
     const next = new Map(timedSendsRef.current);
     next.set(termId, pending);
-    workspaceRecovery.update(termId, { timed: null, timedMessages: pending });
+    workspaceRecovery.commit(termId, { timed: null, timedMessages: pending });
     timedSendsRef.current = next;
     setTimedSends(next);
     return true;
@@ -1074,7 +1081,7 @@ export default function App() {
     const pending = messageId ? next.get(termId)!.filter(send => send.id !== messageId) : [];
     if (pending.length) next.set(termId, pending);
     else next.delete(termId);
-    workspaceRecovery.update(termId, { timed: null, timedMessages: pending });
+    workspaceRecovery.commit(termId, { timed: null, timedMessages: pending });
     timedSendsRef.current = next;
     setTimedSends(next);
   }, []);
@@ -1187,6 +1194,8 @@ export default function App() {
       for (const [termId, scheduled] of next) {
         if (previous.get(termId) !== scheduled) workspaceRecovery.update(termId, { scheduled });
       }
+      // An armed send whose trigger is lost after a reload would wait forever.
+      workspaceRecovery.flush();
       scheduledSendsRef.current = next;
       setScheduledSends(next);
     },

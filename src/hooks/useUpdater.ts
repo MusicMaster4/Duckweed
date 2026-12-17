@@ -26,6 +26,8 @@ export interface Updater {
 export interface UpdaterOptions {
   /** Called immediately before an available update starts downloading. */
   beforeInstall?: () => boolean | Promise<boolean>;
+  /** Called after the download, right before the installer ends the app. */
+  beforeExit?: () => Promise<void>;
 }
 
 function message(error: unknown): string {
@@ -109,11 +111,12 @@ export function useUpdater(options: UpdaterOptions = {}): Updater {
     const { update } = current;
     setStatus({ kind: "installing", version: update.version, fraction: null });
     await update
-      .install((fraction) =>
-        setStatus((prev) => (prev.kind === "installing" ? { ...prev, fraction } : prev)),
+      .install(
+        (fraction) => setStatus((prev) => (prev.kind === "installing" ? { ...prev, fraction } : prev)),
+        options.beforeExit,
       )
       .catch((error) => setStatus({ kind: "failed", message: message(error) }));
-  }, [options.beforeInstall]);
+  }, [options.beforeInstall, options.beforeExit]);
 
   const close = useCallback(() => setDialogOpen(false), []);
 

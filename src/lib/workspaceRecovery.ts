@@ -201,16 +201,27 @@ export function createRecoveryStore(
     dirty = true;
     cancelSave ??= schedule(flush, recoverySaveDelay(snapshotLength));
   };
+  const update = (id: string, patch: Partial<PaneRecovery>) => {
+    if (frozen) return;
+    const previous = load().panes[id];
+    if (previous && Object.entries(patch).every(([key, value]) =>
+      previous[key as keyof PaneRecovery] === value)) return;
+    load().panes[id] = { ...previous, ...patch };
+    persist();
+  };
   return {
     get(id: string): PaneRecovery | undefined { return load().panes[id]; },
     entries(): Array<[string, PaneRecovery]> { return Object.entries(load().panes); },
-    update(id: string, patch: Partial<PaneRecovery>) {
-      if (frozen) return;
-      const previous = load().panes[id];
-      if (previous && Object.entries(patch).every(([key, value]) =>
-        previous[key as keyof PaneRecovery] === value)) return;
-      load().panes[id] = { ...previous, ...patch };
-      persist();
+    update,
+    /**
+     * Update and write at once. Large workspaces space checkpoints up to ten
+     * seconds apart, and a reload or an update install ends the page before a
+     * later checkpoint can land. Schedules are rare, deliberate edits that the
+     * user expects to outlive either one.
+     */
+    commit(id: string, patch: Partial<PaneRecovery>) {
+      update(id, patch);
+      flush();
     },
     prune(ids: string[]) {
       if (frozen) return;
