@@ -2905,6 +2905,27 @@ export default function App() {
     void openLocalThread();
   }
 
+  // Leave a thread for the next Inbox thread never opened, or for the new
+  // thread page when none is left or the Inbox is not the visible list.
+  const leaveForNextInbox = useCallback((termId: string, order: readonly string[] | null) => {
+    const next = order && nextInboxThread(order, termId, unreadTermIdsRef.current, markedUnread.current,
+      inboxOrder.current ?? []);
+    const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
+    if (target) selectTab(target.id);
+    else showProjects();
+  }, [inboxOrder, markedUnread, unreadTermIdsRef, selectTab, showProjects]);
+
+  // Settling the open thread from the Inbox moves on like a reply does.
+  // A thread settled from another row or from the phone stays where it is.
+  const settleThread = useCallback((termId: string) => {
+    const order = inboxOrder.current;
+    const leaving = !!order?.includes(termId) && isSelectedTerm(termId) &&
+      !settingsActiveRef.current && !dailyLockedRef.current;
+    resolveInbox(termId);
+    if (!leaving) return;
+    leaveForNextInbox(termId, order);
+  }, [inboxOrder, isSelectedTerm, resolveInbox, leaveForNextInbox]);
+
   useEffect(() => {
     const offOpen = bus.on("thread:open", request => {
       if (dailyLockedRef.current || settingsActiveRef.current) return;
@@ -2936,11 +2957,7 @@ export default function App() {
       minimizeThread(termId, tabColorHex(projectColor), title, replying, () => {
         if (departure !== navigationVersion.current || !isSelectedTerm(termId) ||
             settingsActiveRef.current || dailyLockedRef.current) return;
-        const next = order && nextInboxThread(order, termId, unreadTermIdsRef.current, markedUnread.current,
-          inboxOrder.current ?? []);
-        const target = next && tabsRef.current.find(tab => leaves(tab.root).some(node => node.term === next));
-        if (target) selectTab(target.id);
-        else showProjects();
+        leaveForNextInbox(termId, order);
       });
     });
     return () => { offOpen(); offProvider(); offSent(); };
@@ -4205,7 +4222,7 @@ export default function App() {
             active={home ? null : activeTerm}
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
-            highlighted={highlightedAgentTermId} onSettle={resolveInbox} onMarkUnread={markUnread}
+            highlighted={highlightedAgentTermId} onSettle={settleThread} onMarkUnread={markUnread}
             unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
             inboxOrder={inboxOrder} backgroundWaitInInbox={backgroundWaitInInbox} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
