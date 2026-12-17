@@ -7,6 +7,7 @@ import { projectKey } from "../lib/threads";
 import { formatExact, formatTokens } from "../lib/usage";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadIcon } from "./ThreadIcon";
+import { useBackdropDismiss } from "../lib/dialogBackdrop";
 import "./ProjectPreview.css";
 
 interface Props {
@@ -147,11 +148,12 @@ export function ProjectPreview({ path, name, onEdit, color, catalog, onClose, on
     dialog.current?.close();
     onClose();
   }
+  const backdrop = useBackdropDismiss(dismiss);
 
   return <dialog ref={dialog} aria-labelledby={titleId} className={"thread-dialog project-preview" + (problem ? " is-unavailable" : "")}
     style={{ "--folder-color": color } as CSSProperties}
     onCancel={event => { event.preventDefault(); dismiss(); }}
-    onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    {...backdrop}>
     <header>
       {children}
       <div>

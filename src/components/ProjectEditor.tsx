@@ -3,6 +3,7 @@ import { projectLabels } from "../lib/recentProjects";
 import { TAB_COLORS, tabColorHex } from "../lib/tabColors";
 import { TAB_ICONS, tabIconDef } from "../lib/tabIcons";
 import type { Appearance } from "../hooks/useProjectAppearance";
+import { useBackdropDismiss } from "../lib/dialogBackdrop";
 
 export function ProjectGlyph({ icon }: { icon?: string }) {
   const glyph = tabIconDef(icon);
@@ -26,6 +27,7 @@ export function ProjectEditor({ path, initial, color, onSave, onClose }: Props) 
   const [name, setName] = useState(initial?.name ?? folder);
   const [icon, setIcon] = useState(tabIconDef(initial?.icon).id);
   const [swatch, setSwatch] = useState(color);
+  const backdrop = useBackdropDismiss(onClose);
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -33,7 +35,7 @@ export function ProjectEditor({ path, initial, color, onSave, onClose }: Props) 
     return () => node.close();
   }, []);
   return <dialog ref={dialog} className="project-editor" aria-label="Edit project"
-    onCancel={event => { event.preventDefault(); onClose(); }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    onCancel={event => { event.preventDefault(); onClose(); }} {...backdrop}>
     <form onSubmit={e => { e.preventDefault(); onSave(name, icon, swatch); }}>
       <label>
         <span style={{ color: tabColorHex(swatch) ?? undefined }}><ProjectGlyph icon={icon} /></span>
