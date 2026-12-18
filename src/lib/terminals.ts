@@ -1868,12 +1868,20 @@ export function getDraft(id: string): string {
   return sessions.get(id)?.draft ?? workspaceRecovery.get(id)?.draft ?? "";
 }
 
+/** True when the shell composer holds text that was never submitted. */
+export function hasDraft(id: string): boolean {
+  return !!getDraft(id).trim();
+}
+
 /** Keep the composer draft in session state so layout changes cannot discard it. */
 export function setDraft(id: string, text: string): void {
   const session = sessions.get(id);
   if (!session) return;
+  const had = !!session.draft.trim();
   session.draft = text;
   workspaceRecovery.update(id, { draft: text });
+  // The sidebar's Drafts filter only cares when a draft starts or ends.
+  if (!!text.trim() !== had) notifySession(id);
 }
 
 /**
@@ -1967,8 +1975,7 @@ export function submitCommand(id: string, command: string): void {
   // Submission owns the durable draft, not the React editor that called us.
   // Opening a custom agent unmounts that editor immediately, so its queued
   // state update is not guaranteed to run before the shell is revealed again.
-  session.draft = "";
-  workspaceRecovery.update(id, { draft: "" });
+  setDraft(id, "");
   // A harness launch is UI navigation, not shell history. Intercept it before
   // marking the pane used or recording the command so closing can reveal the
   // exact terminal that was underneath — including the welcome duck.
@@ -1978,8 +1985,7 @@ export function submitCommand(id: string, command: string): void {
 
 /** Submit directly to the pane's shell, bypassing custom-agent interception. */
 function submitShellCommand(session: Session, text: string): void {
-  session.draft = "";
-  workspaceRecovery.update(session.id, { draft: "" });
+  setDraft(session.id, "");
   markRan(session);
   if (!text.trim()) {
     // Empty Enter — just send a newline so the shell re-draws the prompt.

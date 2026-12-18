@@ -91,6 +91,8 @@ export interface Thread {
   at: number;
   sessionId: string | null;
   draftThreadId?: string;
+  /** Text or images typed into the composer and not sent yet. */
+  draft?: boolean;
   scheduled: readonly TimedSend[];
   after: ScheduledSend | null;
   pending: number;
@@ -99,7 +101,7 @@ export interface Thread {
   sleeping?: boolean;
 }
 
-export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";
+export type ThreadFilter = "All" | "Drafts" | "Running" | "Inbox" | "Scheduled";
 
 function isRunning(status: AgentStatus) {
   return status === "working" || status === "starting";
@@ -120,6 +122,7 @@ export function inFilter(row: Thread, filter: ThreadFilter, backgroundInInbox = 
         (row.unread || !!row.reviewed || (backgroundInInbox && !!row.backgroundWait)));
     case "Running": return isRunning(row.status) || runningInBackground(row, backgroundInInbox);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
+    case "Drafts": return !!row.draft;
     default: return true;
   }
 }

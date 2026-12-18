@@ -665,12 +665,20 @@ export function getDraft(termId: string): string {
   return sessions.get(termId)?.draft ?? workspaceRecovery.get(termId)?.agent?.draft ?? "";
 }
 
+/** True when the composer holds unsent text or images. */
+export function hasDraft(termId: string): boolean {
+  return !!getDraft(termId).trim() || getDraftImages(termId).length > 0;
+}
+
 export function setDraft(termId: string, text: string): void {
   const session = sessions.get(termId);
   if (!session || session.draft === text) return;
+  const had = hasDraft(termId);
   session.draft = text;
   session.lastActivityAt = Date.now();
   checkpoint(session);
+  // The sidebar's Drafts filter only cares when a draft starts or ends.
+  if (hasDraft(termId) !== had) notify(session);
 }
 
 export function setContinuation(termId: string, continuation?: AgentSessionState["continuation"]) {
@@ -688,9 +696,11 @@ export function getDraftImages(termId: string): AgentImageAttachment[] {
 export function setDraftImages(termId: string, images: AgentImageAttachment[]): void {
   const session = sessions.get(termId);
   if (!session) return;
+  const had = hasDraft(termId);
   session.draftImages = [...images];
   session.lastActivityAt = Date.now();
   checkpoint(session);
+  if (hasDraft(termId) !== had) notify(session);
 }
 
 /** Max prompts kept for per-pane ↑/↓ history in the agent composer. */

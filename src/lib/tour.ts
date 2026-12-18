@@ -66,7 +66,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
     id: "filters",
     target: '[data-tour="thread-filters"]',
     title: "Filter by state",
-    body: "Running shows agents at work. Inbox collects threads that need you: approvals, errors and finished replies.",
+    body: "Drafts holds unsent text. Running shows agents at work. Inbox collects approvals, errors and finished replies.",
     placement: "right",
     surface: "sidebar",
     advanceOnClick: true,

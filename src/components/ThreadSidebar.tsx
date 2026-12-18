@@ -95,7 +95,7 @@ function reveal(termId: string) {
   bus.emit("term:reveal", { termId });
 }
 
-const filters: ThreadFilter[] = ["All", "Running", "Inbox", "Scheduled"];
+const filters: ThreadFilter[] = ["All", "Drafts", "Running", "Inbox", "Scheduled"];
 
 const filterKey = "duckweed:thread-filter";
 
@@ -351,7 +351,7 @@ export function ThreadSidebar(props: Props) {
         })}
         {!groups.length && <div className="thread-none">
           {query ? "No matching threads." : filter === "Inbox" ? "You’re all caught up." :
-            filter === "Scheduled" ? "No scheduled messages." : filter === "Running" ? "No running threads." : "No open threads."}
+            filter === "Scheduled" ? "No scheduled messages." : filter === "Drafts" ? "No unsent drafts." : filter === "Running" ? "No running threads." : "No open threads."}
           {query && <button onClick={openHistory}>Search history</button>}
         </div>}
       </div>

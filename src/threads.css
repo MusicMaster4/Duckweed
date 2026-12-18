@@ -116,7 +116,12 @@
   border-bottom: 1px solid var(--border);
 }
 .thread-filters button {
-  padding: 8px 4px;
+  /* Five tabs share the narrowest sidebar, so keep side padding tight and
+     let a label shorten before the row can overflow. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 8px 2px;
   border-bottom: 2px solid transparent;
   color: var(--text-faint);
   font-weight: 500;

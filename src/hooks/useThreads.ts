@@ -51,6 +51,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
       sessionId: session?.sessionId ?? null,
       draftThreadId: session?.draftThreadId,
+      draft: session ? agents.hasDraft(term) : terminals.hasDraft(term),
       scheduled: timed.get(term) ?? [],
       after: scheduled.get(term) ?? null,
       pending: session?.pending.length ?? 0,

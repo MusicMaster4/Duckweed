@@ -36,7 +36,10 @@ describe("thread navigation", () => {
     expect(inFilter({ ...a, reviewed: true, status: "idle" }, "Inbox")).toBeTrue();
     expect(inFilter({ ...a, status: "error" }, "Inbox")).toBeTrue();
     expect(inFilter({ ...b, scheduled: [{ at: 30 }] }, "Scheduled")).toBeTrue();
-    expect(inFilter({ ...b, after: { targetTermId: "builder", targetLabel: "Build" } }, "Scheduled")).toBeTrue();
+    expect(inFilter({ ...b, after: { targetTermId: "builder", targetLabel: "Build" } }, "Scheduled")).toBeTrue();    // Drafts holds threads with unsent composer text, whatever they are doing.
+    expect(inFilter(a, "Drafts")).toBeFalse();
+    expect(inFilter({ ...a, draft: true }, "Drafts")).toBeTrue();
+    expect(threadGroups([{ ...a, draft: true }, b], "", "Drafts")[0][1].map(item => item.term)).toEqual(["Review"]);
   });
 
   test("dictation labels and line breaks stay out of the title", () => {
