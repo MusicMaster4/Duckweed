@@ -229,6 +229,14 @@ function isAgentWorking(termId: string): boolean {
   return agent ? agentHasUnfinishedWork(agent.status, agent.items) : terminals.hasPendingAgentTurn(termId);
 }
 
+/** An agent waiting on a background process has not finished yet either. */
+function isAgentBusy(termId: string): boolean {
+  return isAgentWorking(termId) || waitingForBackgroundWork(agentSessions.get(termId));
+}
+
+// A finished background process often wakes the agent for a follow-up turn.
+const BACKGROUND_SETTLE_MS = 2500;
+
 function hasSendablePayload(text: string, images: readonly AgentImageAttachment[]): boolean {
   return text.trim().length > 0 || images.length > 0;
 }
@@ -1022,7 +1030,7 @@ export default function App() {
     const saved = !meta ? workspaceRecovery.get(termId) : undefined;
     if (dailyLockedRef.current || (!meta && !saved) || meta?.exited || (meta?.agentUi && !agent)) return false;
     if (payload && (!agent || !hasSendablePayload(payload.text, payload.images))) return false;
-    if (!selection.length || selection.some(target => target.termId === termId || (!payload && !isAgentWorking(target.termId)))) return false;
+    if (!selection.length || selection.some(target => target.termId === termId || (!payload && !isAgentBusy(target.termId)))) return false;
     const targets = selection.map(target => ({
       targetTermId: target.termId, targetLabel: `${target.label} · ${target.detail}`,
     }));
@@ -1190,7 +1198,7 @@ export default function App() {
 
   const completeScheduledSendsForTarget = useCallback(
     (targetTermId: string) => {
-      if (isAgentWorking(targetTermId)) return;
+      if (isAgentBusy(targetTermId)) return;
 
       const previous = scheduledSendsRef.current;
       const next = triggerScheduledSends(previous, targetTermId);
@@ -2010,12 +2018,25 @@ export default function App() {
   // Structured sessions announce their status directly; raw terminal agents
   // use the turn credits maintained by the terminal registry.
   useEffect(() => {
+    let previousWaits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+    const settles = new Set<number>();
     const syncWorkingAgents = () => {
       const openCount = termIds.filter((termId) => {
         const meta = terminals.getMeta(termId);
         return agentSessions.isActive(termId) || meta?.agent != null || meta?.agentUi != null;
       }).length;
       const waits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+      // A wait can end without a new turn, so the agent never reports another
+      // completion. Release sends scheduled on it once it stays idle.
+      for (const id of previousWaits) {
+        if (waits.has(id)) continue;
+        const timer = window.setTimeout(() => {
+          settles.delete(timer);
+          completeScheduledSendsForTarget(id);
+        }, BACKGROUND_SETTLE_MS);
+        settles.add(timer);
+      }
+      previousWaits = waits;
       setBackgroundWaits(prev =>
         prev.size === waits.size && [...prev].every(id => waits.has(id)) ? prev : waits);
       const next = new Set(termIds.filter(isAgentWorking));
@@ -2039,6 +2060,7 @@ export default function App() {
     return () => {
       unsubscribeAgents();
       for (const unsubscribe of unsubscribeTerms) unsubscribe();
+      settles.forEach(timer => window.clearTimeout(timer));
     };
     // Tab metadata changes must not rebuild activity subscriptions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4124,7 +4146,7 @@ export default function App() {
 
   const agentTargets = useMemo<AgentTarget[]>(() => {
     return tabs.flatMap(tab => leaves(tab.root).flatMap(node => {
-      if (!workingAgentTermIds.has(node.term)) return [];
+      if (!workingAgentTermIds.has(node.term) && !backgroundWaits.has(node.term)) return [];
       const session = agentSessions.get(node.term);
       const meta = terminals.getMeta(node.term);
       const rawLabel = session?.label ?? meta?.agent ?? "Agent";
@@ -4137,7 +4159,7 @@ export default function App() {
         },
       ];
     }));
-  }, [tabs, workingAgentTermIds]);
+  }, [tabs, workingAgentTermIds, backgroundWaits]);
   const browseActiveProject = useCallback(() => {
     const tab = currentTab();
     if (tab) void openProject(homeRef.current ? { newTab: true } : { tabId: tab.id });
