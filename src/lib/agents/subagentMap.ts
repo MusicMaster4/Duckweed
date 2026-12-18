@@ -79,7 +79,10 @@ const COLUMN = 168;
 const ROW = 176;
 const MARGIN_X = 92;
 const MARGIN_TOP = 52;
-const MARGIN_BOTTOM = 92;
+// Leaves room for peer arcs that dip below the last row.
+const MARGIN_BOTTOM = 108;
+/** Control point offset for peer arcs; the arc dips half of it below the chord. */
+const PEER_BEND = 190;
 /** Distance below an agent's center where its delegation lines start, clearing the label. */
 export const LINE_DROP = { lead: 86, agent: 76 };
 
@@ -128,10 +131,13 @@ export function linkPath(a: Point, b: Point, delegation: boolean, drop = 0) {
     const my = (a.y + b.y) / 2;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    // Bend peer traffic upward, away from the labels under each agent, so it
-    // cannot look like a delegation or run through siblings on the same row.
-    const k = (dx > 0 ? -1 : 1) * Math.min(0.4, 144 / Math.hypot(dx, dy));
-    return "M" + a.x + "," + a.y + " Q" + (mx - dy * k) + "," + (my + dx * k) + end;
+    const length = Math.hypot(dx, dy) || 1;
+    // Bend peer traffic downward, below the labels, so it never runs over the
+    // delegation lines that arrive from above.
+    const side = dx < 0 || (dx === 0 && dy > 0) ? -1 : 1;
+    const nx = -dy / length * side;
+    const ny = dx / length * side;
+    return "M" + a.x + "," + a.y + " Q" + (mx + nx * PEER_BEND) + "," + (my + ny * PEER_BEND) + end;
   }
   // Each delegation curves straight from the delegator to its delegate,
   // leaving below the delegator's label so no wire crosses a name.

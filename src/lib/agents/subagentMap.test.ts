@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentGraph, agentLayout, agentTree, linkPath, pairId } from "./subagentMap";
+import { agentGraph, agentLayout, agentTree, LINE_DROP, linkPath, pairId } from "./subagentMap";
 import type { SubagentMeta, ToolItem } from "./types";
 
 function task(callId: string, subagent: SubagentMeta = {}): ToolItem {
@@ -82,10 +82,15 @@ describe("agent map", () => {
     expect(linkPath({ x: 300, y: 50 }, { x: 300, y: 226 }, true, 86)).not.toContain("NaN");
   });
 
-  test("bends peer links between siblings upward, away from their labels", () => {
-    const path = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-      Number(linkPath(a, b, false).split(" Q")[1].split(",")[1].split(" ")[0]);
-    expect(path({ x: 0, y: 200 }, { x: 300, y: 200 })).toBeLessThan(200);
-    expect(path({ x: 300, y: 200 }, { x: 0, y: 200 })).toBeLessThan(200);
+  test("bends peer links downward, below the labels and away from delegation lines", () => {
+    const control = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+      linkPath(a, b, false).split(" Q")[1].split(" ")[0].split(",").map(Number);
+    for (const [a, b] of [[{ x: 0, y: 200 }, { x: 300, y: 200 }], [{ x: 300, y: 200 }, { x: 0, y: 200 }]]) {
+      const [, y] = control(a, b);
+      // A quadratic peaks halfway to its control point.
+      expect((y - 200) / 2).toBeGreaterThan(LINE_DROP.agent);
+    }
+    expect(control({ x: 0, y: 200 }, { x: 168, y: 376 })[1]).toBeGreaterThan(288);
+    expect(linkPath({ x: 5, y: 5 }, { x: 5, y: 5 }, false)).not.toContain("NaN");
   });
 });
