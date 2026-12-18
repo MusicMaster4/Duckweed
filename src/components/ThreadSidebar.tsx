@@ -161,7 +161,8 @@ export function ThreadSidebar(props: Props) {
   const previous = useRef<readonly string[]>([]);
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox", props.backgroundWaitInInbox)));
   const running = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox)).length;
-  const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
+  const drafts = rows.filter(row => inFilter(row, "Drafts")).length;
+  const counts: Partial<Record<ThreadFilter, number>> = { Drafts: drafts, Running: running, Inbox: inbox.length };
   // The Inbox keeps arrival order. Every other view lists the most recent
   // project first and the most recent thread first inside it.
   const groups = threadGroups(filter === "Inbox" ? inbox : recentRows(rows, props.projects.pinned), query, filter,

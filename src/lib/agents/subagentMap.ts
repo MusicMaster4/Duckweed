@@ -74,14 +74,14 @@ export function agentGraph(items: AgentItem[]) {
 export type AgentGraph = ReturnType<typeof agentGraph>;
 
 // Columns fit the widest wrapped label; rows leave room for two label lines
-// and the trunk and bus between a delegator and its delegates.
+// and a readable curve between a delegator and its delegates.
 const COLUMN = 168;
 const ROW = 176;
 const MARGIN_X = 92;
 const MARGIN_TOP = 52;
 const MARGIN_BOTTOM = 92;
-/** Distance below an agent's center where its delegation trunk starts, clearing the label. */
-export const TRUNK_DROP = { lead: 86, agent: 76 };
+/** Distance below an agent's center where its delegation lines start, clearing the label. */
+export const LINE_DROP = { lead: 86, agent: 76 };
 
 // Top-down tree: the lead sits at the top, every delegate one row below the
 // agent that started it, so delegation always reads downward like a pyramid.
@@ -133,18 +133,9 @@ export function linkPath(a: Point, b: Point, delegation: boolean, drop = 0) {
     const k = (dx > 0 ? -1 : 1) * Math.min(0.4, 144 / Math.hypot(dx, dy));
     return "M" + a.x + "," + a.y + " Q" + (mx - dy * k) + "," + (my + dx * k) + end;
   }
-  // Org chart routing: a trunk leaves the delegator below its label, a bus
-  // runs just above the delegates, and each delegate gets a short drop. All
-  // delegates of one agent share the trunk and bus, so the chart reads as a
-  // pyramid without wires crossing any names.
+  // Each delegation curves straight from the delegator to its delegate,
+  // leaving below the delegator's label so no wire crosses a name.
   const top = Math.min(a.y + drop, b.y);
-  const dx = b.x - a.x;
-  if (!dx) return "M" + a.x + "," + top + " L" + end;
-  const bus = (top + b.y - 24) / 2;
-  const r = Math.min(14, Math.abs(dx) / 2, Math.max(0, bus - top));
-  const s = Math.sign(dx);
-  return "M" + a.x + "," + top + " L" + a.x + "," + (bus - r) +
-    " Q" + a.x + "," + bus + " " + (a.x + s * r) + "," + bus +
-    " L" + (b.x - s * r) + "," + bus +
-    " Q" + b.x + "," + bus + " " + b.x + "," + (bus + r) + " L" + end;
+  const my = (top + b.y) / 2;
+  return "M" + a.x + "," + top + " C" + a.x + "," + my + " " + b.x + "," + my + end;
 }

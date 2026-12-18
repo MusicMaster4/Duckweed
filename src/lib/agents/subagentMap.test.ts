@@ -77,12 +77,9 @@ describe("agent map", () => {
     expect(at("lead-a").y).toBeLessThan(at("a1").y);
   });
 
-  test("routes delegation as a trunk below the label, a bus, and a drop into the delegate", () => {
-    const path = linkPath({ x: 300, y: 50 }, { x: 132, y: 226 }, true, 86);
-    expect(path.startsWith("M300,136 L300,")).toBe(true);
-    expect(path.endsWith(" 132,226")).toBe(true);
-    expect(path).not.toContain("NaN");
-    expect(linkPath({ x: 300, y: 50 }, { x: 300, y: 226 }, true, 86)).toBe("M300,136 L 300,226");
+  test("curves each delegation from below the delegator's label straight into the delegate", () => {
+    expect(linkPath({ x: 300, y: 50 }, { x: 132, y: 226 }, true, 86)).toBe("M300,136 C300,181 132,181 132,226");
+    expect(linkPath({ x: 300, y: 50 }, { x: 300, y: 226 }, true, 86)).not.toContain("NaN");
   });
 
   test("bends peer links between siblings upward, away from their labels", () => {

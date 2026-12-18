@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { agentLayout, linkPath, TRUNK_DROP, type AgentGraph, type AgentLink } from "../../../lib/agents/subagentMap";
+import { agentLayout, linkPath, LINE_DROP, type AgentGraph, type AgentLink } from "../../../lib/agents/subagentMap";
 import { subagentStatusLabel } from "../../../lib/agents/subagents";
 import type { AgentSessionState } from "../../../lib/agents/types";
 import { AgentProviderIcon } from "../AgentProviderIcon";
@@ -158,7 +158,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
               const b = points.get(link.to);
               if (!a || !b) return null;
               const n = link.exchanges.length;
-              return <Connection key={link.id} link={link} mountedAt={mountedAt} path={linkPath(a, b, link.delegation, link.from === "root" ? TRUNK_DROP.lead : TRUNK_DROP.agent)}
+              return <Connection key={link.id} link={link} mountedAt={mountedAt} path={linkPath(a, b, link.delegation, link.from === "root" ? LINE_DROP.lead : LINE_DROP.agent)}
                 highlighted={pair ? pair === link : selected !== "root" && (selected === link.from || selected === link.to)}
                 selected={pair === link} onClick={() => connect(link.id)}
                 label={name(link.from) + " and " + name(link.to) + ", " +
