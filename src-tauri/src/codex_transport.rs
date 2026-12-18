@@ -654,6 +654,62 @@ pub fn send(writer: &mut WebSocket<ProxyWriter>, line: &str) -> Result<(), Strin
         .map_err(|error| error.to_string())
 }
 
+/// Inline payloads smaller than this are left alone when shrinking a message.
+const MIN_COMPACTED_PAYLOAD_BYTES: usize = 4096;
+
+/// Shrinks a message over `limit` by blanking its largest inline `data:` URLs,
+/// such as pasted screenshots that Codex replays with every resumed user
+/// message. The transcript still loads, just without those images. Returns
+/// `None` when the message is not JSON or still too large without them.
+pub fn compact_oversized(line: &str, limit: usize) -> Option<String> {
+    fn collect(value: &serde_json::Value, path: &mut String, found: &mut Vec<(usize, String)>) {
+        match value {
+            serde_json::Value::String(text)
+                if text.len() >= MIN_COMPACTED_PAYLOAD_BYTES
+                    && text.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) =>
+            {
+                found.push((text.len(), path.clone()));
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let length = path.len();
+                    path.push('/');
+                    path.push_str(&index.to_string());
+                    collect(item, path, found);
+                    path.truncate(length);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for (key, item) in fields {
+                    let length = path.len();
+                    path.push('/');
+                    path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                    collect(item, path, found);
+                    path.truncate(length);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let mut found = Vec::new();
+    collect(&value, &mut String::new(), &mut found);
+    found.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let mut remaining = line.len();
+    for (length, pointer) in found {
+        if remaining <= limit {
+            break;
+        }
+        if let Some(slot) = value.pointer_mut(&pointer) {
+            *slot = serde_json::Value::String(String::new());
+            remaining = remaining.saturating_sub(length);
+        }
+    }
+    let compacted = value.to_string();
+    (compacted.len() <= limit).then_some(compacted)
+}
+
 /// A response too large for the webview must still settle its request, or the
 /// caller waits forever. Server requests and notifications have no waiting
 /// caller on our side, so they are only dropped.
@@ -859,6 +915,36 @@ mod tests {
         assert!(oversized_reply(r#"{"id":3,"method":"item/permissions/requestApproval","params":{}}"#, 8).is_none());
         assert!(oversized_reply(r#"{"method":"item/agentMessage/delta","params":{}}"#, 8).is_none());
         assert!(oversized_reply("not json", 8).is_none());
+    }
+
+    #[test]
+    fn oversized_messages_drop_their_largest_inline_images_first() {
+        let big = format!("data:image/png;base64,{}", "A".repeat(20_000));
+        let small = format!("data:image/png;base64,{}", "B".repeat(5_000));
+        let line = serde_json::json!({
+            "id": 4,
+            "result": {"initialTurnsPage": {"data": [{"items": [{
+                "type": "userMessage",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {"type": "image", "url": big},
+                    {"type": "image", "url": small},
+                ],
+            }]}]}},
+        })
+        .to_string();
+        let compacted = compact_oversized(&line, 10_000).unwrap();
+        assert!(compacted.len() <= 10_000);
+        let value: serde_json::Value = serde_json::from_str(&compacted).unwrap();
+        let content = &value["result"]["initialTurnsPage"]["data"][0]["items"][0]["content"];
+        assert_eq!(value["id"], 4);
+        assert_eq!(content[0]["text"], "look");
+        assert_eq!(content[1]["url"], "");
+        assert_eq!(content[2]["url"], small.as_str());
+
+        let text = serde_json::json!({"id": 5, "result": {"text": "x".repeat(20_000)}}).to_string();
+        assert!(compact_oversized(&text, 10_000).is_none());
+        assert!(compact_oversized("not json", 10).is_none());
     }
 
     #[test]

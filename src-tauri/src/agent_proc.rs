@@ -1291,23 +1291,30 @@ pub fn start(
                         }
                     };
                     match message {
-                        tungstenite::Message::Text(line) if line.len() > MAX_LINE_BYTES => {
-                            let _ = channel.lock().unwrap().send(AgentFrame::Stderr {
-                                line: format!(
-                                    "Dropped a {} byte Codex message over the {MAX_LINE_BYTES} byte limit.",
-                                    line.len()
-                                ),
-                            });
-                            if let Some(reply) =
-                                crate::codex_transport::oversized_reply(&line, MAX_LINE_BYTES)
-                            {
-                                process.lock().unwrap().ownership.received(&reply);
-                                if AgentDelivery::send_queued(&channel, AgentFrame::Stdout { line: reply }).is_err() {
-                                    break;
-                                }
-                            }
-                        }
                         tungstenite::Message::Text(line) => {
+                            let line = if line.len() <= MAX_LINE_BYTES {
+                                line.to_string()
+                            } else if let Some(compacted) =
+                                crate::codex_transport::compact_oversized(&line, MAX_LINE_BYTES)
+                            {
+                                compacted
+                            } else {
+                                let _ = channel.lock().unwrap().send(AgentFrame::Stderr {
+                                    line: format!(
+                                        "Dropped a {} byte Codex message over the {MAX_LINE_BYTES} byte limit.",
+                                        line.len()
+                                    ),
+                                });
+                                if let Some(reply) =
+                                    crate::codex_transport::oversized_reply(&line, MAX_LINE_BYTES)
+                                {
+                                    process.lock().unwrap().ownership.received(&reply);
+                                    if AgentDelivery::send_queued(&channel, AgentFrame::Stdout { line: reply }).is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            };
                             if CodexOwnership::line_might_affect_ownership(&line) {
                                 let mut process = process.lock().unwrap();
                                 if process.ownership.received(&line) {
@@ -1317,7 +1324,7 @@ pub fn start(
                                 }
                             }
                             let bytes = line.len() as u64;
-                            if deliver_stdout(&approvals, &channel, line.to_string()).is_err() { break; }
+                            if deliver_stdout(&approvals, &channel, line).is_err() { break; }
                             metrics.protocol_frames.fetch_add(1, Ordering::Relaxed);
                             metrics.protocol_bytes.fetch_add(bytes, Ordering::Relaxed);
                         }
