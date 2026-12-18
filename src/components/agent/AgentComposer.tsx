@@ -1,7 +1,7 @@
 import { continuationPrompt } from "../../lib/threads";
 import { ThreadIcon } from "../ThreadIcon";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDepartureFrame } from "../../hooks/useDepartureFrame";
 
 import {
@@ -202,7 +202,7 @@ function buildMenu(value: string, session: AgentSessionState): Menu | null {
   return rows.length ? { kind: "commands", rows } : null;
 }
 
-export function AgentComposer({
+export const AgentComposer = memo(function AgentComposer({
   session,
   active,
   inputRef,
@@ -1191,4 +1191,4 @@ export function AgentComposer({
       </div>
     </div>
   );
-}
+});

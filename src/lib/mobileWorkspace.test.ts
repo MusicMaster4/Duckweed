@@ -516,4 +516,22 @@ describe("mobile inbox membership", () => {
     expect(mobileInboxMembership({ ...waiting, backgroundWaitInInbox: true })).toBeTrue();
     expect(mobileInboxMembership({ ...waiting, unread: false, backgroundWaitInInbox: true })).toBeTrue();
   });
+
+  test("utf8ByteLength matches TextEncoder across ASCII, CJK, emoji, and unpaired surrogates", () => {
+    const encoder = new TextEncoder();
+    const samples = [
+      "",
+      "hello world",
+      "caf\u00e9",
+      "\u4e2d\u6587\u6d4b\u8bd5",
+      "rocket \ud83d\ude80 family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+      "dangling high \ud83d end",
+      "dangling low \ude80 end",
+      "\ud83d",
+      "\ude80",
+    ];
+    for (const sample of samples) {
+      expect(utf8ByteLength(sample)).toBe(encoder.encode(sample).byteLength);
+    }
+  });
 });

@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 pub enum AgentFrame {
     /// Ordered native delivery, retained briefly for renderer reattachment.
     Sequenced { sequence: u64, frame: Box<AgentFrame> },
+    /// Multiple ordered frames coalesced into a single IPC message during bursts.
+    Batch { frames: Vec<AgentFrame> },
     /// One protocol line from the agent's stdout.
     Stdout { line: String },
     /// One diagnostic line from the agent's stderr.
@@ -108,6 +110,75 @@ pub struct AgentHealth {
 
 const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLAY_FRAMES: usize = 16_384;
+/// Coalesce rapid protocol bursts into batched IPC messages so many concurrent
+/// agents and subagents do not flood the WebView2 UI thread message queue.
+const EMIT_BATCH_WINDOW: Duration = Duration::from_millis(16);
+const EMIT_BATCH_MAX_FRAMES: usize = 64;
+const EMIT_BATCH_MAX_BYTES: usize = 256 * 1024;
+
+struct BatchFlusher {
+    pending: Mutex<Vec<(Instant, Weak<Mutex<AgentDelivery>>)>>,
+    ready: Condvar,
+}
+
+impl BatchFlusher {
+    fn global() -> &'static Arc<Self> {
+        static FLUSHER: OnceLock<Arc<BatchFlusher>> = OnceLock::new();
+        FLUSHER.get_or_init(|| {
+            let flusher = Arc::new(BatchFlusher {
+                pending: Mutex::new(Vec::new()),
+                ready: Condvar::new(),
+            });
+            let worker = Arc::clone(&flusher);
+            let _ = thread::Builder::new()
+                .name("agent-ipc-flusher".into())
+                .spawn(move || worker.run());
+            flusher
+        })
+    }
+
+    fn schedule(delivery: &Arc<Mutex<AgentDelivery>>, delay: Duration) {
+        let flusher = Self::global();
+        let due = Instant::now() + delay;
+        flusher.pending.lock().unwrap().push((due, Arc::downgrade(delivery)));
+        flusher.ready.notify_one();
+    }
+
+    fn run(&self) {
+        loop {
+            let due_items = {
+                let mut queue = self.pending.lock().unwrap();
+                while queue.is_empty() {
+                    queue = self.ready.wait(queue).unwrap();
+                }
+                let now = Instant::now();
+                let next_due = queue.iter().map(|(due, _)| *due).min().unwrap();
+                if next_due > now {
+                    let wait = next_due.saturating_duration_since(now);
+                    let _ = self.ready.wait_timeout(queue, wait).unwrap();
+                    continue;
+                }
+                let mut ready = Vec::new();
+                let mut idx = 0;
+                while idx < queue.len() {
+                    if queue[idx].0 <= now {
+                        ready.push(queue.swap_remove(idx).1);
+                    } else {
+                        idx += 1;
+                    }
+                }
+                ready
+            };
+            for weak in due_items {
+                if let Some(delivery) = weak.upgrade() {
+                    let mut guard = delivery.lock().unwrap();
+                    guard.flush_scheduled = false;
+                    let _ = guard.flush_pending();
+                }
+            }
+        }
+    }
+}
 
 struct AgentDelivery {
     channel: Option<Channel<AgentFrame>>,
@@ -117,35 +188,136 @@ struct AgentDelivery {
     replay_after: u64,
     frames: VecDeque<(u64, AgentFrame, usize)>,
     bytes: usize,
+    pending: Vec<AgentFrame>,
+    pending_bytes: usize,
+    last_flush: Option<Instant>,
+    flush_scheduled: bool,
 }
 
 impl AgentDelivery {
     fn new(channel: Channel<AgentFrame>, instance_id: Option<String>) -> Self {
-        Self { channel: Some(channel), replayable: instance_id.is_some(), instance_id, sequence: 0, replay_after: 0, frames: VecDeque::new(), bytes: 0 }
+        Self {
+            channel: Some(channel),
+            replayable: instance_id.is_some(),
+            instance_id,
+            sequence: 0,
+            replay_after: 0,
+            frames: VecDeque::new(),
+            bytes: 0,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            last_flush: None,
+            flush_scheduled: false,
+        }
     }
 
-    fn send(&mut self, frame: AgentFrame) -> Result<(), tauri::Error> {
-        if !self.replayable {
-            return self.channel.as_ref().map_or(Ok(()), |channel| channel.send(frame));
-        }
-        self.sequence += 1;
-        let bytes = match &frame {
+    fn frame_bytes(frame: &AgentFrame) -> usize {
+        match frame {
             AgentFrame::Stdout { line } | AgentFrame::Stderr { line } => line.len(),
             _ => 128,
-        };
+        }
+    }
+
+    fn record_frame(&mut self, frame: AgentFrame) -> (AgentFrame, usize) {
+        let bytes = Self::frame_bytes(&frame);
+        if !self.replayable {
+            return (frame, bytes);
+        }
+        self.sequence += 1;
         self.frames.push_back((self.sequence, frame.clone(), bytes));
         self.bytes += bytes;
         while self.bytes > MAX_REPLAY_BYTES || self.frames.len() > MAX_REPLAY_FRAMES {
-            let (sequence, _, bytes) = self.frames.pop_front().unwrap();
-            self.bytes -= bytes;
+            let (sequence, _, dropped) = self.frames.pop_front().unwrap();
+            self.bytes -= dropped;
             self.replay_after = sequence;
         }
-        if let Some(channel) = &self.channel {
-            if channel.send(AgentFrame::Sequenced { sequence: self.sequence, frame: Box::new(frame) }).is_err() {
-                self.channel = None;
-            }
+        (
+            AgentFrame::Sequenced {
+                sequence: self.sequence,
+                frame: Box::new(frame),
+            },
+            bytes,
+        )
+    }
+
+    fn send_wire(&mut self, wire: AgentFrame) -> Result<(), tauri::Error> {
+        let Some(channel) = &self.channel else {
+            return Ok(());
+        };
+        let result = channel.send(wire);
+        if result.is_err() && self.replayable {
+            self.channel = None;
+            self.pending.clear();
+            self.pending_bytes = 0;
+            // A vanished renderer must never close a live agent's output pipe.
+            return Ok(());
         }
-        // A vanished renderer must never close a live agent's output pipe.
+        result
+    }
+
+    fn flush_pending(&mut self) -> Result<(), tauri::Error> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let wire = if self.pending.len() == 1 {
+            self.pending.pop().unwrap()
+        } else {
+            let frames = std::mem::take(&mut self.pending);
+            AgentFrame::Batch { frames }
+        };
+        self.pending_bytes = 0;
+        self.last_flush = Some(Instant::now());
+        self.send_wire(wire)
+    }
+
+    /// Flush any queued frames and deliver `frame` immediately (used for exit,
+    /// automatic approvals, and direct test calls).
+    fn send(&mut self, frame: AgentFrame) -> Result<(), tauri::Error> {
+        self.flush_pending()?;
+        let (wire, _) = self.record_frame(frame);
+        self.last_flush = Some(Instant::now());
+        self.send_wire(wire)
+    }
+
+    /// Deliver `frame` immediately when idle, or coalesce into an IPC batch
+    /// during high-throughput bursts.
+    fn send_queued(
+        delivery: &Arc<Mutex<Self>>,
+        frame: AgentFrame,
+    ) -> Result<(), tauri::Error> {
+        let schedule_delay = {
+            let mut guard = delivery.lock().unwrap();
+            let (wire, bytes) = guard.record_frame(frame);
+            if guard.channel.is_none() {
+                return Ok(());
+            }
+            let elapsed = guard.last_flush.map(|last| last.elapsed());
+            if guard.pending.is_empty()
+                && elapsed.is_none_or(|delta| delta >= EMIT_BATCH_WINDOW)
+            {
+                guard.last_flush = Some(Instant::now());
+                return guard.send_wire(wire);
+            }
+            guard.pending.push(wire);
+            guard.pending_bytes = guard.pending_bytes.saturating_add(bytes);
+            if guard.pending.len() >= EMIT_BATCH_MAX_FRAMES
+                || guard.pending_bytes >= EMIT_BATCH_MAX_BYTES
+            {
+                return guard.flush_pending();
+            }
+            if guard.flush_scheduled {
+                None
+            } else {
+                guard.flush_scheduled = true;
+                let remaining = elapsed
+                    .map(|delta| EMIT_BATCH_WINDOW.saturating_sub(delta))
+                    .unwrap_or(EMIT_BATCH_WINDOW);
+                Some(remaining.max(Duration::from_millis(1)))
+            }
+        };
+        if let Some(delay) = schedule_delay {
+            BatchFlusher::schedule(delivery, delay);
+        }
         Ok(())
     }
 
@@ -162,12 +334,15 @@ impl AgentDelivery {
         if !self.replayable || sequence > self.sequence || sequence < self.replay_after {
             return Err("The live agent is still running, but its renderer checkpoint is too old to reconnect safely.".into());
         }
+        self.pending.clear();
+        self.pending_bytes = 0;
         for (current, frame, _) in &self.frames {
             if *current > sequence {
                 channel.send(AgentFrame::Sequenced { sequence: *current, frame: Box::new(frame.clone()) }).map_err(err)?;
             }
         }
         self.channel = Some(channel);
+        self.last_flush = Some(Instant::now());
         Ok(())
     }
 }
@@ -213,10 +388,31 @@ impl CodexOwnership {
         }
     }
 
+    /// Quick substring check so high-frequency streaming deltas bypass JSON
+    /// parsing and process-lock contention completely.
+    fn line_has_ownership_signal(line: &str) -> bool {
+        line.contains("\"account/updated\"")
+            || line.contains("\"thread/started\"")
+            || line.contains("\"thread/closed\"")
+            || line.contains("\"turn/started\"")
+            || line.contains("\"turn/completed\"")
+            || line.contains("\"collabAgentToolCall\"")
+            || line.contains("\"collabToolCall\"")
+    }
+
+    fn line_might_affect_ownership(line: &str) -> bool {
+        line.contains("\"id\"") || Self::line_has_ownership_signal(line)
+    }
+
     /// Update ownership and report account changes from the same parse. Large
     /// transcript responses should not be deserialized again just to inspect
     /// their top-level method.
     fn received(&mut self, line: &str) -> bool {
+        let awaiting_reply =
+            !self.closing.is_empty() || !self.unsubscribes.is_empty() || !self.starts.is_empty();
+        if !(awaiting_reply && line.contains("\"id\"")) && !Self::line_has_ownership_signal(line) {
+            return false;
+        }
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
         };
@@ -647,6 +843,8 @@ impl AgentProcManager {
             let mut delivery = delivery.lock().unwrap();
             if delivery.replayable {
                 delivery.channel = None;
+                delivery.pending.clear();
+                delivery.pending_bytes = 0;
             } else {
                 stale.push(id);
             }
@@ -1067,9 +1265,12 @@ pub fn start(
     );
 
     if let Some(mut reader) = shared_reader {
-        let channel = manager.get(&id).ok_or("Agent process disappeared")?.lock().unwrap().channel.clone();
-        let metrics = Arc::clone(&manager.inner);
         let process = manager.get(&id).ok_or("Codex proxy disappeared")?;
+        let (channel, approvals) = {
+            let guard = process.lock().unwrap();
+            (guard.channel.clone(), guard.approvals.clone())
+        };
+        let metrics = Arc::clone(&manager.inner);
         std::thread::Builder::new()
             .name(format!("agent-codex-{id}"))
             .spawn(move || {
@@ -1101,13 +1302,13 @@ pub fn start(
                                 crate::codex_transport::oversized_reply(&line, MAX_LINE_BYTES)
                             {
                                 process.lock().unwrap().ownership.received(&reply);
-                                if channel.lock().unwrap().send(AgentFrame::Stdout { line: reply }).is_err() {
+                                if AgentDelivery::send_queued(&channel, AgentFrame::Stdout { line: reply }).is_err() {
                                     break;
                                 }
                             }
                         }
                         tungstenite::Message::Text(line) => {
-                            {
+                            if CodexOwnership::line_might_affect_ownership(&line) {
                                 let mut process = process.lock().unwrap();
                                 if process.ownership.received(&line) {
                                     if let Some(service) = &process.service {
@@ -1116,7 +1317,7 @@ pub fn start(
                                 }
                             }
                             let bytes = line.len() as u64;
-                            if deliver_stdout(&process, &channel, line.to_string()).is_err() { break; }
+                            if deliver_stdout(&approvals, &channel, line.to_string()).is_err() { break; }
                             metrics.protocol_frames.fetch_add(1, Ordering::Relaxed);
                             metrics.protocol_bytes.fetch_add(bytes, Ordering::Relaxed);
                         }
@@ -1137,10 +1338,13 @@ pub fn start(
             })
             .map_err(err)?;
     } else if let Some(stdout) = stdout {
-        let channel = manager.get(&id).ok_or("Agent process disappeared")?.lock().unwrap().channel.clone();
+        let process = manager.get(&id).ok_or("Agent process disappeared")?;
+        let (channel, approvals) = {
+            let guard = process.lock().unwrap();
+            (guard.channel.clone(), guard.approvals.clone())
+        };
         let metrics = Arc::clone(&manager.inner);
         let thread_id = id.clone();
-        let process = manager.get(&id).ok_or("Agent process disappeared")?;
         std::thread::Builder::new()
             .name(format!("agent-out-{thread_id}"))
             .spawn(move || {
@@ -1155,7 +1359,7 @@ pub fn start(
                                 continue;
                             }
                             let bytes = line.len() as u64;
-                            if deliver_stdout(&process, &channel, line).is_err() { break; }
+                            if deliver_stdout(&approvals, &channel, line).is_err() { break; }
                             metrics.protocol_frames.fetch_add(1, Ordering::Relaxed);
                             metrics.protocol_bytes.fetch_add(bytes, Ordering::Relaxed);
                         }
@@ -1181,7 +1385,7 @@ pub fn start(
                             if line.is_empty() {
                                 continue;
                             }
-                            if channel.lock().unwrap().send(AgentFrame::Stderr { line }).is_err() {
+                            if AgentDelivery::send_queued(&channel, AgentFrame::Stderr { line }).is_err() {
                                 break;
                             }
                         }
@@ -1230,14 +1434,13 @@ pub fn start(
 
 /// Publish the request before the monitor can publish its acknowledgement.
 fn deliver_stdout(
-    process: &Arc<Mutex<Process>>,
+    approvals: &Arc<Mutex<ApprovalQueue>>,
     channel: &Arc<Mutex<AgentDelivery>>,
     line: String,
 ) -> Result<(), tauri::Error> {
-    let queue = process.lock().unwrap().approvals.clone();
-    let mut queue = queue.lock().unwrap();
+    let mut queue = approvals.lock().unwrap();
     queue.observe(&line);
-    channel.lock().unwrap().send(AgentFrame::Stdout { line })
+    AgentDelivery::send_queued(channel, AgentFrame::Stdout { line })
 }
 
 fn manager_handle(manager: &AgentProcManager, id: &str) -> Option<Arc<Mutex<Process>>> {
@@ -1838,6 +2041,10 @@ mod tests {
                     replay_after: 0,
                     frames: VecDeque::new(),
                     bytes: 0,
+                    pending: Vec::new(),
+                    pending_bytes: 0,
+                    last_flush: None,
+                    flush_scheduled: false,
                 })),
                 exit,
             }))
@@ -1851,5 +2058,104 @@ mod tests {
 
         assert_eq!(manager.live_ids(), vec!["live-term".to_string()]);
         manager.stop_all();
+    }
+
+    #[test]
+    fn queued_delivery_coalesces_bursts_and_preserves_order_and_sequences() {
+        let (tx, rx) = mpsc::channel();
+        let delivery = Arc::new(Mutex::new(AgentDelivery::new(
+            Channel::new(move |body| {
+                tx.send(body).unwrap();
+                Ok(())
+            }),
+            Some("batch-fixture".into()),
+        )));
+
+        // First frame after idle is delivered immediately as a single sequenced frame.
+        AgentDelivery::send_queued(&delivery, AgentFrame::Stdout { line: "first".into() }).unwrap();
+        // Rapid burst within the batch window is coalesced, then flushed in order before Exit.
+        for index in 2..=10 {
+            AgentDelivery::send_queued(
+                &delivery,
+                AgentFrame::Stdout {
+                    line: format!("line-{index}"),
+                },
+            )
+            .unwrap();
+        }
+        delivery
+            .lock()
+            .unwrap()
+            .send(AgentFrame::Exit {
+                code: Some(0),
+                reconnect: false,
+            })
+            .unwrap();
+
+        let mut raw_messages = Vec::new();
+        while let Ok(tauri::ipc::InvokeResponseBody::Json(raw)) = rx.try_recv() {
+            raw_messages.push(serde_json::from_str::<serde_json::Value>(&raw).unwrap());
+        }
+        // Fewer wire messages than the 11 logical frames, proving batching happened.
+        assert!(raw_messages.len() < 11, "expected burst to coalesce, got {}", raw_messages.len());
+
+        let mut sequences = Vec::new();
+        let mut lines = Vec::new();
+        let mut saw_exit = false;
+        let mut unpack = |frame: &serde_json::Value| {
+            let seq = frame["sequence"].as_u64().unwrap();
+            sequences.push(seq);
+            match frame["frame"]["kind"].as_str().unwrap() {
+                "stdout" => lines.push(frame["frame"]["line"].as_str().unwrap().to_owned()),
+                "exit" => saw_exit = true,
+                other => panic!("unexpected frame kind: {other}"),
+            }
+        };
+        for message in &raw_messages {
+            if message["kind"] == "batch" {
+                for entry in message["frames"].as_array().unwrap() {
+                    unpack(entry);
+                }
+            } else {
+                unpack(message);
+            }
+        }
+        assert_eq!(sequences, (1..=11).collect::<Vec<u64>>());
+        assert_eq!(lines.first().map(String::as_str), Some("first"));
+        assert_eq!(lines.last().map(String::as_str), Some("line-10"));
+        assert!(saw_exit);
+    }
+
+    #[test]
+    fn codex_ownership_fast_filter_skips_deltas_and_tracks_lifecycle() {
+        let mut ownership = CodexOwnership::default();
+        ownership.sent(r#"{"id":1,"method":"thread/start","params":{}}"#);
+        // High-frequency deltas must not trigger ownership changes or account updates.
+        assert!(!CodexOwnership::line_might_affect_ownership(
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"t1","delta":"hello"}}"#
+        ));
+        assert!(!ownership.received(
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"t1","delta":"hello"}}"#
+        ));
+        // Response to thread/start registers the thread.
+        assert!(!ownership.received(r#"{"id":1,"result":{"thread":{"id":"parent-1"}}}"#));
+        assert!(ownership.threads.contains_key("parent-1"));
+        // Child spawn and turn lifecycle are still tracked.
+        assert!(!ownership.received(
+            r#"{"method":"thread/started","params":{"thread":{"id":"child-1","parentThreadId":"parent-1"}}}"#
+        ));
+        assert!(ownership.threads.contains_key("child-1"));
+        assert!(!ownership.received(
+            r#"{"method":"turn/started","params":{"threadId":"child-1","turn":{"id":"turn-1"}}}"#
+        ));
+        assert_eq!(
+            ownership.threads.get("child-1").and_then(|t| t.as_deref()),
+            Some("turn-1")
+        );
+        assert!(!ownership.received(
+            r#"{"method":"turn/completed","params":{"threadId":"child-1","turn":{"id":"turn-1"}}}"#
+        ));
+        assert_eq!(ownership.threads.get("child-1").and_then(|t| t.as_deref()), None);
+        assert!(ownership.received(r#"{"method":"account/updated","params":{}}"#));
     }
 }

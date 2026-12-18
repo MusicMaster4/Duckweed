@@ -3046,4 +3046,72 @@ describe("Custom agent UI sessions", () => {
       workspaceRecovery.remove(resumableAcp);
     }
   });
+
+  test("unpacks batched sequenced frames in exact order", async () => {
+    const term = "batched-frames";
+    try {
+      await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+      await flush();
+      frameSink?.({
+        kind: "batch",
+        frames: [
+          {
+            kind: "sequenced",
+            sequence: 1,
+            frame: { kind: "stdout", line: JSON.stringify({ type: "system", subtype: "init", session_id: "batch-s1" }) },
+          },
+          {
+            kind: "sequenced",
+            sequence: 2,
+            frame: { kind: "stdout", line: JSON.stringify({ type: "stream_event", event: { type: "message_start" } }) },
+          },
+          {
+            kind: "sequenced",
+            sequence: 3,
+            frame: {
+              kind: "stdout",
+              line: JSON.stringify({
+                type: "stream_event",
+                event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              }),
+            },
+          },
+          {
+            kind: "sequenced",
+            sequence: 4,
+            frame: {
+              kind: "stdout",
+              line: JSON.stringify({
+                type: "stream_event",
+                event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello " } },
+              }),
+            },
+          },
+          {
+            kind: "sequenced",
+            sequence: 5,
+            frame: {
+              kind: "stdout",
+              line: JSON.stringify({
+                type: "stream_event",
+                event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "batch!" } },
+              }),
+            },
+          },
+          {
+            kind: "sequenced",
+            sequence: 6,
+            frame: { kind: "stdout", line: JSON.stringify({ type: "stream_event", event: { type: "content_block_stop", index: 0 } }) },
+          },
+        ],
+      });
+      await flush();
+      const assistant = session.get(term)?.items.find((item) => item.kind === "assistant");
+      expect(session.get(term)?.sessionId).toBe("batch-s1");
+      expect(assistant?.kind === "assistant" ? assistant.text : "").toBe("Hello batch!");
+    } finally {
+      session.stop(term);
+      workspaceRecovery.remove(term);
+    }
+  });
 });

@@ -1,8 +1,10 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -12,6 +14,57 @@ const PLANNER_RESPONSE: i64 = 15;
 const SYSTEM_MESSAGE: i64 = 101;
 const GENERIC_TOOL: i64 = 132;
 const MAX_OUTPUT_CHARS: usize = 32_000;
+const MAX_CACHED_PARENTS: usize = 64;
+const MAX_CACHED_CHILDREN: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn sqlite_stamp(path: &Path) -> (Option<FileStamp>, Option<FileStamp>) {
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    (file_stamp(path), file_stamp(Path::new(&wal)))
+}
+
+#[derive(Default)]
+struct ParentScanCache {
+    /// Immutable once resolved: `call_id -> (invoke_idx, child_id)`.
+    calls: HashMap<String, (i64, String)>,
+    /// Highest `steps.idx` scanned for `SYSTEM_MESSAGE` outputs.
+    last_msg_idx: i64,
+    /// Latest `(msg_idx, output)` received in `parent.db` for each `child_id`.
+    parent_outputs: HashMap<String, (i64, String)>,
+}
+
+struct ChildActivityCache {
+    status: &'static str,
+    steps: i64,
+    stamp: (Option<FileStamp>, Option<FileStamp>),
+    tool_name: Option<String>,
+    output: Option<String>,
+}
+
+#[derive(Default)]
+struct SubagentCache {
+    parents: HashMap<(PathBuf, String), ParentScanCache>,
+    children: HashMap<PathBuf, ChildActivityCache>,
+}
+
+fn subagent_cache() -> &'static Mutex<SubagentCache> {
+    static CACHE: OnceLock<Mutex<SubagentCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SubagentCache::default()))
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,9 +195,26 @@ fn bounded_output(text: &str) -> String {
     text.chars().take(MAX_OUTPUT_CHARS).collect()
 }
 
-fn child_activity(root: &Path, id: &str, status: &str) -> (Option<String>, Option<String>) {
+fn child_activity(
+    root: &Path,
+    id: &str,
+    status: &'static str,
+    steps: i64,
+) -> (Option<String>, Option<String>) {
+    let db_path = root.join("conversations").join(format!("{id}.db"));
+    let stamp = sqlite_stamp(&db_path);
+    if stamp.0.is_none() {
+        return (None, None);
+    }
+    if let Ok(cache) = subagent_cache().lock() {
+        if let Some(entry) = cache.children.get(&db_path) {
+            if entry.status == status && entry.steps == steps && entry.stamp == stamp {
+                return (entry.tool_name.clone(), entry.output.clone());
+            }
+        }
+    }
     let read = || -> rusqlite::Result<_> {
-        let db = open_db(&root.join("conversations").join(format!("{id}.db")))?;
+        let db = open_db(&db_path)?;
         let mut stmt = db.prepare(
             "SELECT step_type, metadata, step_payload FROM steps
              WHERE step_type IN (?1, ?2) ORDER BY idx DESC LIMIT 12",
@@ -178,7 +248,23 @@ fn child_activity(root: &Path, id: &str, status: &str) -> (Option<String>, Optio
         }
         Ok((tool_name, output))
     };
-    read().unwrap_or_default()
+    let result = read().unwrap_or_default();
+    if let Ok(mut cache) = subagent_cache().lock() {
+        if cache.children.len() >= MAX_CACHED_CHILDREN && !cache.children.contains_key(&db_path) {
+            cache.children.clear();
+        }
+        cache.children.insert(
+            db_path,
+            ChildActivityCache {
+                status,
+                steps,
+                stamp,
+                tool_name: result.0.clone(),
+                output: result.1.clone(),
+            },
+        );
+    }
+    result
 }
 
 fn read_updates(
@@ -186,50 +272,140 @@ fn read_updates(
     parent_id: &str,
     call_ids: &[String],
 ) -> rusqlite::Result<Vec<SubagentUpdate>> {
+    if call_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let requested: HashSet<&str> = call_ids.iter().map(String::as_str).collect();
     let parent = open_db(&root.join("conversations").join(format!("{parent_id}.db")))?;
     let index = open_db(&root.join("conversation_summaries.db"))?;
-    let mut calls = parent.prepare(
-        "SELECT idx, metadata, step_payload FROM steps
-         WHERE step_type = ?1 AND instr(metadata, 'invoke_subagent') > 0 ORDER BY idx",
-    )?;
-    let mut calls = calls.query([GENERIC_TOOL])?;
+    let current_max_idx: i64 = parent
+        .query_row("SELECT COALESCE(MAX(idx), -1) FROM steps", [], |row| row.get(0))?;
+
+    let cache_key = (root.to_path_buf(), parent_id.to_owned());
+    let (mut missing_calls, mut last_msg_idx) = {
+        let mut cache = subagent_cache().lock().unwrap();
+        let entry = cache.parents.get_mut(&cache_key);
+        if let Some(entry) = entry {
+            if current_max_idx < entry.last_msg_idx {
+                *entry = ParentScanCache {
+                    last_msg_idx: -1,
+                    ..ParentScanCache::default()
+                };
+            }
+            let missing = requested
+                .iter()
+                .any(|call_id| !entry.calls.contains_key(*call_id));
+            (missing, entry.last_msg_idx)
+        } else {
+            (true, -1)
+        }
+    };
+
+    let mut newly_resolved_calls: Vec<(String, i64, String)> = Vec::new();
+    if missing_calls {
+        let mut calls = parent.prepare(
+            "SELECT idx, metadata, step_payload FROM steps
+             WHERE step_type = ?1 AND instr(metadata, 'invoke_subagent') > 0 ORDER BY idx",
+        )?;
+        let mut calls = calls.query([GENERIC_TOOL])?;
+        while let Some(row) = calls.next()? {
+            let metadata: Vec<u8> = row.get(1)?;
+            let Some(call_id) = proto_text(&metadata, &[4, 1]) else {
+                continue;
+            };
+            if proto_text(&metadata, &[4, 2]) != Some("invoke_subagent") {
+                continue;
+            }
+            let payload: Option<Vec<u8>> = row.get(2)?;
+            // Generic tool response > Any > InvokeSubagent response > conversation ID.
+            let Some(result) = payload
+                .as_deref()
+                .and_then(|data| proto_path(data, &[140, 2, 6]))
+            else {
+                continue;
+            };
+            if proto_text(result, &[1])
+                != Some("type.googleapis.com/exa.cortex.core.tools.InvokeSubagent")
+            {
+                continue;
+            }
+            let Some(id) = proto_text(result, &[2, 2, 1]).and_then(|id| Uuid::parse_str(id).ok())
+            else {
+                continue;
+            };
+            newly_resolved_calls.push((call_id.to_owned(), row.get::<_, i64>(0)?, id.to_string()));
+        }
+        missing_calls = false;
+    }
+    let _ = missing_calls;
+
+    // Scan only new SYSTEM_MESSAGE steps once per poll instead of once per subagent.
+    let mut new_outputs: Vec<(String, i64, String)> = Vec::new();
+    if current_max_idx > last_msg_idx {
+        let mut messages = parent.prepare(
+            "SELECT idx, step_payload FROM steps
+             WHERE idx > ?1 AND step_type = ?2 ORDER BY idx ASC",
+        )?;
+        let mut rows = messages.query(rusqlite::params![last_msg_idx, SYSTEM_MESSAGE])?;
+        while let Some(row) = rows.next()? {
+            let msg_idx: i64 = row.get(0)?;
+            let data: Option<Vec<u8>> = row.get(1)?;
+            let Some(message) = data.as_deref().and_then(|data| proto_path(data, &[114, 4])) else {
+                continue;
+            };
+            if proto_text(message, &[2]) != Some(parent_id) {
+                continue;
+            }
+            let Some(child_id) = proto_text(message, &[3]) else {
+                continue;
+            };
+            if let Some(text) = proto_text(message, &[4]) {
+                new_outputs.push((child_id.to_owned(), msg_idx, bounded_output(text)));
+            }
+        }
+        last_msg_idx = current_max_idx;
+    }
+
+    let mut matched: Vec<(i64, String, String, Option<String>)> = {
+        let mut cache = subagent_cache().lock().unwrap();
+        if cache.parents.len() >= MAX_CACHED_PARENTS && !cache.parents.contains_key(&cache_key) {
+            cache.parents.clear();
+        }
+        let entry = cache
+            .parents
+            .entry(cache_key)
+            .or_insert_with(|| ParentScanCache {
+                last_msg_idx: -1,
+                ..ParentScanCache::default()
+            });
+        for (call_id, invoke_idx, child_id) in newly_resolved_calls {
+            entry.calls.insert(call_id, (invoke_idx, child_id));
+        }
+        for (child_id, msg_idx, text) in new_outputs {
+            entry.parent_outputs.insert(child_id, (msg_idx, text));
+        }
+        entry.last_msg_idx = last_msg_idx;
+        requested
+            .iter()
+            .filter_map(|&call_id| {
+                let (invoke_idx, child_id) = entry.calls.get(call_id)?;
+                let output = entry
+                    .parent_outputs
+                    .get(child_id)
+                    .filter(|(msg_idx, _)| msg_idx > invoke_idx)
+                    .map(|(_, text)| text.clone());
+                Some((*invoke_idx, call_id.to_owned(), child_id.clone(), output))
+            })
+            .collect()
+    };
+    matched.sort_by_key(|(invoke_idx, _, _, _)| *invoke_idx);
+
     let mut child_state = index.prepare(
         "SELECT status, not_fully_idle, killed, step_count FROM conversation_summaries
          WHERE conversation_id = ?1 AND parent_conversation_id = ?2",
     )?;
-    let mut messages = parent.prepare(
-        "SELECT step_payload FROM steps
-         WHERE step_type = ?1 AND idx > ?2 AND instr(step_payload, ?3) > 0 ORDER BY idx DESC",
-    )?;
-    let mut updates = Vec::new();
-    while let Some(row) = calls.next()? {
-        let metadata: Vec<u8> = row.get(1)?;
-        let Some(call_id) = proto_text(&metadata, &[4, 1]) else {
-            continue;
-        };
-        if !requested.contains(call_id) || proto_text(&metadata, &[4, 2]) != Some("invoke_subagent")
-        {
-            continue;
-        }
-        let payload: Option<Vec<u8>> = row.get(2)?;
-        // Generic tool response > Any > InvokeSubagent response > conversation ID.
-        let Some(result) = payload
-            .as_deref()
-            .and_then(|data| proto_path(data, &[140, 2, 6]))
-        else {
-            continue;
-        };
-        if proto_text(result, &[1])
-            != Some("type.googleapis.com/exa.cortex.core.tools.InvokeSubagent")
-        {
-            continue;
-        }
-        let Some(id) = proto_text(result, &[2, 2, 1]).and_then(|id| Uuid::parse_str(id).ok())
-        else {
-            continue;
-        };
-        let id = id.to_string();
+    let mut updates = Vec::with_capacity(matched.len());
+    for (_, call_id, id, output) in matched {
         let mut states = child_state.query([&id, parent_id])?;
         let Some(state) = states.next()? else {
             continue;
@@ -238,26 +414,6 @@ fn read_updates(
         let not_fully_idle: bool = state.get(1)?;
         let killed: bool = state.get(2)?;
         let steps: i64 = state.get(3)?;
-        let mut received = messages.query(rusqlite::params![
-            SYSTEM_MESSAGE,
-            row.get::<_, i64>(0)?,
-            &id
-        ])?;
-        let mut output = None;
-        while let Some(message) = received.next()? {
-            let data: Option<Vec<u8>> = message.get(0)?;
-            let Some(message) = data.as_deref().and_then(|data| proto_path(data, &[114, 4])) else {
-                continue;
-            };
-            if proto_text(message, &[2]) == Some(parent_id)
-                && proto_text(message, &[3]) == Some(&id)
-            {
-                if let Some(text) = proto_text(message, &[4]) {
-                    output = Some(bounded_output(text));
-                    break;
-                }
-            }
-        }
         let status = match run_status(&raw_status, not_fully_idle, killed) {
             RunStatus::Error => "error",
             RunStatus::Active => "running",
@@ -267,9 +423,15 @@ fn read_updates(
             RunStatus::Unknown if raw_status.is_empty() => "pending",
             RunStatus::Unknown => continue,
         };
-        let (tool_name, child_output) = child_activity(root, &id, status);
+        // Non-running children only read `child_activity` as a fallback when no
+        // parent system message carried the output.
+        let (tool_name, child_output) = if status == "running" || output.is_none() {
+            child_activity(root, &id, status, steps)
+        } else {
+            (None, None)
+        };
         updates.push(SubagentUpdate {
-            call_id: call_id.to_owned(),
+            call_id,
             thread_id: id,
             status,
             tool_name,
@@ -429,6 +591,22 @@ mod tests {
             .unwrap();
         let updates = read_updates(&root, &parent, &calls).unwrap();
         assert_eq!(updates[0].status, "done");
+
+        // A newer system message appended later still overrides the cached parent output.
+        let newer_message = [
+            field(2, parent.as_bytes()),
+            field(3, first.as_bytes()),
+            field(4, b"updated-result"),
+        ]
+        .concat();
+        parent_db
+            .execute(
+                "INSERT INTO steps VALUES (?1, ?2, NULL, ?3)",
+                rusqlite::params![99, SYSTEM_MESSAGE, nested(&[114, 4], &newer_message)],
+            )
+            .unwrap();
+        let updates = read_updates(&root, &parent, &calls).unwrap();
+        assert_eq!(updates[0].output.as_deref(), Some("updated-result"));
 
         drop((index, parent_db));
         std::fs::remove_file(conversations.join(format!("{parent}.db"))).unwrap();

@@ -322,7 +322,11 @@ export function flushRecovery(): void {
 
 function scheduleCheckpoint(session: Session): void {
   if (!session.disposed && !recoveryTimers.has(session.termId)) {
-    recoveryTimers.set(session.termId, setTimeout(() => checkpoint(session), 250));
+    const delay =
+      sessions.size <= 1 && session.state.items.length <= 50
+        ? 250
+        : Math.min(1_500, 250 + sessions.size * 150 + Math.floor(session.state.items.length / 20) * 100);
+    recoveryTimers.set(session.termId, setTimeout(() => checkpoint(session), delay));
   }
 }
 
@@ -726,28 +730,57 @@ export function localPromptHistory(termId: string): readonly string[] {
   return sessions.get(termId)?.promptHistory ?? [];
 }
 
-function announce(termId: string): void {
+const dirtyNotifyPanes = new Set<string>();
+let notifyFrameHandle: number | null = null;
+
+function cancelPendingNotifyFrameIfEmpty(): void {
+  if (dirtyNotifyPanes.size === 0 && notifyFrameHandle !== null) {
+    runtimeWindow.cancelAnimationFrame(notifyFrameHandle);
+    notifyFrameHandle = null;
+  }
+}
+
+function clearPendingPaneNotify(session: Session): void {
+  dirtyNotifyPanes.delete(session.termId);
+  session.notifyHandle = null;
+  cancelPendingNotifyFrameIfEmpty();
+}
+
+function announcePane(termId: string): void {
   const listeners = paneListeners.get(termId);
   if (listeners) for (const listener of [...listeners]) listener();
-  for (const listener of globalListeners) listener();
+}
+
+function announce(termId: string): void {
+  announcePane(termId);
+  for (const listener of [...globalListeners]) listener();
 }
 
 function notify(session: Session): void {
   scheduleCheckpoint(session);
-  if (session.notifyHandle !== null) return;
-  session.notifyHandle = runtimeWindow.requestAnimationFrame(() => {
-    session.notifyHandle = null;
-    announce(session.termId);
+  dirtyNotifyPanes.add(session.termId);
+  if (notifyFrameHandle !== null) {
+    session.notifyHandle = notifyFrameHandle;
+    return;
+  }
+  notifyFrameHandle = runtimeWindow.requestAnimationFrame(() => {
+    notifyFrameHandle = null;
+    const panes = [...dirtyNotifyPanes];
+    dirtyNotifyPanes.clear();
+    for (const termId of panes) {
+      const target = sessions.get(termId);
+      if (target) target.notifyHandle = null;
+      announcePane(termId);
+    }
+    for (const listener of [...globalListeners]) listener();
   });
+  session.notifyHandle = notifyFrameHandle;
 }
 
 /** Flush any pending notification immediately — used when a session ends. */
 function notifyNow(session: Session): void {
   scheduleCheckpoint(session);
-  if (session.notifyHandle !== null) {
-    runtimeWindow.cancelAnimationFrame(session.notifyHandle);
-    session.notifyHandle = null;
-  }
+  clearPendingPaneNotify(session);
   announce(session.termId);
 }
 
@@ -765,6 +798,23 @@ function streamEventKey(event: AgentEvent): string | null {
   ) {
     return `tool-output:${event.callId}`;
   }
+  if (
+    event.type === "tool" &&
+    event.status === undefined &&
+    event.name === undefined &&
+    event.tool === undefined &&
+    event.title === undefined &&
+    event.command === undefined &&
+    event.output === undefined &&
+    event.outputDelta === undefined &&
+    event.changes === undefined &&
+    event.subagentItem === undefined &&
+    event.subagentMessage === undefined &&
+    event.subagent !== undefined &&
+    event.subagent.items === undefined
+  ) {
+    return `subagent-meta:${event.callId}`;
+  }
   return null;
 }
 
@@ -774,6 +824,10 @@ function mergeStreamEvent(previous: AgentEvent | undefined, event: AgentEvent): 
   if (event.type === "assistant-delta" || event.type === "thinking-delta") {
     const earlier = previous?.type === event.type ? previous.text : "";
     return { ...event, text: clampEnd(earlier + event.text, MAX_TEXT) };
+  }
+  if (event.type === "tool" && event.subagent !== undefined) {
+    const earlier = previous?.type === "tool" ? previous.subagent : undefined;
+    return { ...event, subagent: { ...earlier, ...event.subagent } };
   }
   if (event.type === "tool") {
     const earlier = previous?.type === "tool" ? previous.outputDelta ?? "" : "";
@@ -1723,6 +1777,13 @@ async function reattachDelivery(session: Session): Promise<void> {
 function handleFrame(session: Session, frame: AgentFrame): void {
   if (session.disposed || session.connectionError) return;
   switch (frame.kind) {
+    case "batch": {
+      for (const entry of frame.frames) {
+        if (session.disposed || session.connectionError) break;
+        handleFrame(session, entry);
+      }
+      return;
+    }
     case "sequenced": {
       if (frame.sequence <= session.frameSequence) return;
       session.handlingFrame = true;
@@ -3050,10 +3111,7 @@ export function hibernate(termId: string): boolean {
   session.protocolWriter.close();
   reconnectAttempts.delete(termId);
   sessions.delete(termId);
-  if (session.notifyHandle !== null) {
-    runtimeWindow.cancelAnimationFrame(session.notifyHandle);
-    session.notifyHandle = null;
-  }
+  clearPendingPaneNotify(session);
 
   if (TAURI_RUNTIME) {
     const teardown = Promise.resolve(teardowns.get(termId)).then(async () => {

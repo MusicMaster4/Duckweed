@@ -1649,7 +1649,7 @@ export default function App() {
       });
     };
     const offAgents = agentSessions.subscribeAll(() => {
-      schedule(120);
+      schedule(250);
     });
     const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => {
       schedule(140);

@@ -593,6 +593,7 @@ export const agentUnwatch = (id: string) => invoke<void>("agent_unwatch", { id }
 /** One line of an agent's headless protocol, or the notice that it ended. */
 export type AgentFrame =
   | { kind: "sequenced"; sequence: number; frame: AgentFrame }
+  | { kind: "batch"; frames: AgentFrame[] }
   | { kind: "stdout"; line: string }
   | { kind: "stderr"; line: string }
   | { kind: "automaticapproval"; permission_id: string; option_id: string }

@@ -17,8 +17,6 @@ import type { Quota } from "./usage";
 export const MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES = 220_000;
 export const MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES = 180_000;
 
-const encoder = new TextEncoder();
-
 /** Share the actual provider choices with mobile, including guided arguments. */
 export function mobileSlashCommands(session: AgentModelCatalog | null | undefined): MobileSlashCommandSnapshot[] {
   if (!session) return [];
@@ -42,7 +40,26 @@ export function mobileSlashCommands(session: AgentModelCatalog | null | undefine
 }
 
 export function utf8ByteLength(value: string): number {
-  return encoder.encode(value).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /** UTF-8 width, including TextEncoder's replacement for unpaired surrogates. */
@@ -210,6 +227,11 @@ export function mobileInboxMembership(thread: {
   return thread.unread || thread.reviewed;
 }
 
+const mobileActivityCache = new WeakMap<
+  readonly AgentItem[],
+  Map<number, MobileAgentActivitySnapshot[]>
+>();
+
 /**
  * Flatten the provider's live transcript chrome into a compact phone-friendly
  * activity feed. Final assistant prose stays in `conversation`; this list is
@@ -219,6 +241,10 @@ export function mobileAgentActivity(
   items: readonly AgentItem[],
   limit = 20,
 ): MobileAgentActivitySnapshot[] {
+  const boundedLimit = Math.max(0, limit);
+  const cachedByLimit = mobileActivityCache.get(items);
+  const cached = cachedByLimit?.get(boundedLimit);
+  if (cached) return cached.slice();
   const activity: MobileAgentActivitySnapshot[] = [];
   for (const item of items) {
     if (item.kind === "thinking") {
@@ -277,7 +303,6 @@ export function mobileAgentActivity(
       });
     }
   }
-  const boundedLimit = Math.max(0, limit);
   const bounded = activity.slice(-boundedLimit);
   let latestPlan: MobileAgentActivitySnapshot | undefined;
   for (let index = activity.length - 1; index >= 0; index -= 1) {
@@ -294,7 +319,13 @@ export function mobileAgentActivity(
     bounded.shift();
     bounded.unshift(latestPlan);
   }
-  return bounded;
+  let map = cachedByLimit;
+  if (!map) {
+    map = new Map();
+    mobileActivityCache.set(items, map);
+  }
+  map.set(boundedLimit, bounded);
+  return bounded.slice();
 }
 
 type ConversationRef = {

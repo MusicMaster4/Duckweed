@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import {
   subagentElapsedLabel,
@@ -24,7 +24,7 @@ function StatusMark({ subagent }: { subagent: SubagentSummary }) {
   );
 }
 
-export function SubagentNavigator({
+export const SubagentNavigator = memo(function SubagentNavigator({
   agent,
   parentLabel,
   parentWorking,
@@ -139,7 +139,7 @@ export function SubagentNavigator({
       </footer>
     </aside>
   );
-}
+});
 
 function PaneHeader({
   mark,
@@ -196,7 +196,7 @@ function PaneHeader({
   );
 }
 
-export function SubagentMultiPane({
+export const SubagentMultiPane = memo(function SubagentMultiPane({
   agent,
   parentLabel,
   parentWorking,
@@ -270,4 +270,4 @@ export function SubagentMultiPane({
       ))}
     </section>
   );
-}
+});

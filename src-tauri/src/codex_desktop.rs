@@ -20,6 +20,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const BRIDGE_CACHE_TTL: Duration = Duration::from_secs(4);
+const MAX_BRIDGE_CACHE_ENTRIES: usize = 16;
 
 const ACCESS_PIPE: &str = "BROWSER_USE_ACCESS_PIPE_PATH";
 const ACCESS_EXECUTOR: &str = "BROWSER_USE_ACCESS_EXECUTOR_ID";
@@ -57,13 +62,36 @@ pub fn bridge(codex_home: Option<&str>) -> Option<DesktopBridge> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(crate::home_dir()).join(".codex"));
+
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Option<DesktopBridge>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, value)) = guard.get(&home) {
+            if at.elapsed() < BRIDGE_CACHE_TTL {
+                return value.clone();
+            }
+        }
+    }
+
+    let result = compute_bridge(&home);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_BRIDGE_CACHE_ENTRIES && !guard.contains_key(&home) {
+            guard.clear();
+        }
+        guard.insert(home, (Instant::now(), result.clone()));
+    }
+    result
+}
+
+fn compute_bridge(home: &Path) -> Option<DesktopBridge> {
     let host = find_host()?;
-    let principal = read_principal(&home)?;
+    let principal = read_principal(home)?;
     let user_config = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
     let cua_repl = if table_disabled(&user_config, &format!("plugins.\"{COMPUTER_USE_PLUGIN}\"")) {
         None
     } else {
-        cua_repl_definition(&home)
+        cua_repl_definition(home)
     };
     build(&host, &principal, defines_table(&user_config, "mcp_servers.node_repl"), cua_repl)
 }

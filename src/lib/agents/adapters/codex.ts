@@ -379,6 +379,10 @@ interface ChildThread {
   verifyUntil: number;
   /** Epoch ms of the latest live evidence that the child started working. */
   workingSince: number;
+  /** Epoch ms of the latest live event delivered for this child thread. */
+  lastLiveEventAt: number;
+  /** Latest `liveStatusVersion` checked for background terminals after settling. */
+  lastTerminalCheckVersion: number;
   streamed: Set<string>;
   state: AgentSessionState;
 }
@@ -775,6 +779,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       liveStatusVersion: 0,
       verifyUntil: 0,
       workingSince: 0,
+      lastLiveEventAt: 0,
+      lastTerminalCheckVersion: -1,
       streamed: new Set<string>(),
       state: newChildState(childThreadId),
     };
@@ -1046,6 +1052,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     ctx: AdapterContext,
   ): void {
     const child = childFor(childThreadId);
+    child.lastLiveEventAt = Date.now();
     if (event.type === "status" || event.type === "turn-end") {
       // Child-thread notifications are the most direct lifecycle evidence.
       child.statusSource = "live";
@@ -1145,9 +1152,21 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     if (pendingChildSpawns.size > 0) {
       void discoverChildThreads(ctx);
     }
+    const now = Date.now();
     for (const [childThreadId, child] of children) {
       if (!childNeedsStatusPoll(child)) continue;
       if (hydratingChildren.has(childThreadId) || childStatusPollsInFlight.has(childThreadId)) {
+        continue;
+      }
+      // Skip redundant thread/read polls while a child is actively streaming live
+      // events; if it goes quiet for a full poll interval, the next tick checks it.
+      if (
+        child.state.status === "working" &&
+        child.statusSource === "live" &&
+        child.verifyUntil <= now &&
+        child.lastLiveEventAt > 0 &&
+        now - child.lastLiveEventAt < childPollIntervalMs
+      ) {
         continue;
       }
       const versionAtStart = child.liveStatusVersion;
@@ -1869,21 +1888,44 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   // Include child terminals in the same snapshot used by the task panel,
   // PID attribution and idle suspension. Process ids are scoped to a thread.
   const terminalTargets = new Map<string, { threadId: string; processId: string }>();
+  const terminalOwnerThreads = new Set<string>();
   let terminalScan = 0;
   let lastTerminalTasks: AgentRuntimeTask[] = [];
-  async function listRuntimeTasks(ctx: AdapterContext): Promise<AgentRuntimeTask[]> {
+  async function listRuntimeTasks(ctx: AdapterContext, activeOnly = false): Promise<AgentRuntimeTask[]> {
     if (!threadId) return [];
     const parent = threadId;
     const scan = ++terminalScan;
-    const threads = [parent, ...children.keys()];
+    const now = Date.now();
+    const threads: string[] = [parent];
+    const checkedVersions = new Map<string, number>();
+    for (const [childId, child] of children) {
+      if (
+        !activeOnly ||
+        childIsActive(child) ||
+        child.verifyUntil > now ||
+        terminalOwnerThreads.has(childId) ||
+        child.lastTerminalCheckVersion !== child.liveStatusVersion
+      ) {
+        threads.push(childId);
+        checkedVersions.set(childId, child.liveStatusVersion);
+      }
+    }
     const results = await Promise.all(threads.map(id =>
       requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId: id, limit: 100 }, stopTimeoutMs)));
     if (disposed || parent !== threadId || scan !== terminalScan) return lastTerminalTasks;
     const pids = new Set<number>();
     const tasks: AgentRuntimeTask[] = [];
     terminalTargets.clear();
+    terminalOwnerThreads.clear();
     for (const [index, result] of results.entries()) {
       const owner = threads[index];
+      const version = checkedVersions.get(owner);
+      if (version !== undefined) {
+        const child = children.get(owner);
+        if (child && !childIsActive(child)) {
+          child.lastTerminalCheckVersion = version;
+        }
+      }
       for (const item of asArray(result.data)) {
         const row = asRecord(item);
         if (!row) continue;
@@ -1895,6 +1937,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         const id = owner === parent ? key : JSON.stringify([owner, key]);
         if (terminalTargets.has(id)) continue;
         terminalTargets.set(id, { threadId: owner, processId: processId ?? "" });
+        if (owner !== parent) terminalOwnerThreads.add(owner);
         tasks.push({
           id, kind: "terminal", status: "running",
           title: asString(row.command) ?? "Background terminal",
@@ -2615,7 +2658,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     if (!ctx.runtimeProcesses || disposed || !threadId || !runtimeProcessesSupported) return Promise.resolve();
     if (runtimeProcessRead) return runtimeProcessRead;
     const previous = lastTerminalTasks;
-    runtimeProcessRead = listRuntimeTasks(ctx).then(tasks => {
+    runtimeProcessRead = listRuntimeTasks(ctx, true).then(tasks => {
       if (disposed || tasks !== lastTerminalTasks) return;
       if (tasks.length !== previous.length || tasks.some((task, i) => task.id !== previous[i].id)) {
         ctx.emit({ type: "runtime-tasks", tasks });

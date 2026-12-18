@@ -1769,6 +1769,15 @@ export function createClaudeAdapter(): AgentAdapter {
         status: failed ? ("error" as ToolStatus) : ("done" as ToolStatus),
         output,
       });
+      // Release completed non-background tools so checkpoint serialization stays bounded.
+      if (
+        known &&
+        toolKind(known.name) !== "task" &&
+        toolKind(known.name) !== "execute" &&
+        !workflowsByCallId.has(callId)
+      ) {
+        tools.delete(callId);
+      }
     }
   }
 
@@ -2313,6 +2322,17 @@ export function createClaudeAdapter(): AgentAdapter {
 
   /** One line from Claude's stdout. */
   function receiveFrame(line: string, ctx: AdapterContext): void {
+    // Fast path: Claude emits every subagent token delta as a stream_event
+    // carrying a string parent_tool_use_id. Only content_block_start tool_use
+    // events are surfaced for subagents, so skip JSON.parse for ignored deltas.
+    if (
+      (line.startsWith('{"type":"stream_event",') ||
+        line.startsWith('{"type": "stream_event",')) &&
+      line.includes('"parent_tool_use_id":"') &&
+      !line.includes('"content_block_start"')
+    ) {
+      return;
+    }
     const frame = parseJson(line);
     if (!frame) return;
     const type = asString(frame.type);
@@ -2471,7 +2491,7 @@ export function createClaudeAdapter(): AgentAdapter {
   }
 
   function checkpoint() {
-    return structuredClone({
+    const state = structuredClone({
       version: 1, blocks: [...blocks], tools: [...tools], nestedTools: [...nestedTools],
       taskScopes: [...taskScopes].map(([scope, tasks]) => [scope, [...tasks]] as const),
       taskCreateKeys: [...taskCreateKeys],
@@ -2481,14 +2501,20 @@ export function createClaudeAdapter(): AgentAdapter {
       shellTasks: [...shellTasks], foregroundReturned,
       latestWorkflowCallId, goalToolUndo: [...goalToolUndo], turnResultPending, interruptRequested,
       messageSeq, settledMessageSeq, controlSeq, initializeRequestId, lateInitializeId, initializedAt,
-      catalogRequest, catalog, activeModel,
+      catalogRequest, activeModel,
       pendingPermissions: [...pendingPermissions],
       pendingModelChanges: [...pendingModelChanges].map(([id, entry]) => [id, { model: entry.model, announce: entry.announce }] as const),
       pendingAccessChanges: [...pendingAccessChanges], pendingSideQuestions: [...pendingSideQuestions],
       activeSideQuestionRequestId, sideConversation, seenTurnErrors: [...seenTurnErrors],
-      currentGoal, extensions, goalBeforeCommand, goalResponsePending,
+      currentGoal, goalBeforeCommand, goalResponsePending,
       claudeSessionId, revivalSuspects: [...revivalSuspects], settledAt: [...settledAt], healedHeldTurn,
     });
+    return {
+      ...state,
+      // `catalog` and `extensions` are replaced immutably on updates.
+      catalog: catalog.slice(),
+      extensions: extensions.slice(),
+    };
   }
 
   function restore(value: unknown): boolean {

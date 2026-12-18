@@ -249,22 +249,26 @@ export function isActiveSubagentItem(item: AgentItem): boolean {
   );
 }
 
+const activeSubagentCountCache = new WeakMap<readonly AgentItem[], number>();
+
 export function activeSubagentCount(
   items: readonly AgentItem[] | undefined,
 ): number {
   if (!items?.length) return 0;
+  const cached = activeSubagentCountCache.get(items);
+  if (cached !== undefined) return cached;
   let count = 0;
   for (const item of items) {
     if (isActiveSubagentItem(item)) count += 1;
   }
+  activeSubagentCountCache.set(items, count);
   return count;
 }
 
 export function hasActiveSubagents(
   items: readonly AgentItem[] | undefined,
 ): boolean {
-  if (!items?.length) return false;
-  return items.some(isActiveSubagentItem);
+  return activeSubagentCount(items) > 0;
 }
 
 export function runningSubagentCount(subagents: SubagentSummary[]): number {
