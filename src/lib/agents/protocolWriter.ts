@@ -17,10 +17,28 @@ function deliveryError(error: unknown): ProtocolWriteError {
 
 interface Write {
   message: unknown;
+  ticket: number;
   requestId: RequestId | null;
   resolve: () => void;
   reject: (error: ProtocolWriteError) => void;
   timer?: ReturnType<typeof setTimeout>;
+}
+
+const SEND_TIMEOUT: ProtocolWriteError = {
+  code: "duckweed_send_timeout",
+  message: "The agent connection stopped accepting messages. Reopen the conversation to reconnect. Your message has been kept.",
+};
+
+let lastTicket = 0;
+
+/**
+ * Identifies one write to the native side. Clock based so that a renderer
+ * reattached to a surviving process never reuses a number its predecessor
+ * already delivered.
+ */
+function nextTicket(): number {
+  lastTicket = Math.max(lastTicket + 1, Date.now() * 1000);
+  return lastTicket;
 }
 
 /** Serialize native writes without letting a blocked pipe retain later work forever. */
@@ -30,10 +48,16 @@ export class ProtocolWriter {
   private closed: ProtocolWriteError | null = null;
   failure: ProtocolWriteError | null = null;
 
+  /**
+   * `confirm` asks the native side whether the write with a ticket reached
+   * the agent. Without it an overdue reply alone ends the connection.
+   */
   constructor(
-    private readonly write: (message: unknown) => Promise<void>,
+    private readonly write: (message: unknown, ticket: number) => Promise<void>,
     private readonly onFailure: (error: ProtocolWriteError) => void,
     private readonly timeoutMs = 10_000,
+    private readonly confirm?: (ticket: number) => Promise<boolean>,
+    private readonly graceMs = 2_000,
   ) {}
 
   send(message: unknown): Promise<void> {
@@ -43,6 +67,7 @@ export class ProtocolWriter {
       const id = frame?.id;
       this.queued.push({
         message,
+        ticket: nextTicket(),
         requestId: typeof frame?.method === "string" && (typeof id === "string" || typeof id === "number") ? id : null,
         resolve,
         reject,
@@ -77,18 +102,44 @@ export class ProtocolWriter {
     const entry = this.queued.shift();
     if (!entry) return;
     this.active = entry;
-    entry.timer = setTimeout(() => this.fail(entry, {
-      code: "duckweed_send_timeout",
-      message: "The agent connection stopped accepting messages. Reopen the conversation to reconnect. Your message has been kept.",
-    }), this.timeoutMs);
+    entry.timer = setTimeout(() => this.overdue(entry, false), this.timeoutMs);
     try {
-      void Promise.resolve(this.write(entry.message)).then(
+      void Promise.resolve(this.write(entry.message, entry.ticket)).then(
         () => this.delivered(entry),
         (error: unknown) => this.fail(entry, deliveryError(error)),
       );
     } catch (error: unknown) {
       this.fail(entry, deliveryError(error));
     }
+  }
+
+  /**
+   * The deadline covers the whole round trip through the host, not only the
+   * agent's input. A host that is busy or frozen delays the reply while the
+   * agent keeps working, and ending the conversation then discards live work.
+   * Such a host cannot answer `confirm` either, so nothing fails until it
+   * does, and its answer says which side actually stalled.
+   */
+  private overdue(entry: Write, asked: boolean): void {
+    if (this.active !== entry || this.closed) return;
+    if (!this.confirm) { this.fail(entry, SEND_TIMEOUT); return; }
+    const retry = (again: boolean, delay: number) => {
+      if (this.active !== entry || this.closed) return;
+      entry.timer = setTimeout(() => this.overdue(entry, again), delay);
+    };
+    let answer: Promise<boolean>;
+    try { answer = Promise.resolve(this.confirm(entry.ticket)); }
+    catch { retry(asked, this.timeoutMs); return; }
+    void answer.then(
+      (reached) => {
+        if (this.active !== entry || this.closed) return;
+        if (reached) this.delivered(entry);
+        else if (asked) this.fail(entry, SEND_TIMEOUT);
+        // A host resuming from a stall can answer before it runs the write.
+        else retry(true, this.graceMs);
+      },
+      () => retry(asked, this.timeoutMs),
+    );
   }
 
   private delivered(entry: Write): void {

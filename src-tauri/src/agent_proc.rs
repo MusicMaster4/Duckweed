@@ -91,6 +91,9 @@ struct Process {
     reconnect_on_exit: bool,
     approvals: Arc<Mutex<ApprovalQueue>>,
     channel: Arc<Mutex<AgentDelivery>>,
+    /// Highest renderer write ticket that reached the agent's input. The
+    /// renderer reads it back when a write's own IPC reply goes missing.
+    written: Arc<AtomicU64>,
     /// Set by the waiter thread once the child is gone: exit code and whether
     /// the frontend should reconnect instead of ending the session.
     exit: Option<(Option<i32>, bool)>,
@@ -106,6 +109,8 @@ pub struct AgentHealth {
     pub exited: bool,
     pub code: Option<i32>,
     pub reconnect: bool,
+    /// Highest write ticket delivered to the agent, 0 before the first one.
+    pub written: u64,
 }
 
 const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
@@ -336,10 +341,21 @@ impl AgentDelivery {
         }
         self.pending.clear();
         self.pending_bytes = 0;
-        for (current, frame, _) in &self.frames {
-            if *current > sequence {
-                channel.send(AgentFrame::Sequenced { sequence: *current, frame: Box::new(frame.clone()) }).map_err(err)?;
+        // Replay in the same bounded batches as live delivery. One IPC message
+        // per frame can post more entries than the UI thread's queue accepts.
+        let mut batch = Vec::new();
+        let mut batch_bytes = 0usize;
+        for (current, frame, bytes) in &self.frames {
+            if *current <= sequence { continue; }
+            batch.push(AgentFrame::Sequenced { sequence: *current, frame: Box::new(frame.clone()) });
+            batch_bytes = batch_bytes.saturating_add(*bytes);
+            if batch.len() >= EMIT_BATCH_MAX_FRAMES || batch_bytes >= EMIT_BATCH_MAX_BYTES {
+                channel.send(AgentFrame::Batch { frames: std::mem::take(&mut batch) }).map_err(err)?;
+                batch_bytes = 0;
             }
+        }
+        if !batch.is_empty() {
+            channel.send(AgentFrame::Batch { frames: batch }).map_err(err)?;
         }
         self.channel = Some(channel);
         self.last_flush = Some(Instant::now());
@@ -673,10 +689,13 @@ impl AgentProcManager {
     /// `None` when no process is registered under `id` at all.
     pub fn health(&self, id: &str) -> Option<AgentHealth> {
         let handle = self.get(id)?;
-        let exit = handle.lock().unwrap().exit;
+        let (exit, written) = {
+            let process = handle.lock().unwrap();
+            (process.exit, process.written.load(Ordering::Relaxed))
+        };
         Some(match exit {
-            Some((code, reconnect)) => AgentHealth { exited: true, code, reconnect },
-            None => AgentHealth { exited: false, code: None, reconnect: false },
+            Some((code, reconnect)) => AgentHealth { exited: true, code, reconnect, written },
+            None => AgentHealth { exited: false, code: None, reconnect: false, written },
         })
     }
 
@@ -714,19 +733,35 @@ impl AgentProcManager {
     ///
     /// The newline is added here so callers cannot half-frame a message: every
     /// protocol we speak treats a line break as the message boundary.
-    pub fn send(&self, id: &str, line: &str) -> Result<(), String> {
+    ///
+    /// `ticket` is the renderer's id for this write. It is recorded once the
+    /// line is on its way, so a write whose IPC reply was lost or delayed can
+    /// still be told apart from one the agent never accepted.
+    pub fn send(&self, id: &str, line: &str, ticket: Option<u64>) -> Result<(), String> {
         let handle = self
             .get(id)
             .ok_or_else(|| format!("no agent process `{id}`"))?;
-        let stdin = {
-            let mut process = handle.lock().unwrap();
+        let (stdin, approvals, written) = {
+            let process = handle.lock().unwrap();
             let stdin = process.stdin.clone()
                 .ok_or_else(|| format!("agent process `{id}` has no stdin"))?;
-            if !process.approvals.lock().unwrap().outgoing(line) { return Ok(()); }
-            // Register before writing: a fast reply can beat the write's return.
-            if process.service.is_some() { process.ownership.sent(line); }
-            stdin
+            (stdin, process.approvals.clone(), process.written.clone())
         };
+        let delivered = || {
+            if let Some(ticket) = ticket { written.fetch_max(ticket, Ordering::Relaxed); }
+        };
+        // The stdout reader holds the approval queue while it hands a frame to
+        // the renderer. Waiting for it must not hold the process lock, which
+        // health checks, Stop and every other pane's bookkeeping also need.
+        if !approvals.lock().unwrap().outgoing(line) {
+            delivered();
+            return Ok(());
+        }
+        // Register before writing: a fast reply can beat the write's return.
+        {
+            let mut process = handle.lock().unwrap();
+            if process.service.is_some() { process.ownership.sent(line); }
+        }
         // A full stdin pipe must never hold the process lock. The stdout reader
         // needs that lock to deliver replies, and Stop needs it to kill a wedged
         // proxy. Holding it across write_all creates a duplex pipe deadlock.
@@ -737,7 +772,9 @@ impl AgentProcManager {
             } else {
                 error
             }
-        })
+        })?;
+        delivered();
+        Ok(())
     }
 
     /// Close the agent's stdin without killing it.
@@ -782,9 +819,17 @@ impl AgentProcManager {
 
     /// Finish stopping a process already removed from the registry.
     fn stop_handle(handle: Arc<Mutex<Process>>, preserve_codex_work: bool) -> Result<(), String> {
+        // Not under the process lock: the stdout reader holds this queue while
+        // it delivers a frame, and a stalled delivery must not keep Stop from
+        // reaching the kill below.
+        let approvals = handle.lock().unwrap().approvals.clone();
+        let cleared = approvals.try_lock().map(|mut queue| queue.clear()).is_ok();
+        if !cleared {
+            // Rare contention. Clear as soon as the reader lets go.
+            thread::spawn(move || approvals.lock().unwrap().clear());
+        }
         let (stdin, requests, service, threads) = {
             let mut process = handle.lock().unwrap();
-            process.approvals.lock().unwrap().clear();
             if preserve_codex_work && process.service.is_some() {
                 process.stdin.take();
                 if let Some(pid) = process.pid { kill_tree(pid); }
@@ -1260,6 +1305,7 @@ pub fn start(
             reconnect_on_exit: false,
             approvals: Arc::new(Mutex::new(ApprovalQueue::default())),
             channel: Arc::new(Mutex::new(AgentDelivery::new(on_frame, options.renderer_recovery_id))),
+            written: Arc::new(AtomicU64::new(0)),
             exit: None,
         })),
     );
@@ -1681,7 +1727,9 @@ mod tests {
         assert!(manager.attach("live-recovery", "local-fixture", checkpoint, Channel::new(move |body| { let _ = new_tx.send(body); Ok(()) })).unwrap());
         let mut replayed = Vec::new();
         while let Ok(tauri::ipc::InvokeResponseBody::Json(raw)) = new_rx.try_recv() {
-            replayed.push(serde_json::from_str::<serde_json::Value>(&raw).unwrap());
+            let batch = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
+            assert_eq!(batch["kind"], "batch");
+            replayed.extend(batch["frames"].as_array().unwrap().iter().cloned());
         }
         assert!(replayed.iter().all(|frame| frame["sequence"].as_u64().unwrap() > checkpoint));
         assert!(replayed.iter().any(|frame| frame["frame"]["line"].as_str().is_some_and(|line| line.contains("alive"))));
@@ -1782,7 +1830,7 @@ mod tests {
                 stdin: Some(Arc::new(Mutex::new(ProcessInput::JsonLines(input)))),
                 child, pid: Some(pid), runtime_roots: Vec::new(), ownership,
                 service: Some(crate::codex_transport::test_service(&root)), reconnect_on_exit: false,
-                approvals: Arc::new(Mutex::new(ApprovalQueue::default())), channel: Arc::new(Mutex::new(AgentDelivery::new(Channel::new(|_| Ok(())), None))), exit: None,
+                approvals: Arc::new(Mutex::new(ApprovalQueue::default())), channel: Arc::new(Mutex::new(AgentDelivery::new(Channel::new(|_| Ok(())), None))), written: Arc::new(AtomicU64::new(0)), exit: None,
             }));
             // All cleanup requests are confirmed locally. This fixture tests
             // pipe writes and must never invoke the real control-plane fallback.
@@ -1821,6 +1869,82 @@ mod tests {
     }
 
     #[test]
+    fn replay_reaches_a_new_renderer_in_bounded_batches() {
+        let mut delivery = AgentDelivery::new(Channel::new(|_| Ok(())), Some("fixture".into()));
+        delivery.channel = None;
+        let total = EMIT_BATCH_MAX_FRAMES * 3 + 5;
+        for index in 0..total { delivery.send(AgentFrame::Stdout { line: index.to_string() }).unwrap(); }
+        let (tx, rx) = mpsc::channel();
+        delivery.attach(0, Channel::new(move |body| { let _ = tx.send(body); Ok(()) })).unwrap();
+        let mut messages = 0;
+        let mut lines = Vec::new();
+        while let Ok(tauri::ipc::InvokeResponseBody::Json(raw)) = rx.try_recv() {
+            messages += 1;
+            let batch = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
+            let frames = batch["frames"].as_array().unwrap();
+            assert!(frames.len() <= EMIT_BATCH_MAX_FRAMES);
+            lines.extend(frames.iter().map(|frame| frame["frame"]["line"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(messages, 4);
+        assert_eq!(lines, (0..total).map(|index| index.to_string()).collect::<Vec<_>>());
+    }
+
+    // The stdout reader holds the approval queue while a frame travels to the
+    // renderer. A write waiting behind it used to keep the process lock, which
+    // froze health checks on the UI thread and kept Stop from killing the agent.
+    #[test]
+    fn a_stalled_stdout_delivery_does_not_block_health_or_stop() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "agent_proc::tests::backpressure_helper", "--ignored", "--nocapture"])
+            .env("DUCKWEED_BACKPRESSURE_HELPER", "1")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        hide_console(&mut command);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let input = child.stdin.take().unwrap();
+        let approvals = Arc::new(Mutex::new(ApprovalQueue::default()));
+        let handle = Arc::new(Mutex::new(Process {
+            stdin: Some(Arc::new(Mutex::new(ProcessInput::JsonLines(input)))),
+            child, pid: Some(pid), runtime_roots: Vec::new(),
+            ownership: CodexOwnership::default(), service: None, reconnect_on_exit: false,
+            approvals: approvals.clone(), channel: Arc::new(Mutex::new(AgentDelivery::new(Channel::new(|_| Ok(())), None))), written: Arc::new(AtomicU64::new(0)), exit: None,
+        }));
+        let manager = AgentProcManager::default();
+        manager.inner.processes.lock().unwrap().insert("stalled".into(), handle.clone());
+
+        let delivering = approvals.lock().unwrap();
+        let sender = manager.clone();
+        let (sent, send_result) = mpsc::channel();
+        let writer = thread::spawn(move || { let _ = sent.send(sender.send("stalled", "{}", Some(3))); });
+        thread::sleep(Duration::from_millis(150));
+        let write_waits = send_result.try_recv().is_err();
+
+        let prober = manager.clone();
+        let (probed, probe_result) = mpsc::channel();
+        thread::spawn(move || { let _ = probed.send(prober.health("stalled")); });
+        let health = probe_result.recv_timeout(Duration::from_secs(2));
+        let stopper = manager.clone();
+        let (stopped, stop_result) = mpsc::channel();
+        thread::spawn(move || { let _ = stopped.send(stopper.stop("stalled")); });
+        let stop = stop_result.recv_timeout(Duration::from_secs(5));
+
+        // Release everything before asserting so a failure cannot leak the child.
+        drop(delivering);
+        kill_tree(pid);
+        writer.join().unwrap();
+        let _ = handle.lock().unwrap().child.wait();
+        assert!(write_waits, "the fixture did not hold the write behind stdout delivery");
+        let health = health.expect("a health check waited on a stalled stdout delivery");
+        assert!(health.is_some_and(|health| !health.exited && health.written == 0));
+        assert!(stop.is_ok(), "Stop waited on a stalled stdout delivery");
+    }
+
+    #[test]
     fn full_stdin_does_not_block_output_or_stop() {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "agent_proc::tests::backpressure_helper", "--ignored", "--nocapture"])
@@ -1845,14 +1969,14 @@ mod tests {
             stdin: Some(Arc::new(Mutex::new(ProcessInput::JsonLines(input)))),
             child, pid: Some(pid), runtime_roots: Vec::new(),
             ownership: CodexOwnership::default(), service: None, reconnect_on_exit: false,
-            approvals: Arc::new(Mutex::new(ApprovalQueue::default())), channel: Arc::new(Mutex::new(AgentDelivery::new(Channel::new(|_| Ok(())), None))), exit: None,
+            approvals: Arc::new(Mutex::new(ApprovalQueue::default())), channel: Arc::new(Mutex::new(AgentDelivery::new(Channel::new(|_| Ok(())), None))), written: Arc::new(AtomicU64::new(0)), exit: None,
         }));
         let manager = AgentProcManager::default();
         manager.inner.processes.lock().unwrap().insert("backpressure".into(), handle.clone());
         let sender = manager.clone();
         let (written, write_result) = mpsc::channel();
         let writer = thread::spawn(move || {
-            let result = sender.send("backpressure", &"x".repeat(4 * 1024 * 1024));
+            let result = sender.send("backpressure", &"x".repeat(4 * 1024 * 1024), Some(7));
             let _ = written.send(result);
         });
         let reader_handle = handle.clone();
@@ -1872,6 +1996,9 @@ mod tests {
         });
         let output_arrived = read_result.recv_timeout(Duration::from_secs(2)).is_ok();
         let write_is_blocked = write_result.try_recv().is_err();
+        // The renderer asks this when the write's own reply is overdue. A
+        // ticket still in the pipe must not be reported as delivered.
+        let undelivered = manager.health("backpressure").is_some_and(|health| health.written == 0);
         // Clean up even when checking the old implementation, whose process
         // lock is held by the blocked write and prevents manager.stop().
         if !output_arrived { kill_tree(pid); }
@@ -1883,6 +2010,7 @@ mod tests {
         let _ = handle.lock().unwrap().child.wait();
         assert!(output_arrived, "a full stdin pipe blocked live stdout delivery");
         assert!(write_is_blocked, "the fixture did not reproduce stdin backpressure");
+        assert!(undelivered, "a write still blocked in the pipe was reported as delivered");
         assert!(stop_elapsed < Duration::from_secs(2), "Stop waited on the blocked stdin writer");
         assert_eq!(manager.open_count(), 0);
     }
@@ -2053,6 +2181,7 @@ mod tests {
                     last_flush: None,
                     flush_scheduled: false,
                 })),
+                written: Arc::new(AtomicU64::new(0)),
                 exit,
             }))
         };

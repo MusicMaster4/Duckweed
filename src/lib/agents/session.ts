@@ -1958,8 +1958,9 @@ export async function start(
     launch.model ??
     (isClaudexProgram(launch.program) ? claudexDefaultModel(launch.wrapperArgs) : null);
 
+  let runtimeRoots: Promise<void> = Promise.resolve();
   const protocolWriter = new ProtocolWriter(
-    (message) => agentProcSend(termId, JSON.stringify(message)),
+    (message, ticket) => agentProcSend(termId, JSON.stringify(message), ticket),
     (error) => {
       if (session.disposed) return;
       session.queuePaused = true;
@@ -1969,6 +1970,11 @@ export async function start(
       if (recoverable && reconnect(session)) return;
       failConnection(session, error.message, session.state.agent === "codex");
     },
+    undefined,
+    // Asked only once a write's reply is overdue. An overdue reply used to end
+    // the conversation on its own, which also happened whenever the app itself
+    // stalled while the agent and its subagents were still working.
+    async (ticket) => ((await agentProcHealth(termId))?.written ?? 0) >= ticket,
   );
   const session: Session = {
     termId,
@@ -2068,7 +2074,9 @@ export async function start(
       emit: (event) => emit(session, event),
       reconnect: () => reconnect(session),
       openUrl,
-      runtimeProcesses: (pids) => invoke<void>("agent_proc_set_runtime_roots", { id: termId, pids }),
+      // The native call no longer runs on the UI thread, so keep these in order.
+      runtimeProcesses: (pids) => (runtimeRoots = runtimeRoots.catch(() => {})
+        .then(() => invoke<void>("agent_proc_set_runtime_roots", { id: termId, pids }))),
       syncAccount: (signedIn) => agentCodexAuthSync(termId, signedIn),
       interruptFallback: () => invoke<void>("agent_codex_interrupt", { id: termId }),
       ...(TAURI_RUNTIME && launch.agent === "claude" ? {

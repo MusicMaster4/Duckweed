@@ -48,7 +48,7 @@ let attachOverride: ((id: string, sequence: number, channel: { onmessage?: (fram
 const attachedChannels: Array<{ onmessage?: ((frame: AgentFrame) => void) | null }> = [];
 let startedChannel: { onmessage?: ((frame: AgentFrame) => void) | null } | null = null;
 let nativeSequence: number | null = null;
-let nativeHealth: { exited: boolean; code: number | null; reconnect: boolean } | null = { exited: false, code: null, reconnect: false };
+let nativeHealth: { exited: boolean; code: number | null; reconnect: boolean; written?: number } | null = { exited: false, code: null, reconnect: false };
 const desktopOpens: { threadId: string | null; cwd: string; prompt?: string }[] = [];
 let desktopFailure = false;
 const nativeStopModes: boolean[] = [];
@@ -393,6 +393,36 @@ describe("Custom agent UI sessions", () => {
     expect(session.get(termId)?.status).toBe("idle");
   });
 
+  test("an overdue write reply keeps a Claude session whose write reached the agent", async () => {
+    const termId = "overdue-reply";
+    await session.start(termId, { ...codexLaunch, agent: "claude", program: "claude" }, "H:/project");
+    await flush();
+    // The native write succeeds, but its IPC reply never returns to the renderer.
+    sendOverride = () => new Promise<void>(() => {});
+    const originalTimeout = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    globalThis.setTimeout = ((callback: () => void, delay?: number, ...args: unknown[]) => {
+      if (delay === 10_000) expire = callback;
+      return originalTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    try {
+      session.submit(termId, "Keep working");
+      await flush();
+    } finally { globalThis.setTimeout = originalTimeout; }
+    expect(expire).toBeDefined();
+    nativeHealth = { exited: false, code: null, reconnect: false, written: Number.MAX_SAFE_INTEGER };
+    try {
+      expire?.();
+      await flush();
+    } finally {
+      nativeHealth = { exited: false, code: null, reconnect: false };
+      sendOverride = null;
+    }
+    expect(session.get(termId)?.status).toBe("working");
+    expect(session.get(termId)?.error).toBeNull();
+    expect(nativeStops).toBe(0);
+  });
+
   test.each(["turn/start", "thread/backgroundTerminals/list"])("a stalled %s reconnects without interrupting work or replaying input", async (method) => {
     const termId = `stalled-${method}`;
     const threadId = "stalled-thread";
@@ -412,19 +442,28 @@ describe("Custom agent UI sessions", () => {
     // Fire the real writer watchdog deterministically, without a ten-second sleep.
     const originalTimeout = globalThis.setTimeout;
     let expire!: () => void;
+    let recheck: (() => void) | undefined;
     globalThis.setTimeout = ((callback: () => void, delay?: number, ...args: unknown[]) => {
       if (delay === 10_000) expire = callback;
+      // The second native delivery check, two seconds after the first.
+      if (delay === 2_000) recheck = callback;
       return originalTimeout(callback, delay, ...args);
     }) as typeof setTimeout;
     try {
       if (method === "turn/start") session.submit(termId, "Unconfirmed prompt", [image]);
       else void session.refreshTasks(termId);
       await flush();
+      expect(expire).toBeDefined();
+      session.setDraft(termId, "Newer draft");
+      expire();
+      await flush();
+      // The native side answers that the write never reached Codex. One
+      // answer is not enough: a host resuming from a stall may still run it.
+      expect(session.get(termId)?.status).not.toBe("starting");
+      expect(recheck).toBeDefined();
+      recheck?.();
+      await flush();
     } finally { globalThis.setTimeout = originalTimeout; }
-    expect(expire).toBeDefined();
-    session.setDraft(termId, "Newer draft");
-    expire();
-    await flush();
     expect(session.get(termId)?.status).toBe("starting");
     oldSink?.({ kind: "exit", code: 1, reconnect: true });
     sendOverride = null;

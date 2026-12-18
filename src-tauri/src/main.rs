@@ -30,6 +30,7 @@ mod shell_integration;
 mod shells;
 mod sound;
 mod terminal_shell_integration;
+mod ui_watch;
 mod usage;
 mod watch;
 
@@ -70,7 +71,6 @@ struct WorkspaceSlot(std::sync::OnceLock<(u32, Option<std::fs::File>)>);
 struct FullscreenRestore(Mutex<bool>);
 
 const COMMAND_HISTORY_KEY: &str = "duckweed:command-history:v1";
-#[cfg(any(windows, test))]
 const CRASH_RECOVERY_LOG_MAX_BYTES: u64 = 512 * 1024;
 
 #[cfg(any(windows, test))]
@@ -95,10 +95,10 @@ struct CrashRecoveryRecord {
     recovery_action: String,
 }
 
-#[cfg(any(windows, test))]
+/// One JSON line per incident: WebView2 process failures and UI thread stalls.
 fn append_crash_recovery_record(
     path: &Path,
-    record: &CrashRecoveryRecord,
+    record: &impl serde::Serialize,
 ) -> Result<(), String> {
     use std::io::Write;
 
@@ -921,40 +921,64 @@ async fn agent_proc_start(
     blocking(move || agent_proc::start(&manager, on_frame, id, options)).await
 }
 
+// Every agent command below runs off the UI thread. They all take locks that
+// the stdout readers and stdin writers also hold, and a synchronous command
+// waits on the thread that pumps the window: one stalled agent would freeze
+// every pane, all frame delivery and the replies to every other command.
+
 /// Rebind a surviving local agent after the WebView document was replaced.
 #[tauri::command]
-fn agent_proc_attach(
+async fn agent_proc_attach(
     manager: State<'_, AgentProcManager>,
     id: String,
     instance_id: String,
     sequence: u64,
     on_frame: Channel<AgentFrame>,
 ) -> Result<bool, String> {
-    manager.attach(&id, &instance_id, sequence, on_frame)
+    let manager = manager.inner().clone();
+    blocking(move || manager.attach(&id, &instance_id, sequence, on_frame)).await
 }
 
 /// Newest frame sequence produced for a live agent's renderer.
 #[tauri::command]
-fn agent_proc_sequence(manager: State<'_, AgentProcManager>, id: String, instance_id: String) -> Option<u64> {
-    manager.sequence(&id, &instance_id)
+async fn agent_proc_sequence(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+    instance_id: String,
+) -> Result<Option<u64>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.sequence(&id, &instance_id))).await
 }
 
 /// Whether the agent process behind a pane is still running.
 #[tauri::command]
-fn agent_proc_health(manager: State<'_, AgentProcManager>, id: String) -> Option<agent_proc::AgentHealth> {
-    manager.health(&id)
+async fn agent_proc_health(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+) -> Result<Option<agent_proc::AgentHealth>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.health(&id))).await
 }
 
 /// Terminal ids with a currently live native agent process.
 #[tauri::command]
-fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Vec<String> {
-    manager.live_ids()
+async fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Result<Vec<String>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.live_ids())).await
 }
 
 /// Global unattended permission policy, independent of window focus or visibility.
 #[tauri::command]
-fn agent_automatic_approval(manager: State<'_, AgentProcManager>, setting: serde_json::Value) {
-    manager.set_automatic_approval(&setting);
+async fn agent_automatic_approval(
+    manager: State<'_, AgentProcManager>,
+    setting: serde_json::Value,
+) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        manager.set_automatic_approval(&setting);
+        Ok(())
+    })
+    .await
 }
 
 /// One protocol message to the agent's stdin.
@@ -963,9 +987,10 @@ async fn agent_proc_send(
     manager: State<'_, AgentProcManager>,
     id: String,
     line: String,
+    ticket: Option<u64>,
 ) -> Result<(), String> {
     let manager = manager.inner().clone();
-    blocking(move || manager.send(&id, &line)).await
+    blocking(move || manager.send(&id, &line, ticket)).await
 }
 
 /// Signal end-of-input without killing the agent.
@@ -976,8 +1001,17 @@ async fn agent_proc_close_stdin(manager: State<'_, AgentProcManager>, id: String
 }
 
 #[tauri::command]
-fn agent_proc_set_runtime_roots(manager: State<'_, AgentProcManager>, id: String, pids: Vec<u32>) {
-    manager.set_runtime_roots(&id, pids);
+async fn agent_proc_set_runtime_roots(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+    pids: Vec<u32>,
+) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        manager.set_runtime_roots(&id, pids);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -993,12 +1027,13 @@ async fn agent_codex_interrupt(manager: State<'_, AgentProcManager>, id: String)
 }
 
 #[tauri::command]
-fn agent_proc_stop(
+async fn agent_proc_stop(
     manager: State<'_, AgentProcManager>,
     id: String,
     preserve_codex_work: Option<bool>,
 ) -> Result<(), String> {
-    manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))
+    let manager = manager.inner().clone();
+    blocking(move || manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))).await
 }
 
 fn home_path() -> PathBuf {
@@ -1674,6 +1709,7 @@ fn main() {
             pty::start_busy_monitor(app.handle().clone())?;
             agent_activity::start_monitor(app.handle().clone())?;
             watch::start_monitor(app.handle().clone())?;
+            ui_watch::start(app.handle().clone())?;
             mobile_push::start_presence_monitor(app.handle().clone())?;
             // Heal context-menu entries left pointing at a development binary.
             shell_integration::repair_enabled_verbs();
@@ -1684,7 +1720,8 @@ fn main() {
             shell_integration::refresh_icons_if_needed(&app.package_info().version.to_string());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             list_shells,
             home_dir,
             experiments_dir,
@@ -1782,7 +1819,12 @@ fn main() {
             mobile_push::mobile_poll_commands,
             mobile_push::mobile_ack_command,
             mobile_push::mobile_send_test,
-        ])
+            ]);
+            move |invoke: tauri::ipc::Invoke| {
+                let command = invoke.message.command().to_owned();
+                ui_watch::during(&command, || handler(invoke))
+            }
+        })
         .on_window_event(|window, event| {
             // Make sure we never leave orphaned shells behind.
             if let tauri::WindowEvent::Destroyed = event {
