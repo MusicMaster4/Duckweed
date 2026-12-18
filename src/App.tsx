@@ -2030,9 +2030,19 @@ export default function App() {
       // completion. Release sends scheduled on it once it stays idle.
       for (const id of previousWaits) {
         if (waits.has(id)) continue;
+        const seq = terminals.getMeta(id)?.completionSeq;
         const timer = window.setTimeout(() => {
           settles.delete(timer);
           completeScheduledSendsForTarget(id);
+          // A quiet wait under Running skipped its unread mark. If the work
+          // ended without a new turn reporting its own completion, the
+          // thread is finished now and joins the Inbox like any other reply.
+          if (!mobileView.current.backgroundWaitInInbox && agentSessions.get(id)?.status === "idle" &&
+            terminals.getMeta(id)?.completionSeq === seq && !unreadTermIdsRef.current.has(id)) {
+            dismiss(id);
+            markedUnread.current.delete(id);
+            updateUnread(new Set(unreadTermIdsRef.current).add(id));
+          }
         }, BACKGROUND_SETTLE_MS);
         settles.add(timer);
       }
@@ -2176,6 +2186,9 @@ export default function App() {
       // coalesces simultaneous finishes, so several agents returning together
       // do not stack copies of the effect.
       if (completionCue !== null) playCompletionSound(completionCue, sessionExited ? -12 : 0);
+      // Still running in the background: no flash, no unread mark, and so no
+      // red taskbar badge. The real completion arrives when the work ends.
+      if (quietBackgroundWait) return;
       if (!sessionExited && isFocusedTerm(termId) && completionHighlightsRef.current) {
         flashCompletion(termId, "focused");
       }
