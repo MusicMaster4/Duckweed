@@ -6,6 +6,14 @@ export function uid(prefix = "n"): string {
   return `${prefix}${Date.now().toString(36)}${counter.toString(36)}`;
 }
 
+/** Creation time encoded by {@link uid}, or 0 for ids it did not make. */
+export function uidTime(id: string, prefix = "p"): number {
+  if (!id.startsWith(prefix)) return 0;
+  // Date.now() takes 8 base-36 digits until 2059. The counter follows it.
+  const time = parseInt(id.slice(prefix.length, prefix.length + 8), 36);
+  return Number.isFinite(time) && time > Date.UTC(2020, 0) && time < Date.now() + 86_400_000 ? time : 0;
+}
+
 export function leaf(term: string): LeafNode {
   return { kind: "leaf", id: uid("p"), term };
 }

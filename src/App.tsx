@@ -53,6 +53,7 @@ import { ThreadIcon } from "./components/ThreadIcon";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
 import { continuationFrom, continuationPrompt, flattenThreads, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import { tabActivity } from "./lib/threadActivity";
 import "./threads.css";
 import { ChangesPanel } from "./components/ChangesPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
@@ -624,7 +625,9 @@ export default function App() {
   const pinnedKeys = useMemo(() => new Set(projectPins.map(projectKey)), [projectPins]);
   const openPaths = useMemo(() => tabs.flatMap(tab => tab.project ? [tab.project.path] : []), [tabs]);
   const openKeys = useMemo(() => new Set(openPaths.map(projectKey)), [openPaths]);
-  const orderedTabs = useMemo(() => navigationOrder(tabs, projectPins), [tabs, projectPins]);
+  const orderedTabs = useMemo(() => navigationOrder(tabs, projectPins, tabActivity), [tabs, projectPins]);
+  // Recency changes without a tabs update, so navigation reads it on demand.
+  const recentTabs = useCallback(() => navigationOrder(tabsRef.current, projectPins, tabActivity), [projectPins]);
   // Include pinned and restored folders from older workspaces, too.
   const projectPaths = useMemo(() => uniqueProjectPaths(
     [...projectPins, ...recents, ...openPaths],
@@ -2456,7 +2459,7 @@ export default function App() {
     setTabs(remaining);
     const active = activeTabIdRef.current;
     if (!ids.has(active)) return;
-    const order = inboxNavigation(navigationOrder(latest, projectPins), inboxOrder.current);
+    const order = inboxNavigation(navigationOrder(latest, projectPins, tabActivity), inboxOrder.current);
     const index = order.findIndex(tab => tab.id === active);
     const next = order.slice(index + 1).find(tab => !ids.has(tab.id))
       ?? order.slice(0, index).reverse().find(tab => !ids.has(tab.id));
@@ -2624,17 +2627,17 @@ export default function App() {
   }, []);
 
   const selectTabIndex = useCallback((index: number) => {
-    const tab = inboxNavigation(orderedTabs, inboxOrder.current)[index];
+    const tab = inboxNavigation(recentTabs(), inboxOrder.current)[index];
     if (tab) selectTab(tab.id);
-  }, [inboxOrder, selectTab, orderedTabs]);
+  }, [inboxOrder, selectTab, recentTabs]);
 
   const cycleTab = useCallback((step: 1 | -1) => {
-    const visible = inboxNavigation(orderedTabs, inboxOrder.current);
+    const visible = inboxNavigation(recentTabs(), inboxOrder.current);
     if (!visible.length) return;
     const index = visible.findIndex(tab => tab.id === activeTabIdRef.current);
     const start = index < 0 && step === -1 ? 0 : index;
     selectTab(visible[(start + step + visible.length) % visible.length].id);
-  }, [inboxOrder, selectTab, orderedTabs]);
+  }, [inboxOrder, selectTab, recentTabs]);
 
   // ------------------------------------------------------------- project
 
@@ -4071,7 +4074,7 @@ export default function App() {
 
     // Shortcut numbers reflect the visible Inbox at palette opening, but
     // the palette can still locate a thread outside the current filter.
-    const shortcuts = new Map(inboxNavigation(orderedTabs, inboxOrder.current)
+    const shortcuts = new Map(inboxNavigation(recentTabs(), inboxOrder.current)
       .slice(0, 9).map((tab, i) => [tab.id, "Ctrl+" + (i + 1)]));
     orderedTabs.forEach((t) => {
       actions.push({
@@ -4102,6 +4105,7 @@ export default function App() {
     shells,
     tabs,
     orderedTabs,
+    recentTabs,
     inboxOrder,
     paletteOpen,
     toggleCustomAgentUi,

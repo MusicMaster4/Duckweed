@@ -6,7 +6,7 @@ import { completionLabel, completionTooltip, matchesScheduleDestination, type Ti
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
-import { projectKey, type ProjectColors, inFilter, threadGroups, type Thread, type ThreadFilter } from "../lib/threads";
+import { projectKey, recentFirst, type ProjectColors, inFilter, threadGroups, type Thread, type ThreadFilter } from "../lib/threads";
 import { isSupportedAgent } from "../lib/agents/launch";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadFollowUp, canFollowUp } from "./ThreadFollowUp";
@@ -95,6 +95,14 @@ function reveal(termId: string) {
   bus.emit("term:reveal", { termId });
 }
 
+// Split panes of one tab move together, as recent as their newest pane.
+function recentRows(rows: Thread[], pinnedProjects: Iterable<string>) {
+  const tabs = new Map<string, number>();
+  for (const row of rows) tabs.set(row.tab.id, Math.max(tabs.get(row.tab.id) ?? 0, row.activeAt ?? 0));
+  return recentFirst(rows, row => row.tab.pinned ? ":pinned" : projectKey(row.project),
+    row => tabs.get(row.tab.id) ?? 0, pinnedProjects);
+}
+
 const filters: ThreadFilter[] = ["All", "Drafts", "Running", "Inbox", "Scheduled"];
 
 const filterKey = "duckweed:thread-filter";
@@ -154,8 +162,10 @@ export function ThreadSidebar(props: Props) {
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox", props.backgroundWaitInInbox)));
   const running = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox)).length;
   const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
-  const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name,
-    props.backgroundWaitInInbox);
+  // The Inbox keeps arrival order. Every other view lists the most recent
+  // project first and the most recent thread first inside it.
+  const groups = threadGroups(filter === "Inbox" ? inbox : recentRows(rows, props.projects.pinned), query, filter,
+    appearance.name, props.backgroundWaitInInbox);
   const list = useRef<HTMLDivElement>(null);
   const displayed = filter === "Inbox" ? groups.flatMap(([, group]) => group.map(row => row.term)) : null;
   useInboxMotion(list, displayed, query);

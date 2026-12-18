@@ -4,6 +4,7 @@ import { waitingForBackgroundWork } from "../lib/agents/activity";
 import { hasActiveSubagents } from "../lib/agents/subagents";
 import { leaves } from "../lib/layout";
 import * as terminals from "../lib/terminals";
+import { threadActivity } from "../lib/threadActivity";
 import { projectKey, threadTitle, type Thread } from "../lib/threads";
 import type { ScheduledSend, TimedSend } from "../lib/scheduledSend";
 import type { Tab } from "../lib/types";
@@ -49,6 +50,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       reviewed: reviews?.has(term),
       backgroundWait: waitingForBackgroundWork(liveSession),
       at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
+      activeAt: threadActivity(term, node.id),
       sessionId: session?.sessionId ?? null,
       draftThreadId: session?.draftThreadId,
       draft: session ? agents.hasDraft(term) : terminals.hasDraft(term),
