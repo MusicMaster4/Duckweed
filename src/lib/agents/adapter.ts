@@ -24,6 +24,7 @@ export interface AntigravitySubagentUpdate {
   callId: string;
   threadId: string;
   status: "pending" | "running" | "done" | "error";
+  interruptedByRestart?: boolean;
   toolName: string | null;
   output: string | null;
 }

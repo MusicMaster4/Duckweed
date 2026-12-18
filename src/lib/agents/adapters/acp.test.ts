@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { AdapterContext, AntigravitySubagentUpdate } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
 import type { AgentLaunch } from "../launch";
-import { subagentsForTurn } from "../subagents";
+import { activeSubagentCount, runningSubagentCount, subagentsForTurn } from "../subagents";
 import { subagentInteractions } from "../subagentInteractions";
 import { emptyUsage, type AgentSessionState } from "../types";
 import { createAcpAdapter } from "./acp";
@@ -2287,6 +2287,63 @@ describe("acp adapter", () => {
         { label: "first", status: "done", output: "270" },
         { label: "second", status: "done", output: "843" },
       ]);
+    } finally {
+      h.adapter.dispose?.(h.ctx);
+    }
+  });
+
+  test("retires interrupted Antigravity workers and tolerates a delayed revival after restart", async () => {
+    const h = harness({ agent: "antigravity", program: "agy" });
+    const reads: string[][] = [];
+    let restarted = false;
+    h.ctx.readAntigravitySubagents = async (_, calls) => {
+      reads.push(calls);
+      return calls.map((callId) => ({
+        callId, threadId: `thread-${callId}`, status: restarted ? "error" : "running",
+        interruptedByRestart: restarted, toolName: null, output: null,
+      }));
+    };
+    const poll = () => new Promise((resolve) => setTimeout(resolve, 10));
+    try {
+      await h.handshake();
+      h.adapter.prompt({ text: "Delegate", images: [] }, h.ctx);
+      const request = h.sent.at(-1) as { id: number };
+      for (const toolCallId of ["a", "b", "c", "d"]) {
+        h.update({
+          sessionUpdate: "tool_call", toolCallId, name: "invoke_subagent",
+          kind: "other", status: "completed",
+        });
+      }
+      await poll();
+      expect(activeSubagentCount(h.state().items)).toBe(4);
+
+      restarted = true;
+      h.feed({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+      await poll();
+      const { items } = h.state();
+      const agents = subagentsForTurn(items);
+      expect(activeSubagentCount(items)).toBe(0);
+      expect(runningSubagentCount(agents)).toBe(0);
+      expect(agents).toHaveLength(4);
+      for (const agent of agents) {
+        expect(agent).toMatchObject({ status: "error", activity: "Stopped by Antigravity server restart" });
+      }
+
+      h.update({
+        sessionUpdate: "tool_call", toolCallId: "revive", name: "send_message",
+        kind: "other", status: "completed", rawInput: { Recipient: "thread-b", Message: "Continue" },
+      });
+      await poll();
+      expect(reads.at(-1)).toEqual(["b"]);
+      expect(activeSubagentCount(h.state().items)).toBe(1);
+      restarted = false;
+      h.update({
+        sessionUpdate: "tool_call", toolCallId: "list", name: "manage_subagents",
+        kind: "other", status: "completed",
+      });
+      await poll();
+      expect(reads.slice(2)).toEqual([["b"], ["b"]]);
+      expect(subagentsForTurn(h.state().items)[1]).toMatchObject({ callId: "b", status: "running" });
     } finally {
       h.adapter.dispose?.(h.ctx);
     }
