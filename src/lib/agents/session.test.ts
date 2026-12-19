@@ -57,7 +57,9 @@ const nativeStopModes: boolean[] = [];
 mock.module("../durableStorage", () => ({
   localStorageKey: (key: string) => key,
   saveDurably: () => {},
+  saveRecoveryDurably: () => {},
   readStoredValue: (key: string) => store.get(key) ?? null,
+  releaseStoredValue: () => {},
 }));
 
 mock.module("@tauri-apps/api/core", () => ({
