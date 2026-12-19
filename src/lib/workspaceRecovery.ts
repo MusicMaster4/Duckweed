@@ -1,5 +1,5 @@
 import { completionTargets, scheduleDestination, validRepeat } from "./scheduledSend";
-import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
+import { localStorageKey, readStoredValue, releaseStoredValue, saveRecoveryDurably } from "./durableStorage";
 import type { AgentLaunch } from "./agents/launch";
 import { AGENT_IDS } from "./agents/catalog";
 import type { AgentImageAttachment, AgentItem, AgentPrompt, AgentSessionState } from "./agents/types";
@@ -140,13 +140,33 @@ export const RECOVERY_SAVE_INTERVAL_MS = 250;
 export const RECOVERY_SAVE_MAX_INTERVAL_MS = 10_000;
 
 /**
- * Every checkpoint copies the whole snapshot through IPC and onto disk. Long
- * transcripts make that tens of megabytes, and repeating it four times a
- * second while agents stream exhausts the renderer's memory. Space checkpoints
- * in proportion to their size instead; native replay covers the gap.
+ * Every checkpoint serializes the panes that changed and copies them through
+ * IPC and onto disk. A long transcript makes that megabytes, and repeating it
+ * four times a second while its agent streams exhausts the renderer's memory.
+ * Space checkpoints in proportion to their size instead; native replay covers
+ * the gap.
  */
-export function recoverySaveDelay(snapshotLength: number): number {
-  return Math.min(RECOVERY_SAVE_MAX_INTERVAL_MS, Math.max(RECOVERY_SAVE_INTERVAL_MS, Math.ceil(snapshotLength / 2048)));
+export function recoverySaveDelay(changedLength: number): number {
+  return Math.min(RECOVERY_SAVE_MAX_INTERVAL_MS, Math.max(RECOVERY_SAVE_INTERVAL_MS, Math.ceil(changedLength / 2048)));
+}
+
+/**
+ * One checkpoint. Serializing is lazy: a workspace holds over a hundred
+ * megabytes of transcripts, and a checkpoint that touched one pane must not
+ * build, send or write the rest.
+ */
+export interface RecoverySnapshot {
+  savedAt: number;
+  /** Every pane, in order. */
+  ids: string[];
+  /** Panes that differ from the previous checkpoint. */
+  changed: string[];
+  /** JSON of one pane. */
+  json(id: string): string;
+  /** The whole document. Costs the size of the workspace. */
+  raw(): string;
+  /** Upper bound for the length of `raw()`, known without building it. */
+  size: number;
 }
 
 /** Larger snapshots cannot fit the WebView quota and only live in app-data. */
@@ -166,40 +186,66 @@ const scheduleSave: ScheduleSave = (save, delayMs) => {
  */
 export function createRecoveryStore(
   read: () => string | null,
-  write: (raw: string) => void,
+  write: (snapshot: RecoverySnapshot) => void,
   schedule: ScheduleSave = scheduleSave,
 ) {
   let state: RecoveryState | null = null;
   let frozen = false;
   let dirty = false;
   let cancelSave: (() => void) | null = null;
-  let snapshotLength = 0;
+  let changedLength = 0;
+  // What the stored document measured, then the panes serialized since.
+  let restoredLength = 0;
+  const lengths = new Map<string, number>();
+  const changed = new Set<string>();
   // Recovery patches replace pane snapshots. Reuse JSON for untouched panes
   // instead of walking their histories and image attachments on every save.
   const serialized = new Map<string, { pane: PaneRecovery; json: string }>();
-  const load = () => state ??= parseRecovery(read());
+  const load = () => {
+    if (!state) {
+      const raw = read();
+      restoredLength = raw?.length ?? 0;
+      state = parseRecovery(raw);
+    }
+    return state;
+  };
+  const json = (id: string): string => {
+    const pane = load().panes[id];
+    let cached = serialized.get(id);
+    if (cached?.pane !== pane) {
+      cached = { pane, json: JSON.stringify(pane) };
+      serialized.set(id, cached);
+      lengths.set(id, cached.json.length);
+    }
+    return cached.json;
+  };
   const flush = () => {
     cancelSave?.();
     cancelSave = null;
     if (!dirty) return;
     const current = load();
-    current.savedAt = Math.max(Date.now(), current.savedAt + 1);
-    const panes = Object.entries(current.panes).map(([id, pane]) => {
-      let cached = serialized.get(id);
-      if (cached?.pane !== pane) {
-        cached = { pane, json: `${JSON.stringify(id)}:${JSON.stringify(pane)}` };
-        serialized.set(id, cached);
-      }
-      return cached.json;
+    const savedAt = current.savedAt = Math.max(Date.now(), current.savedAt + 1);
+    const ids = Object.keys(current.panes);
+    const touched = ids.filter((id) => changed.has(id));
+    changed.clear();
+    changedLength = 0;
+    for (const id of touched) changedLength += json(id).length;
+    let size = restoredLength + 64;
+    for (const id of ids) size += (lengths.get(id) ?? 0) + id.length + 4;
+    write({
+      savedAt,
+      ids,
+      changed: touched,
+      json,
+      raw: () => `{"version":1,"savedAt":${savedAt},"panes":{${
+        ids.map((id) => `${JSON.stringify(id)}:${json(id)}`).join(",")}}}`,
+      size,
     });
-    const raw = `{"version":1,"savedAt":${current.savedAt},"panes":{${panes.join(",")}}}`;
-    snapshotLength = raw.length;
-    write(raw);
     dirty = false;
   };
   const persist = () => {
     dirty = true;
-    cancelSave ??= schedule(flush, recoverySaveDelay(snapshotLength));
+    cancelSave ??= schedule(flush, recoverySaveDelay(changedLength));
   };
   const update = (id: string, patch: Partial<PaneRecovery>) => {
     if (frozen) return;
@@ -207,6 +253,7 @@ export function createRecoveryStore(
     if (previous && Object.entries(patch).every(([key, value]) =>
       previous[key as keyof PaneRecovery] === value)) return;
     load().panes[id] = { ...previous, ...patch };
+    changed.add(id);
     persist();
   };
   return {
@@ -226,34 +273,38 @@ export function createRecoveryStore(
     prune(ids: string[]) {
       if (frozen) return;
       const keep = new Set(ids);
-      let changed = false;
+      let removed = false;
       for (const id of Object.keys(load().panes)) {
         if (!keep.has(id)) {
           delete load().panes[id];
           serialized.delete(id);
-          changed = true;
+          lengths.delete(id);
+          removed = true;
         }
       }
       for (const [id, pane] of Object.entries(load().panes)) {
         if (pane.scheduled && completionTargets(pane.scheduled).some(target => !keep.has(target.targetTermId))) {
           load().panes[id] = { ...pane, scheduled: null };
-          changed = true;
+          changed.add(id);
+          removed = true;
         }
       }
-      if (changed) persist();
+      if (removed) persist();
     },
     remove(id: string) {
       if (frozen) return;
-      let changed = Object.hasOwn(load().panes, id);
+      let removed = Object.hasOwn(load().panes, id);
       delete load().panes[id];
       serialized.delete(id);
+      lengths.delete(id);
       for (const [paneId, pane] of Object.entries(load().panes)) {
         if (pane.scheduled && completionTargets(pane.scheduled).some(target => target.targetTermId === id)) {
           load().panes[paneId] = { ...pane, scheduled: null };
-          changed = true;
+          changed.add(paneId);
+          removed = true;
         }
       }
-      if (changed) persist();
+      if (removed) persist();
     },
     flush,
     freeze() {
@@ -264,17 +315,23 @@ export function createRecoveryStore(
 }
 
 export const workspaceRecovery = createRecoveryStore(
-  () => readStoredValue(RECOVERY_KEY),
-  (raw) => {
+  () => {
+    const raw = readStoredValue(RECOVERY_KEY);
+    // A restored document over the WebView quota is held in memory until it is
+    // read. Once parsed, that copy would stay for the life of the page.
+    releaseStoredValue(RECOVERY_KEY);
+    return raw;
+  },
+  (snapshot) => {
     try {
       const storage = globalThis.window?.localStorage ?? globalThis.localStorage;
       // A doomed write still copies the whole snapshot before the quota
       // rejects it. Drop the stale local copy so it cannot outvote app-data.
       const local = localStorageKey(RECOVERY_KEY);
-      if (raw.length > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(local);
-      else storage.setItem(local, raw);
+      if (snapshot.size > RECOVERY_LOCAL_STORAGE_MAX_LENGTH) storage.removeItem(local);
+      else storage.setItem(local, snapshot.raw());
     } catch (error) { console.error("failed to save local workspace recovery", error); }
     // Images can exceed the WebView quota. Still save the native copy.
-    saveDurably(RECOVERY_KEY, raw);
+    saveRecoveryDurably(snapshot);
   },
 );

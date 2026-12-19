@@ -69,6 +69,14 @@ export function readStoredValue(key: DurableKey): string | null {
   catch { return null; }
 }
 
+/** Drop the in-memory copy of a restored value once its only reader has it. */
+export function releaseStoredValue(key: DurableKey): void {
+  restoredFallbacks.delete(key);
+}
+
+/** Above this the workspace snapshot lives in app-data only, never in WebView storage. */
+const LOCAL_SNAPSHOT_MAX_LENGTH = 1_000_000;
+
 export interface DurableWriteQueue {
   enqueue(write: () => Promise<unknown>): void;
   flush(): Promise<void>;
@@ -158,6 +166,11 @@ export async function restoreDurableStorage(): Promise<void> {
         if ((key === "duckweed:state:v1" || key === "duckweed:workspace-recovery:v1" || key === "duckweed:inbox:v1") &&
             existing && checkpointTime(existing) > checkpointTime(nativeValue)) {
           await invoke("settings_save", { key, value: existing });
+        } else if (key === "duckweed:workspace-recovery:v1" && nativeValue.length > LOCAL_SNAPSHOT_MAX_LENGTH) {
+          // Far over the WebView quota. Trying anyway copies every transcript
+          // once more before the quota rejects it.
+          restoredFallbacks.set(key, nativeValue);
+          localStorage.removeItem(local);
         } else {
           restoredFallbacks.set(key, nativeValue);
           localStorage.setItem(local, nativeValue);
@@ -204,6 +217,66 @@ export function saveDurably(
 }
 
 const pendingSnapshots = new Map<DurableKey, string>();
+
+/** The part of a workspace checkpoint the native store needs. */
+export interface RecoveryCheckpoint {
+  savedAt: number;
+  ids: string[];
+  changed: string[];
+  json(id: string): string;
+}
+
+const NEEDS_FULL = "duckweed_recovery_needs_full";
+let pendingRecovery: RecoveryCheckpoint | null = null;
+// Panes changed by checkpoints the native store has not confirmed yet, with
+// the stamp of their latest change.
+const unsavedPanes = new Map<string, number>();
+let recoveryStamp = 0;
+
+/**
+ * Mirror the workspace snapshot into app-data, one pane at a time.
+ *
+ * The snapshot holds every thread's transcript. Sent whole, each checkpoint
+ * serialized, copied through IPC and rewrote over a hundred megabytes while a
+ * single agent streamed. Only the panes that changed are sent.
+ */
+export function saveRecoveryDurably(
+  checkpoint: RecoveryCheckpoint,
+  send: (args: { savedAt: number; panes: string[]; changed: Record<string, string> }) => Promise<unknown> =
+    (args) => invoke("recovery_save", args),
+  active = TAURI_RUNTIME,
+): void {
+  if (!active) return;
+  for (const id of checkpoint.changed) unsavedPanes.set(id, ++recoveryStamp);
+  // Coalesce checkpoints while an earlier IPC write is still pending.
+  const waiting = pendingRecovery !== null;
+  pendingRecovery = checkpoint;
+  if (waiting) return;
+  durableWrites.enqueue(async () => {
+    const latest = pendingRecovery!;
+    pendingRecovery = null;
+    const horizon = recoveryStamp;
+    const sending = latest.ids.filter((id) => unsavedPanes.has(id));
+    const save = (ids: string[]) => send({
+      savedAt: latest.savedAt,
+      panes: latest.ids,
+      changed: Object.fromEntries(ids.map((id) => [id, latest.json(id)])),
+    });
+    try {
+      await save(sending);
+    } catch (error) {
+      // The store has no copy of some pane, as on the first save after an
+      // update from the single-file layout. Send all of them once.
+      if (!String(error).includes(NEEDS_FULL)) throw error;
+      await save(latest.ids);
+    }
+    // A pane changed again while this was in flight keeps its newer stamp
+    // and goes out with the next checkpoint.
+    for (const [id, stamp] of [...unsavedPanes]) {
+      if (stamp <= horizon) unsavedPanes.delete(id);
+    }
+  });
+}
 
 function checkpointTime(raw: string): number {
   try { return Number(JSON.parse(raw).savedAt) || 0; } catch { return 0; }

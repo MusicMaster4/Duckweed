@@ -26,6 +26,7 @@ mod project_catalog;
 mod project_describe;
 mod project_embeddings;
 mod pty;
+mod recovery_store;
 mod shell_integration;
 mod shells;
 mod sound;
@@ -351,31 +352,18 @@ fn load_settings_for(settings: &Path, slot: u32) -> HashMap<String, String> {
     loaded
 }
 
-/// The recovery snapshot holds whole transcripts and is checkpointed while
-/// agents stream. Kept inside the shared settings file, every save of any small
-/// setting had to parse, re-escape, back up and rewrite that snapshot too.
-fn recovery_path(settings: &Path) -> PathBuf {
-    settings.with_file_name("workspace-recovery.json")
-}
-
-fn read_recovery(path: &Path) -> Option<String> {
-    let read = |candidate: &Path| {
-        std::fs::read_to_string(candidate)
-            .ok()
-            .filter(|raw| serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok())
-    };
-    read(path).or_else(|| read(&path.with_extension("json.bak")))
-}
-
 fn write_settings_map(path: &Path, settings: &HashMap<String, String>) -> Result<(), String> {
     let raw = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
     write_settings_file(path, &raw)
 }
 
-/// Every durable setting, with the recovery snapshot read from its own file.
+/// Every durable setting, with the recovery snapshot read from its own store.
+/// It holds whole transcripts and is checkpointed while agents stream. Kept
+/// inside the shared settings file, every save of any small setting had to
+/// parse, re-escape, back up and rewrite that snapshot too.
 fn load_settings_at(path: &Path) -> HashMap<String, String> {
     let mut settings = read_settings(path);
-    if let Some(recovery) = read_recovery(&recovery_path(path)) {
+    if let Some(recovery) = recovery_store::load(path) {
         settings.insert(RECOVERY_KEY.into(), recovery);
     }
     settings
@@ -383,9 +371,8 @@ fn load_settings_at(path: &Path) -> HashMap<String, String> {
 
 /// Store one validated setting. Callers hold the settings lock.
 fn save_setting_at(path: &Path, key: String, value: String, replace: bool) -> Result<(), String> {
-    let recovery = recovery_path(path);
     if key == RECOVERY_KEY {
-        write_settings_file(&recovery, value.as_bytes())?;
+        recovery_store::save_snapshot(path, &value)?;
         // One-time move out of the shared file written by earlier versions.
         let mut settings = read_settings(path);
         if settings.remove(RECOVERY_KEY).is_some() {
@@ -396,8 +383,8 @@ fn save_setting_at(path: &Path, key: String, value: String, replace: bool) -> Re
 
     let mut settings = read_settings(path);
     if let Some(legacy) = settings.remove(RECOVERY_KEY) {
-        if read_recovery(&recovery).is_none() {
-            write_settings_file(&recovery, legacy.as_bytes())?;
+        if recovery_store::load(path).is_none() {
+            recovery_store::save_snapshot(path, &legacy)?;
         }
     }
     // History accumulates across windows, builds and updates; everything else
@@ -455,6 +442,31 @@ async fn settings_save(
         let _guard = state.0.lock().map_err(|error| error.to_string())?;
         let path = settings_path_for(&settings_path(&app)?, workspace_slot(&app), &key);
         save_setting_at(&path, key, value, replace.unwrap_or(false))?;
+        if let Some(manager) = app.try_state::<AgentProcManager>() {
+            for (id, instance_id, sequence) in cursors { manager.checkpoint_saved(&id, &instance_id, sequence); }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Store the panes of the recovery snapshot that changed since the last save.
+///
+/// `panes` lists every pane id in order. `changed` carries the JSON of the
+/// ones that differ, so a checkpoint costs what changed rather than the size
+/// of every transcript in the workspace.
+#[tauri::command]
+async fn recovery_save(
+    app: AppHandle,
+    saved_at: u64,
+    panes: Vec<String>,
+    changed: HashMap<String, String>,
+) -> Result<(), String> {
+    blocking(move || {
+        let state = app.state::<DurableSettings>();
+        let _guard = state.0.lock().map_err(|error| error.to_string())?;
+        let path = settings_path_for(&settings_path(&app)?, workspace_slot(&app), RECOVERY_KEY);
+        let cursors = recovery_store::save(&path, saved_at, &panes, &changed)?;
         if let Some(manager) = app.try_state::<AgentProcManager>() {
             for (id, instance_id, sequence) in cursors { manager.checkpoint_saved(&id, &instance_id, sequence); }
         }
@@ -1105,6 +1117,14 @@ async fn usage_scan(
     .await
 }
 
+/// The page's answer to a ping from the interface watch. Reaching this at
+/// all is the signal: the page ran a task and its IPC still works.
+#[tauri::command]
+async fn renderer_pulse(heap_mb: Option<u64>) -> Result<(), String> {
+    ui_watch::pulse(heap_mb);
+    Ok(())
+}
+
 /// Reveal the initially hidden window only after React has painted its shell.
 #[tauri::command]
 fn frontend_ready(app: AppHandle) -> Result<(), String> {
@@ -1615,6 +1635,9 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                         // conversation reset. Reload only after WebView2 says
                         // the renderer actually exited.
                         if renderer_exited {
+                            // The next page needs time to load before its
+                            // silence can count against it.
+                            ui_watch::renderer_restarted();
                             // A delivery in progress may itself be waiting on this
                             // WebView2 callback. Release the UI thread before taking
                             // any channel locks, and reload only once ids are free.
@@ -1824,6 +1847,7 @@ fn main() {
             agent_proc_stop,
             agent_codex_interrupt,
             frontend_ready,
+            renderer_pulse,
             toggle_window_fullscreen,
             sync_webview_bounds,
             open_url,
@@ -1841,6 +1865,7 @@ fn main() {
             usage_scan,
             settings_load,
             settings_save,
+            recovery_save,
             workspace_slot_get,
             mobile_push::mobile_status,
             mobile_push::mobile_pair_start,
@@ -1952,19 +1977,26 @@ mod tests {
 
         save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
-        assert_eq!(load_settings_at(&path)[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{}}}"#);
+        assert_eq!(recovery(&load_settings_at(&path)), serde_json::json!({"a":{}}));
 
         save_setting_at(&path, RECOVERY_KEY.into(), r#"{"version":1,"panes":{}}"#.into(), false).unwrap();
         let loaded = load_settings_at(&path);
-        assert_eq!(loaded[RECOVERY_KEY], r#"{"version":1,"panes":{}}"#);
+        assert_eq!(recovery(&loaded), serde_json::json!({}));
         assert_eq!(loaded["duckweed:state:v1"], r#"{"tabs":1}"#);
         assert_eq!(loaded["duckweed:usage:v1"], "{}");
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
 
-        // A damaged snapshot falls back to its previous copy.
-        std::fs::write(recovery_path(&path), "damaged").unwrap();
-        assert_eq!(load_settings_at(&path)[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{}}}"#);
+        // The single file of earlier versions is still read when it is all there is.
+        std::fs::remove_dir_all(directory.join("workspace-recovery")).unwrap();
+        std::fs::write(directory.join("workspace-recovery.json"), "damaged").unwrap();
+        std::fs::write(directory.join("workspace-recovery.json.bak"), r#"{"version":1,"panes":{"a":{}}}"#).unwrap();
+        assert_eq!(recovery(&load_settings_at(&path)), serde_json::json!({"a":{}}));
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The panes of the recovery snapshot in a loaded settings map.
+    fn recovery(settings: &HashMap<String, String>) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&settings[RECOVERY_KEY]).unwrap()["panes"].take()
     }
 
     fn scratch_dir(label: &str) -> PathBuf {
@@ -2000,11 +2032,11 @@ mod tests {
         }
         let first = load_settings_for(&path, 0);
         assert_eq!(first[STATE_KEY], state);
-        assert_eq!(first[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#);
+        assert_eq!(recovery(&first), serde_json::json!({"a":{"timedMessages":[1]}}));
         assert_eq!(first["duckweed:usage:v1"], r#"{"shared":true}"#);
         let second = load_settings_for(&path, 1);
         assert_eq!(second[STATE_KEY], r#"{"version":1,"tabs":[{"id":"b"}]}"#);
-        assert_eq!(second[RECOVERY_KEY], r#"{"version":1,"panes":{"b":{}}}"#);
+        assert_eq!(recovery(&second), serde_json::json!({"b":{}}));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

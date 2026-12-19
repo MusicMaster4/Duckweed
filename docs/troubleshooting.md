@@ -60,6 +60,13 @@ Each line is a JSON record. WebView2 failures include the reason, exit code,
 session count, protocol traffic and recovery action. A `ui_thread_stalled`
 event includes the current native command and a snapshot of agent activity.
 
+Duckweed also pings the page every five seconds. A page that stays silent for
+a minute is recorded as `renderer_stalled`, with the JavaScript heap it last
+reported and the system memory at that moment, and its renderer process is
+restarted. Agents keep running and reattach to the new page. The record is
+followed by a `render_process_exited` line with the reason `terminated`.
+Set `DUCKWEED_RENDERER_RECOVERY=0` to record without restarting.
+
 For a frozen conversation, search for the session ID or terminal ID. In a
 `write_probe`, compare `ticket` with `written`. An equal or higher `written`
 means the input reached the agent. If `latestTicket` matches the pending
