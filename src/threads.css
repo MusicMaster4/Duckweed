@@ -131,6 +131,7 @@
 .thread-filters button:hover { color: var(--text); }
 .thread-filters button[aria-pressed=true] { color: var(--text); border-color: var(--accent); }
 .thread-filters i { font-style: normal; margin-left: 3px; color: var(--accent); font-size: 11px; }
+.thread-filters i[data-background-wait] { color: var(--amber); }
 .thread-list { min-height: 0; flex: 1; overflow-y: auto; padding: 4px 8px 18px; }
 .thread-group { min-height: 28px; margin: 11px 1px 3px; gap: 1px; }
 .thread-group-toggle {

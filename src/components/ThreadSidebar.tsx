@@ -160,9 +160,14 @@ export function ThreadSidebar(props: Props) {
   const selected = useRef<HTMLButtonElement>(null);
   const previous = useRef<readonly string[]>([]);
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox", props.backgroundWaitInInbox)));
-  const running = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox)).length;
+  const runningRows = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox));
   const drafts = rows.filter(row => inFilter(row, "Drafts")).length;
-  const counts: Partial<Record<ThreadFilter, number>> = { Drafts: drafts, Running: running, Inbox: inbox.length };
+  const counts: Partial<Record<ThreadFilter, number>> = { Drafts: drafts, Running: runningRows.length, Inbox: inbox.length };
+  // A count turns amber while one of its threads shows the background-work triangle.
+  const backgroundWaiting: Partial<Record<ThreadFilter, boolean>> = {
+    Running: runningRows.some(row => row.backgroundWait),
+    Inbox: inbox.some(row => row.backgroundWait),
+  };
   // The Inbox keeps arrival order. Every other view lists the most recent
   // project first and the most recent thread first inside it.
   const groups = threadGroups(filter === "Inbox" ? inbox : recentRows(rows, props.projects.pinned), query, filter,
@@ -231,7 +236,7 @@ export function ThreadSidebar(props: Props) {
       <div className="thread-filters" data-tour="thread-filters">
         {filters.map(name => (
           <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}>
-            {name}{!!counts[name] && <i>{counts[name]}</i>}
+            {name}{!!counts[name] && <i data-background-wait={backgroundWaiting[name] || undefined}>{counts[name]}</i>}
           </button>
         ))}
       </div>
