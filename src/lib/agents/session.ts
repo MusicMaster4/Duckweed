@@ -118,6 +118,8 @@ interface Session {
   deliveryWatch: ReturnType<typeof setInterval> | null;
   /** Local cursor seen behind the native one on the previous poll. */
   deliveryStalledAt: number | null;
+  deliveryFailures: number;
+  retryDeliveryAt: number;
   reattaching: boolean;
   /** Polls the native registry so a process that died unannounced is noticed. */
   healthWatch: ReturnType<typeof setInterval> | null;
@@ -143,6 +145,8 @@ interface Session {
   protocolWriter: ProtocolWriter;
   /** Reserves the surface while outstanding requests settle before reconnection. */
   reconnecting: boolean;
+  /** Preserve actual activity while Codex reports temporary startup and history states. */
+  recoveryWork?: boolean;
   /** Keep late RPC completion from reviving a terminal transport failure. */
   connectionError: string | null;
   /** Unsent composer content, so a pane remount never loses a draft. */
@@ -267,7 +271,8 @@ function checkpoint(session: Session): void {
   // During attach the visible state is provisional. Keep the saved process
   // state and cursor intact even if the user edits the draft or queues a prompt.
   const attaching = pendingRuntime(session);
-  const activeWork = attaching ? session.recovery?.activeWork : sessionHasActiveWork(session.state);
+  const activeWork = attaching ? session.recovery?.activeWork :
+    session.recoveryWork ?? sessionHasActiveWork(session.state);
   workspaceRecovery.update(session.termId, { agent: {
     ...(session.adapter.checkpoint ? { runtime: attaching ?? {
       instanceId: session.instanceId,
@@ -533,6 +538,18 @@ export function subscribe(termId: string, callback: () => void): () => void {
 
 export function get(termId: string): AgentSessionState | null {
   return sessions.get(termId)?.state ?? null;
+}
+
+/** Sidebar and mobile activity exclude automatic startup and transcript replay.
+ * Keep actual session readiness separate so a prompt cannot race the handshake. */
+export function listedStatus(termId: string): AgentSessionState["status"] | null {
+  const session = sessions.get(termId);
+  if (!session) return null;
+  const { status, items } = session.state;
+  if (session.recoveryWork === false && (status === "starting" || status === "working" || status === "idle")) {
+    return "idle";
+  }
+  return status === "idle" && hasActiveSubagents(items) ? "working" : status;
 }
 
 /** True when a pane's agent process is suspended and its state rests in recovery. */
@@ -1286,6 +1303,10 @@ function emitNow(session: Session, event: AgentEvent): void {
     }
   }
 
+  if (event.type === "resumed" ||
+      (event.type === "status" && (event.status === "error" || event.status === "exited"))) {
+    session.recoveryWork = undefined;
+  }
   const before = session.state.status;
   const beforeHadActiveSubagents = hasActiveSubagents(session.state.items);
   const next = applyEvent(session.state, event);
@@ -1537,6 +1558,23 @@ function explainLowMemory(session: Session): void {
   });
 }
 
+// Log only known event names and numeric delivery metadata, never the frame or error text.
+function recordIncident(
+  session: Session,
+  event: "write_probe" | "write_timeout" | "write_closed" | "write_failed" |
+    "output_stalled" | "output_reattached" | "output_attach_failed" | "process_missing" | "frame_error",
+  details: { ticket?: number; elapsedMs?: number; probe?: number } = {},
+): void {
+  if (!TAURI_RUNTIME || session.disposed) return;
+  void invoke("agent_proc_incident", {
+    id: session.termId,
+    incident: {
+      event, provider: session.state.agent, sessionId: session.state.sessionId,
+      sequence: session.frameSequence, ...details,
+    },
+  }).catch(() => {});
+}
+
 function failConnection(session: Session, message: string, preserveCodexWork = false): void {
   session.queuePaused = true;
   session.connectionError = message;
@@ -1568,6 +1606,7 @@ function reconnect(session: Session): boolean {
   if (attempts.count >= MAX_RECONNECT_ATTEMPTS) return false;
   attempts.count += 1;
   reconnectAttempts.set(session.termId, attempts);
+  session.recoveryWork ??= sessionHasActiveWork(session.state);
   session.reconnecting = true;
   cancelCapacityReply(session);
   // Reject pending start/steer requests while the adapter can still preserve
@@ -1617,6 +1656,7 @@ function reportFrameFailure(session: Session, error: unknown): void {
   if (session.stderr.length > 50) session.stderr.shift();
   if (session.frameFailureReported) return;
   session.frameFailureReported = true;
+  recordIncident(session, "frame_error");
   try {
     emit(session, { type: "notice", tone: "error", text: `Duckweed could not display an agent update: ${detail}` });
   } catch {}
@@ -1697,6 +1737,7 @@ async function verifySessionHealth(session: Session): Promise<void> {
   if (session.healthMisses < HEALTH_MISSES_BEFORE_EXIT) return;
   session.healthMisses = 0;
   try {
+    recordIncident(session, "process_missing");
     // A shared Codex proxy with no registry entry left can only be replaced.
     handleExit(session, health?.code ?? null, health ? health.reconnect : session.state.agent === "codex");
   } catch (error) {
@@ -1730,11 +1771,13 @@ async function verifySessionDelivery(session: Session): Promise<void> {
     stopDeliveryWatch(session);
     return;
   }
-  if (session.reattaching || !session.channel) return;
+  if (session.reattaching || !session.channel || session.connectionError ||
+      Date.now() < session.retryDeliveryAt) return;
   const local = session.frameSequence;
   const remote = await agentProcSequence(session.termId, session.instanceId).catch(() => null);
   if (sessions.get(session.termId) !== session || session.disposed || session.reattaching) return;
   if (remote === null || remote <= local || session.frameSequence !== local) {
+    if (session.frameSequence !== local || remote === local) session.deliveryFailures = 0;
     session.deliveryStalledAt = null;
     return;
   }
@@ -1754,15 +1797,38 @@ async function reattachDelivery(session: Session): Promise<void> {
   if (previous) previous.onmessage = () => {};
   const channel = frameChannel(session);
   session.reattaching = true;
+  if (!session.deliveryFailures) recordIncident(session, "output_stalled");
+  const cursor = session.frameSequence;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (await agentProcAttach(session.termId, session.instanceId, session.frameSequence, channel)) {
+    // The attach reply itself can go missing. Replay on the new channel
+    // proves delivery, otherwise release the watches to check again.
+    const attached = await Promise.race([
+      agentProcAttach(session.termId, session.instanceId, cursor, channel),
+      new Promise<boolean>((resolve, reject) => {
+        deadline = setTimeout(() => {
+          if (session.frameSequence > cursor) resolve(true);
+          else reject(new Error("The channel did not respond. Duckweed will retry automatically."));
+        }, 3 * DELIVERY_CHECK_INTERVAL_MS);
+      }),
+    ]);
+    if (attached) {
       session.channel = channel;
+      session.deliveryFailures = 0;
+      recordIncident(session, "output_reattached");
     } else if (previous && previousHandler) {
       previous.onmessage = previousHandler;
     }
   } catch (error) {
+    channel.onmessage = () => {};
     if (previous && previousHandler) previous.onmessage = previousHandler;
-    stopDeliveryWatch(session);
+    if (session.disposed || sessions.get(session.termId) !== session) return;
+    // A failed channel replacement used to stop both watches forever. Leave
+    // health running and try the delivery cursor again with bounded backoff.
+    session.deliveryFailures++;
+    session.retryDeliveryAt = Date.now() + Math.min(60_000, DELIVERY_CHECK_INTERVAL_MS * 2 ** (session.deliveryFailures - 1));
+    if (session.deliveryFailures > 1) return;
+    recordIncident(session, "output_attach_failed");
     emit(session, {
       type: "notice",
       tone: "error",
@@ -1770,6 +1836,7 @@ async function reattachDelivery(session: Session): Promise<void> {
     });
     notifyNow(session);
   } finally {
+    clearTimeout(deadline);
     session.reattaching = false;
   }
 }
@@ -1961,9 +2028,11 @@ export async function start(
   let runtimeRoots: Promise<void> = Promise.resolve();
   const protocolWriter = new ProtocolWriter(
     (message, ticket) => agentProcSend(termId, JSON.stringify(message), ticket),
-    (error) => {
+    (error, ticket) => {
       if (session.disposed) return;
       session.queuePaused = true;
+      recordIncident(session, error.code === "duckweed_send_timeout" ? "write_timeout" :
+        error.code === "duckweed_connection_closed" ? "write_closed" : "write_failed", { ticket });
       // A write deadline means delivery is uncertain, not that the daemon's
       // work failed. Replace only the proxy, just as for a closed pipe.
       const recoverable = error.code === "duckweed_connection_closed" || error.code === "duckweed_send_timeout";
@@ -1974,7 +2043,10 @@ export async function start(
     // Asked only once a write's reply is overdue. An overdue reply used to end
     // the conversation on its own, which also happened whenever the app itself
     // stalled while the agent and its subagents were still working.
-    async (ticket) => ((await agentProcHealth(termId))?.written ?? 0) >= ticket,
+    async (ticket, elapsedMs, probe) => {
+      if (probe <= 2 || probe % 6 === 0) recordIncident(session, "write_probe", { ticket, elapsedMs, probe });
+      return ((await agentProcHealth(termId))?.written ?? 0) >= ticket;
+    },
   );
   const session: Session = {
     termId,
@@ -1984,6 +2056,8 @@ export async function start(
     channel: null,
     deliveryWatch: null,
     deliveryStalledAt: null,
+    deliveryFailures: 0,
+    retryDeliveryAt: 0,
     reattaching: false,
     healthWatch: null,
     healthMisses: 0,
@@ -1996,6 +2070,7 @@ export async function start(
     configurationBlocked: recovery?.configurationBlocked === true,
     protocolWriter,
     reconnecting: false,
+    recoveryWork: launch.agent === "codex" && startupResume?.silent ? recovery?.activeWork === true : undefined,
     connectionError: null,
     draft: recovery?.draft ?? options.initialDraft ?? "",
     draftImages: recovery?.images ?? options.images ?? [],

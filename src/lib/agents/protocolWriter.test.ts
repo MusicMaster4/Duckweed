@@ -141,11 +141,37 @@ describe("ordered protocol writer", () => {
     );
     const first = writer.send(rpc(1));
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(asked).toHaveLength(1);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked).size).toBe(1);
     expect(failures).toEqual([]);
     expect(writer.failure).toBeNull();
     blocked.resolve();
     await first;
+    writer.close();
+  });
+
+  test("a lost confirmation is probed again without replaying the message", async () => {
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    let stale!: (answer: boolean) => void;
+    const writer = new ProtocolWriter(
+      (message) => {
+        writes.push(message);
+        return writes.length === 1 ? new Promise<void>(() => {}) : Promise.resolve();
+      },
+      error => failures.push(error),
+      10,
+      async (_, __, probe) => {
+        if (probe === 1) return false;
+        if (probe === 2) return new Promise<boolean>(resolve => { stale = resolve; });
+        stale(false);
+        return true;
+      },
+      5,
+    );
+    await Promise.all([writer.send(rpc(1)), writer.send(rpc(2))]);
+    expect(writes).toEqual([rpc(1), rpc(2)]);
+    expect(failures).toEqual([]);
     writer.close();
   });
 

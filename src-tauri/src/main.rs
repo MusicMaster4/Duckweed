@@ -95,13 +95,15 @@ struct CrashRecoveryRecord {
     recovery_action: String,
 }
 
-/// One JSON line per incident: WebView2 process failures and UI thread stalls.
+/// One JSON line per WebView failure, UI stall or agent transport incident.
 fn append_crash_recovery_record(
     path: &Path,
     record: &impl serde::Serialize,
 ) -> Result<(), String> {
     use std::io::Write;
 
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let parent = path.parent().ok_or("crash log path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let line = serde_json::to_string(record).map_err(|error| error.to_string())?;
@@ -950,6 +952,34 @@ async fn agent_proc_sequence(
     blocking(move || Ok(manager.sequence(&id, &instance_id))).await
 }
 
+/// Accept only transport metadata. Error strings and protocol payloads may
+/// contain prompts, paths or credentials and must never enter the crash log.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentIncident {
+    event: String,
+    provider: String,
+    session_id: Option<String>,
+    sequence: u64,
+    ticket: Option<u64>,
+    elapsed_ms: Option<u64>,
+    probe: Option<u32>,
+}
+
+#[tauri::command]
+async fn agent_proc_incident(app: AppHandle, id: String, incident: AgentIncident) -> Result<(), String> {
+    blocking(move || {
+        let path = app.path().app_log_dir().map_err(|error| error.to_string())?.join("crash-recovery.log");
+        let agents = app.state::<AgentProcManager>().diagnostics(Some(&id));
+        let mut record = serde_json::to_value(incident).map_err(|error| error.to_string())?;
+        record["timestamp"] = chrono::Utc::now().to_rfc3339().into();
+        record["appVersion"] = app.package_info().version.to_string().into();
+        record["termId"] = id.into();
+        record["agents"] = agents;
+        append_crash_recovery_record(&path, &record)
+    }).await
+}
+
 /// Whether the agent process behind a pane is still running.
 #[tauri::command]
 async fn agent_proc_health(
@@ -1511,7 +1541,7 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
             let Ok(core) = webview.controller().CoreWebView2() else { return };
             let handler = ProcessFailedEventHandler::create(Box::new(
                 move |sender, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
-                    if let (Some(sender), Some(args)) = (sender, args) {
+                    if let (Some(_), Some(args)) = (sender, args) {
                         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
                         if args.ProcessFailedKind(&mut kind).is_err() {
                             kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
@@ -1585,12 +1615,18 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                         // conversation reset. Reload only after WebView2 says
                         // the renderer actually exited.
                         if renderer_exited {
-                            // Release stale renderer connections without pausing
-                            // provider-owned turns, goals or background terminals.
-                            if let Some(manager) = app.try_state::<AgentProcManager>() {
-                                manager.recover_renderer();
-                            }
-                            let _ = sender.Reload();
+                            // A delivery in progress may itself be waiting on this
+                            // WebView2 callback. Release the UI thread before taking
+                            // any channel locks, and reload only once ids are free.
+                            let app = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Some(manager) = app.try_state::<AgentProcManager>() {
+                                    manager.recover_renderer();
+                                }
+                                if let Some(window) = app.get_webview_window("main") {
+                                    let _ = window.reload();
+                                }
+                            });
                         }
                     }
                     Ok(())
@@ -1778,6 +1814,7 @@ fn main() {
             agent_proc_attach,
             agent_proc_sequence,
             agent_proc_health,
+            agent_proc_incident,
             agent_proc_live_ids,
             agent_proc_send,
             agent_automatic_approval,

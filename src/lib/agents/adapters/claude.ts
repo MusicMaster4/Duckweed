@@ -2039,6 +2039,7 @@ export function createClaudeAdapter(): AgentAdapter {
     const response = asRecord(frame.response);
     const requestId = asString(response?.request_id);
     if (!requestId) return;
+    ctx.acknowledgeSend?.(requestId);
     const initialized = requestId === initializeRequestId;
     const commandsOnly = requestId === lateInitializeId;
     if (initialized || commandsOnly || requestId === catalogRequest?.id) {

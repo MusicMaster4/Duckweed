@@ -36,6 +36,7 @@ const stubWindow = {
 Object.defineProperty(globalThis, "window", { value: stubWindow, configurable: true });
 
 const sent: string[] = [];
+const incidents: Record<string, unknown>[] = [];
 let spawn: AgentSpawnOptions | null = null;
 let frameSink: ((frame: AgentFrame) => void) | null = null;
 let spawnFailure: string | null = null;
@@ -54,6 +55,7 @@ let desktopFailure = false;
 const nativeStopModes: boolean[] = [];
 
 mock.module("../durableStorage", () => ({
+  localStorageKey: (key: string) => key,
   saveDurably: () => {},
   readStoredValue: (key: string) => store.get(key) ?? null,
 }));
@@ -62,7 +64,11 @@ mock.module("@tauri-apps/api/core", () => ({
   Channel: class Channel {
     onmessage: ((frame: AgentFrame) => void) | null = null;
   },
-  invoke: async (command: string, args?: { sessionId: string }) => {
+  invoke: async (command: string, args?: { sessionId: string; incident?: Record<string, unknown> }) => {
+    if (command === "agent_proc_incident" && args?.incident) {
+      incidents.push(args.incident);
+      return;
+    }
     if (command === "agent_codex_interrupt") return;
     if (command === "agent_antigravity_activity") {
       return args ? readAntigravityActivity?.(args.sessionId) ?? null : null;
@@ -421,6 +427,8 @@ describe("Custom agent UI sessions", () => {
     expect(session.get(termId)?.status).toBe("working");
     expect(session.get(termId)?.error).toBeNull();
     expect(nativeStops).toBe(0);
+    expect(incidents).toMatchObject([{ event: "write_probe", provider: "claude", probe: 1, ticket: expect.any(Number) }]);
+    expect(JSON.stringify(incidents)).not.toContain("Keep working");
   });
 
   test.each(["turn/start", "thread/backgroundTerminals/list"])("a stalled %s reconnects without interrupting work or replaying input", async (method) => {
@@ -1105,6 +1113,25 @@ describe("Custom agent UI sessions", () => {
     }
   });
 
+  test("Claude control replies unblock the next prompt when the IPC acknowledgments vanish", async () => {
+    const term = "claude-lost-ack";
+    sendOverride = async line => {
+      if (rpc(line).type === "control_request") await new Promise<void>(() => {});
+    };
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+    for (const subtype of ["initialize", "list_models"]) {
+      await flush();
+      const request = rpc(sent.at(-1));
+      expect(request).toMatchObject({ request: { subtype } });
+      feed({ type: "control_response", response: { subtype: "success", request_id: request.request_id } });
+    }
+    session.submit(term, "Keep working");
+    await flush();
+    expect(sent.map(rpc).filter(frame => frame.type === "user")).toHaveLength(1);
+    expect(session.get(term)?.status).toBe("working");
+    session.stop(term);
+  });
+
   test("opening sleeping Claude after restart waits for native attach before refreshing models or sending", async () => {
     const termId = "sleeping-claude-after-restart";
     const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
@@ -1425,6 +1452,77 @@ describe("Custom agent UI sessions", () => {
     }
   });
 
+  test("replayed output releases the delivery watch if the attach reply disappears", async () => {
+    const term = "lost-attach-confirmation";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+    const originalTimeout = globalThis.setTimeout;
+    let expire!: () => void;
+    globalThis.setTimeout = ((callback: () => void, delay?: number, ...args: unknown[]) => {
+      if (delay === 12_000) expire = callback;
+      return originalTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    nativeSequence = 1;
+    attachOverride = async (_, sequence, channel) => {
+      channel.onmessage?.({ kind: "sequenced", sequence: sequence + 1, frame: {
+        kind: "stderr", line: "heartbeat",
+      } });
+      return new Promise<boolean>(() => {});
+    };
+    try {
+      for (const sequence of [1, 2]) {
+        nativeSequence = sequence;
+        await session.verifyDelivery(term);
+        const check = session.verifyDelivery(term);
+        await flush();
+        expire();
+        await check;
+      }
+      expect(incidents.filter(row => row.event === "output_reattached").map(row => row.sequence)).toEqual([1, 2]);
+      expect(nativeStops).toBe(0);
+    } finally {
+      globalThis.setTimeout = originalTimeout;
+      attachOverride = null;
+      nativeSequence = null;
+      session.stop(term);
+    }
+  });
+
+  test("a transient channel replacement failure retries without stopping the agent", async () => {
+    const term = "retry-channel";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, "H:/project");
+    const originalNow = Date.now;
+    const now = Date.now();
+    nativeSequence = 1;
+    let attempts = 0;
+    attachOverride = async (_, sequence, channel) => {
+      expect(sequence).toBe(0);
+      if (++attempts === 1) throw new Error("temporary IPC error");
+      channel.onmessage?.({ kind: "sequenced", sequence: 1, frame: {
+        kind: "stdout", line: JSON.stringify({ type: "system", subtype: "init", session_id: "still-here" }),
+      } });
+      return true;
+    };
+    try {
+      await session.verifyDelivery(term);
+      await session.verifyDelivery(term);
+      await session.verifyDelivery(term);
+      expect(attempts).toBe(1);
+      Date.now = () => now + 5_000;
+      await session.verifyDelivery(term);
+      await session.verifyDelivery(term);
+      expect(attempts).toBe(2);
+      expect(session.get(term)?.sessionId).toBe("still-here");
+      expect(nativeStops).toBe(0);
+      expect(incidents.map(row => row.event)).toEqual(["output_stalled", "output_attach_failed", "output_reattached"]);
+      expect(JSON.stringify(incidents)).not.toContain("temporary IPC error");
+    } finally {
+      Date.now = originalNow;
+      attachOverride = null;
+      nativeSequence = null;
+      session.stop(term);
+    }
+  });
+
   test("a renderer error in one frame does not stop later frames", async () => {
     const termId = "frame-handler-error";
     const launch: AgentLaunch = { ...grokLaunch, agent: "claude", program: "claude" };
@@ -1445,6 +1543,34 @@ describe("Custom agent UI sessions", () => {
       kind: "notice", tone: "error", text: expect.stringContaining("could not display an agent update"),
     }));
     session.stop(termId);
+  });
+
+  test("restoring idle Codex history is neither listed nor saved as a new job", async () => {
+    const term = "old-idle-codex";
+    await session.start(term, codexLaunch, "H:/project");
+    await codexHandshake("old-thread");
+    session.flushRecovery();
+    const saved = structuredClone(workspaceRecovery.get(term)!.agent!);
+    session.stop(term);
+    await flush();
+    sent.length = 0;
+    await session.start(term, { ...saved.launch, resumeId: "old-thread" }, saved.cwd, { ...saved, sessionId: "old-thread" });
+    expect(session.get(term)?.status).toBe("starting");
+    expect(session.listedStatus(term)).toBe("idle");
+    await codexHandshake();
+    const resume = sent.map(rpc).findLast(message => message.method === "thread/resume");
+    expect(session.get(term)?.loadingHistory).toBe(true);
+    expect(session.listedStatus(term)).toBe("idle");
+    expect(session.readyForScheduledSend(term)).toBe(false);
+    session.flushRecovery();
+    expect(workspaceRecovery.get(term)?.agent?.activeWork).toBeUndefined();
+    feed({ id: resume?.id, result: { thread: {
+      id: "old-thread", status: { type: "active" },
+      turns: [{ id: "really-live", status: "inProgress", items: [] }],
+    } } });
+    await flush();
+    expect(session.listedStatus(term)).toBe("working");
+    session.stop(term);
   });
 
   test("renderer recovery preserves active Codex work and resumes without creating another thread", async () => {
@@ -1581,6 +1707,7 @@ describe("Custom agent UI sessions", () => {
   });
 
   beforeEach(() => {
+    incidents.length = 0;
     sent.length = 0;
     spawn = null;
     frameSink = null;

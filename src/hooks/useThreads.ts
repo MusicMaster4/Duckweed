@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useReducer } from "react";
 import * as agents from "../lib/agents/session";
 import { waitingForBackgroundWork } from "../lib/agents/activity";
-import { hasActiveSubagents } from "../lib/agents/subagents";
 import { leaves } from "../lib/layout";
 import * as terminals from "../lib/terminals";
 import { threadActivity } from "../lib/threadActivity";
@@ -36,8 +35,8 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
     const key = projectKey(tab.project?.path ?? "") + "\0" + title;
     const number = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, number);
-    const status = liveSession?.status === "idle" && hasActiveSubagents(liveSession.items) ? "working" :
-      liveSession?.status ?? (meta?.exited ? "exited" : working.has(term) || (meta?.busy && !meta.agent) ? "working" : "idle");
+    const status = agents.listedStatus(term) ?? savedSession?.status ??
+      (meta?.exited ? "exited" : working.has(term) || (meta?.busy && !meta.agent) ? "working" : "idle");
     const sleeping = !liveSession && (Boolean(savedSession) || !meta);
     return {
       term, leaf: node.id, tab, title: number > 1 ? `${title} (${number})` : title, project: tab.project?.path ?? "",

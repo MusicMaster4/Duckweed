@@ -1096,7 +1096,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     return null;
   }
 
-  function lastChildTurnStatus(turns: unknown[]): AgentStatus | null {
+  function lastTurnStatus(turns: unknown[]): AgentStatus | null {
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = asRecord(turns[index]);
       if (!turn) continue;
@@ -1232,26 +1232,21 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     thread: Record<string, unknown>,
     trustThreadStatus = false,
   ): string | null {
+    // The server knows whether this thread is loaded. A killed process can
+    // leave an unfinished turn in the rollout even after later turns finish.
+    const status = threadStatus(thread.status);
+    if (status === "idle" || status === "error" || threadIsUnloaded(thread.status)) return null;
     const explicit =
       asString(thread.currentTurnId) ??
       asString(thread.activeTurnId) ??
       asString(asRecord(thread.activeTurn)?.id);
-    if (explicit) return explicit;
-
-    const turns = asArray(thread.turns)
-      .map((turn) => asRecord(turn))
-      .filter((turn): turn is Record<string, unknown> => turn !== null);
-    for (let index = turns.length - 1; index >= 0; index -= 1) {
-      if (threadStatus(turns[index].status) === "working") {
-        return asString(turns[index].id);
-      }
-    }
-    // A persisted thread-level `active` bit can outlive the turn that set it.
-    // Never turn the last completed turn into an interrupt target just because
-    // that coarse status is stale.
-    return trustThreadStatus && threadStatus(thread.status) === "working"
-      ? asString(turns.at(-1)?.id)
-      : null;
+    const last = asRecord(asArray(thread.turns).at(-1));
+    const id = asString(last?.id);
+    const lastStatus = lastTurnStatus([last]);
+    if (explicit && explicit !== id) return explicit;
+    if (lastStatus === "idle" || lastStatus === "error") return null;
+    if (explicit || threadStatus(last?.status) === "working") return explicit ?? id;
+    return trustThreadStatus && status === "working" ? id : null;
   }
 
   function hydrateChild(
@@ -1306,7 +1301,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         }
         const rawThreadStatus = threadStatus(thread.status);
         const unloaded = threadIsUnloaded(thread.status);
-        const lastTurn = lastChildTurnStatus(turns);
+        const lastTurn = lastTurnStatus(turns);
         // The thread status comes from the running server, the turn list from
         // its rollout file. A thread that is idle or not loaded cannot own a
         // running turn, so a turn still recorded as in progress is stale.

@@ -4883,6 +4883,37 @@ describe("codex adapter", () => {
     expect(await steered).toBe(true);
   });
 
+  test.each(["idle", "notLoaded", "systemError"])("a %s server thread wins over an unfinished rollout", async (type) => {
+    const h = harness();
+    await h.handshake();
+    const resumed = h.adapter.resume?.("stale-rollout", h.ctx);
+    const call = h.sent.find(message => message.method === "thread/resume") as { id: number };
+    h.feed({ id: call.id, result: { thread: {
+      id: "stale-rollout", status: { type }, activeTurnId: "old",
+      turns: [{ id: "old", status: "inProgress", items: [] }],
+    } } });
+    expect(await resumed).toBe(true);
+    expect(h.state().status).toBe("idle");
+    h.adapter.interrupt(h.ctx);
+    expect(h.sent.some(message => message.method === "turn/interrupt")).toBe(false);
+  });
+
+  test("a finished latest turn supersedes an older in-progress row in paginated history", async () => {
+    const h = harness();
+    await h.handshake();
+    const resumed = h.adapter.resume?.("paged", h.ctx);
+    const call = h.sent.find(message => message.method === "thread/resume") as { id: number };
+    h.feed({ id: call.id, result: {
+      thread: { id: "paged", status: { type: "active" } },
+      initialTurnsPage: { data: [
+        { id: "new", status: "completed", items: [] },
+        { id: "old", status: "inProgress", items: [] },
+      ] },
+    } });
+    expect(await resumed).toBe(true);
+    expect(h.state().status).toBe("idle");
+  });
+
   test("ignores a stale active thread status when every stored turn is finished", async () => {
     const h = harness();
     await h.handshake();

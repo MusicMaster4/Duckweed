@@ -56,11 +56,21 @@ The native app records every WebView2 process failure before recovery in:
 
 `%LOCALAPPDATA%\dev.slop.duckweed\logs\crash-recovery.log`
 
-Each line is a JSON record with the WebView2 failure kind, reason, exit code,
-Duckweed version, active agent-session count, protocol frame count, protocol
-byte count, and the recovery action. The log does not contain prompts, replies,
-terminal output, file contents, tokens, or credentials. It rotates at 512 KB;
-the preceding file is kept as `crash-recovery.previous.log`.
+Each line is a JSON record. WebView2 failures include the reason, exit code,
+session count, protocol traffic and recovery action. A `ui_thread_stalled`
+event includes the current native command and a snapshot of agent activity.
+
+For a frozen conversation, search for the session ID or terminal ID. In a
+`write_probe`, compare `ticket` with `written`. An equal or higher `written`
+means the input reached the agent. If `latestTicket` matches the pending
+ticket, `writeStage` shows where it was waiting, such as `stdin_pipe` or
+`codex_socket`. Compare `sequence` and `nativeSequence` for missing output.
+`output_stalled` records a gap, followed by `output_reattached` on recovery
+or `output_attach_failed` if the channel could not be replaced.
+
+The log excludes prompts, replies, terminal output, file contents, tokens
+and credentials. It rotates at 512 KB and keeps the preceding file as
+`crash-recovery.previous.log`.
 
 Attach the relevant redacted line to a bug report. In particular,
 `"reason":"out_of_memory"` identifies a renderer memory failure rather than an

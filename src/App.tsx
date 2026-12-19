@@ -80,7 +80,6 @@ import * as checklist from "./lib/checklist";
 import * as powerWatch from "./lib/powerWatch";
 import type { BusyEntry } from "./lib/powerWatch";
 import { agentHasUnfinishedWork, waitingForBackgroundWork } from "./lib/agents/activity";
-import { hasActiveSubagents } from "./lib/agents/subagents";
 import { AGENTS, AGENT_IDS, agentPresentation } from "./lib/agents/catalog";
 import { warmClaudeSettings } from "./lib/agents/claudeSettings";
 import * as agentSessions from "./lib/agents/session";
@@ -1428,9 +1427,7 @@ export default function App() {
               busy: meta?.busy ?? false,
               pendingAgentTurn: terminals.hasPendingAgentTurn(node.term),
               structuredStatus: session?.authenticationRequired ? "waiting" :
-                session?.status === "idle" && hasActiveSubagents(session.items)
-                  ? "working"
-                  : (session?.status ?? null),
+                agentSessions.listedStatus(node.term) ?? session?.status ?? null,
             });
             const rawAgent = meta?.agent
               ? meta.agent.charAt(0).toUpperCase() + meta.agent.slice(1)
@@ -2049,7 +2046,10 @@ export default function App() {
       previousWaits = waits;
       setBackgroundWaits(prev =>
         prev.size === waits.size && [...prev].every(id => waits.has(id)) ? prev : waits);
-      const next = new Set(termIds.filter(isAgentWorking));
+      const next = new Set(termIds.filter(id => {
+        const status = agentSessions.listedStatus(id);
+        return status ? agentHasUnfinishedWork(status) : terminals.hasPendingAgentTurn(id);
+      }));
       setWorkingAgentTermIds((previous) => {
         if (
           previous.size === next.size &&

@@ -29,6 +29,7 @@ struct Record {
     /// Only synchronous commands stay here long enough to be seen.
     command: Option<String>,
     command_ms: Option<u64>,
+    agents: Option<serde_json::Value>,
 }
 
 /// Run one command dispatch, remembering its name while it is on the UI thread.
@@ -53,6 +54,7 @@ fn record(app: &AppHandle, log: &Option<PathBuf>, event: &'static str, stalled: 
         stalled_ms: stalled.as_millis() as u64,
         command_ms: running.as_ref().map(|(_, since)| since.elapsed().as_millis() as u64),
         command: running.map(|(name, _)| name),
+        agents: app.try_state::<crate::AgentProcManager>().map(|manager| manager.diagnostics(None)),
     };
     if let Err(error) = crate::append_crash_recovery_record(path, &record) {
         eprintln!("duckweed: could not record a UI thread stall: {error}");
