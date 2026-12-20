@@ -238,6 +238,7 @@ export const AgentComposer = memo(function AgentComposer({
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [fileDragging, setFileDragging] = useState(false);
 
+  const fastMode = session.serviceTier === "priority";
   const working = session.status === "working";
   const loadingHistory = session.loadingHistory === true;
   const ended = session.status === "exited" || session.status === "error";
@@ -961,7 +962,7 @@ export const AgentComposer = memo(function AgentComposer({
       data-tour="composer"
       className={[
         "agent-composer",
-        session.serviceTier === "priority" ? "is-fast" : "",
+        fastMode ? "is-fast" : "",
         fileDragging ? "is-file-drag" : "",
       ]
         .filter(Boolean)
@@ -1126,6 +1127,7 @@ export const AgentComposer = memo(function AgentComposer({
                       : `Message ${session.label}…`
             }
             aria-label={subagentCopy ? subagentCopy.ariaLabel : `Message ${session.label}`}
+            aria-description={fastMode ? "Fast Mode enabled" : undefined}
             disabled={Boolean(subagentCopy?.disabled)}
             onChange={(event) => {
               // Typing after a Ctrl+C clear discards that one-shot undo.

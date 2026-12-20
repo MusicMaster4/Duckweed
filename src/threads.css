@@ -348,6 +348,10 @@
   background: var(--composer-bg);
   padding: 8px;
 }
+.thread-view .agent-composer.is-fast {
+  /* Match the luminance of the default composer background. */
+  background: #281e33;
+}
 .thread-view .agent-composer-input, .thread-view .agent-composer-mirror { border: 0; }
 .thread-view .agent-composer-row { padding: 6px 1px 9px 9px; }
 .thread-view .agent-composer-stop { width: 29px; height: 29px; }
