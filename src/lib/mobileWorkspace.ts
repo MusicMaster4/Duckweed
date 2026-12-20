@@ -350,20 +350,10 @@ function terminalMetadataRefs(snapshot: MobileWorkspaceSnapshot): MobileTerminal
   return snapshot.projects.flatMap((project) => project.terminals);
 }
 
-function fitTextField(
-  serialized: string,
-  get: () => string | null,
-  set: (value: string) => void,
-  snapshot: MobileWorkspaceSnapshot,
-  budgetBytes: number,
-): string {
-  if (utf8ByteLength(serialized) <= budgetBytes) return serialized;
-  const value = get();
-  if (!value) return serialized;
-  const excess = utf8ByteLength(serialized) - budgetBytes;
-  const nextValue = truncateUtf8(value, Math.max(0, utf8ByteLength(value) - excess));
-  set(nextValue);
-  return JSON.stringify(snapshot);
+// Strings can expand when JSON escapes them. Account for the changed value
+// only, including its quotes. Never encode a large workspace once per message.
+function jsonBytes(value: unknown): number {
+  return utf8ByteLength(JSON.stringify(value));
 }
 
 /**
@@ -375,15 +365,14 @@ export function fitMobileWorkspaceSnapshot(
   snapshot: MobileWorkspaceSnapshot,
   budgetBytes = MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
 ): MobileWorkspaceSnapshot {
-  let serialized = JSON.stringify(snapshot);
-  let totalBytes = utf8ByteLength(serialized);
-  if (totalBytes <= budgetBytes) {
-    return snapshot;
-  }
+  let totalBytes = jsonBytes(snapshot);
+  if (totalBytes <= budgetBytes) return snapshot;
 
-  const remeasure = () => {
-    serialized = JSON.stringify(snapshot);
-    totalBytes = utf8ByteLength(serialized);
+  const fitText = (value: string | null | undefined, set: (text: string) => void) => {
+    if (!value || totalBytes <= budgetBytes) return;
+    const next = truncateUtf8(value, Math.max(0, utf8ByteLength(value) - (totalBytes - budgetBytes)));
+    totalBytes += jsonBytes(next) - jsonBytes(value);
+    set(next);
   };
 
   // Terminal output is a rolling tail and can be discarded from the front.
@@ -395,8 +384,13 @@ export function fitMobileWorkspaceSnapshot(
     const currentBytes = utf8ByteLength(output);
     const excess = totalBytes - budgetBytes;
     terminal.terminalOutput = truncateUtf8Tail(output, Math.max(0, currentBytes - excess));
-    if (!terminal.terminalOutput) delete terminal.terminalOutput;
-    remeasure();
+    totalBytes -= jsonBytes(output);
+    if (terminal.terminalOutput) {
+      totalBytes += jsonBytes(terminal.terminalOutput);
+    } else {
+      delete terminal.terminalOutput;
+      totalBytes -= ',"terminalOutput":'.length;
+    }
   }
 
   const terminals = terminalMetadataRefs(snapshot);
@@ -411,16 +405,15 @@ export function fitMobileWorkspaceSnapshot(
       if (totalBytes <= budgetBytes) break;
       if (terminal.experience?.focused) continue;
       if (terminal.activity.length > 0) {
-        totalBytes -= utf8ByteLength(JSON.stringify(terminal.activity));
+        totalBytes -= jsonBytes(terminal.activity) - 2; // [] remains
         terminal.activity = [];
       }
       if (totalBytes <= budgetBytes) break;
       while (terminal.commands.length > 3 && totalBytes > budgetBytes) {
         const popped = terminal.commands.pop();
-        if (popped) totalBytes -= utf8ByteLength(JSON.stringify(popped)) + 1;
+        if (popped) totalBytes -= jsonBytes(popped) + 1;
       }
     }
-    remeasure();
   }
 
   // Keep the selected model, even near the end of a large catalog.
@@ -434,10 +427,9 @@ export function fitMobileWorkspaceSnapshot(
       const current = models.findIndex(model => model.current);
       if (current >= minKeep) models.unshift(...models.splice(current, 1));
       while (models.length > minKeep && totalBytes > budgetBytes) {
-        totalBytes -= utf8ByteLength(JSON.stringify(models.pop())) + 1;
+        totalBytes -= jsonBytes(models.pop()) + 1;
       }
     }
-    remeasure();
   };
   trimModelOptions(80);
 
@@ -453,27 +445,26 @@ export function fitMobileWorkspaceSnapshot(
       while (experience.items.length > minKeep && totalBytes > budgetBytes) {
         const removed = experience.items.shift();
         if (removed) {
-          totalBytes -= utf8ByteLength(JSON.stringify(removed)) + 1;
-          if (typeof experience.startIndex === "number") experience.startIndex += 1;
+          totalBytes -= jsonBytes(removed) + 1;
+          if (typeof experience.startIndex === "number") {
+            const old = experience.startIndex++;
+            totalBytes += String(experience.startIndex).length - String(old).length;
+          }
         }
       }
-      if (totalBytes <= budgetBytes) remeasure();
     }
-    if (totalBytes > budgetBytes) remeasure();
   }
 
-  for (const ref of conversationRefs(snapshot)) {
-    if (totalBytes <= budgetBytes) break;
-    const currentBytes = utf8ByteLength(ref.message.text);
-    const excess = totalBytes - budgetBytes;
-    const nextText = truncateUtf8(ref.message.text, Math.max(0, currentBytes - excess));
-    ref.message.text = nextText;
-    if (!nextText) {
-      ref.terminal.conversation = ref.terminal.conversation.filter(
-        (message) => message !== ref.message,
-      );
+  const dropMessage = ({ terminal, message }: ConversationRef) => {
+    totalBytes -= jsonBytes(message) + Number(terminal.conversation.length > 1);
+    terminal.conversation = terminal.conversation.filter(item => item !== message);
+  };
+  if (totalBytes > budgetBytes) {
+    for (const ref of conversationRefs(snapshot)) {
+      if (totalBytes <= budgetBytes) break;
+      fitText(ref.message.text, text => { ref.message.text = text; });
+      if (!ref.message.text) dropMessage(ref);
     }
-    remeasure();
   }
 
   // Pending questions are part of the workspace envelope too. Preserve their
@@ -485,24 +476,11 @@ export function fitMobileWorkspaceSnapshot(
       if (!permission) continue;
       for (const question of permission.questions) {
         for (const option of question.options) {
-          serialized = fitTextField(
-            serialized,
-            () => option.preview,
-            (value) => { option.preview = value; },
-            snapshot,
-            budgetBytes,
-          );
-          serialized = fitTextField(
-            serialized,
-            () => option.description,
-            (value) => { option.description = value; },
-            snapshot,
-            budgetBytes,
-          );
+          fitText(option.preview, value => { option.preview = value; });
+          fitText(option.description, value => { option.description = value; });
         }
       }
     }
-    totalBytes = utf8ByteLength(serialized);
   }
 
   // Remaining agent activity and completion catalogs are reconstructable on the
@@ -514,13 +492,12 @@ export function fitMobileWorkspaceSnapshot(
       for (const terminal of byFocus) {
         if (terminal.activity.length > 0) {
           const removed = terminal.activity.shift();
-          if (removed) totalBytes -= utf8ByteLength(JSON.stringify(removed)) + 1;
+          if (removed) totalBytes -= jsonBytes(removed) + Number(terminal.activity.length > 0);
           changed = true;
         }
         if (totalBytes <= budgetBytes) break;
       }
     }
-    remeasure();
     changed = true;
     while (changed && totalBytes > budgetBytes) {
       changed = false;
@@ -528,13 +505,12 @@ export function fitMobileWorkspaceSnapshot(
         // /new, /model, and /effort were sorted to the front by the publisher.
         if (terminal.commands.length > 3) {
           const popped = terminal.commands.pop();
-          if (popped) totalBytes -= utf8ByteLength(JSON.stringify(popped)) + 1;
+          if (popped) totalBytes -= jsonBytes(popped) + 1;
           changed = true;
         }
         if (totalBytes <= budgetBytes) break;
       }
     }
-    remeasure();
   }
 
   trimModelOptions(1);
@@ -545,55 +521,21 @@ export function fitMobileWorkspaceSnapshot(
     for (const terminal of terminals) {
       const permission = terminal.permission;
       if (!permission) continue;
-      serialized = fitTextField(
-        serialized,
-        () => permission.detail,
-        (value) => { permission.detail = value; },
-        snapshot,
-        budgetBytes,
-      );
-      serialized = fitTextField(
-        serialized,
-        () => permission.command,
-        (value) => { permission.command = value; },
-        snapshot,
-        budgetBytes,
-      );
-      serialized = fitTextField(
-        serialized,
-        () => permission.title,
-        (value) => { permission.title = value; },
-        snapshot,
-        budgetBytes,
-      );
+      fitText(permission.detail, value => { permission.detail = value; });
+      fitText(permission.command, value => { permission.command = value; });
+      fitText(permission.title, value => { permission.title = value; });
       for (const question of permission.questions) {
-        serialized = fitTextField(
-          serialized,
-          () => question.question,
-          (value) => { question.question = value; },
-          snapshot,
-          budgetBytes,
-        );
-        serialized = fitTextField(
-          serialized,
-          () => question.header,
-          (value) => { question.header = value; },
-          snapshot,
-          budgetBytes,
-        );
+        fitText(question.question, value => { question.question = value; });
+        fitText(question.header, value => { question.header = value; });
       }
     }
-    totalBytes = utf8ByteLength(serialized);
   }
   // If unusually large project metadata remains, drop the oldest conversation
   // rows as a final safeguard. Normal snapshots fit in the first pass.
   if (totalBytes > budgetBytes) {
     for (const ref of conversationRefs(snapshot)) {
       if (totalBytes <= budgetBytes) break;
-      ref.terminal.conversation = ref.terminal.conversation.filter(
-        (message) => message !== ref.message,
-      );
-      remeasure();
+      dropMessage(ref);
     }
   }
 

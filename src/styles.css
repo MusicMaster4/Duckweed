@@ -6859,6 +6859,7 @@ body.is-dragging-prompt * {
   border-radius: 50%;
   background: currentColor;
   animation: agent-pulse 1.1s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes agent-pulse {
@@ -8164,6 +8165,7 @@ body.is-dragging-prompt * {
   border-radius: 50%;
   background: var(--agent-accent);
   animation: agent-side-question-pulse 1.15s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .agent-side-question-close {
@@ -8260,6 +8262,7 @@ body.is-dragging-prompt * {
   overflow: hidden;
   vertical-align: bottom;
   animation: agent-side-question-dots 1.25s steps(4, end) infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .agent-side-question-error {

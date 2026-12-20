@@ -144,6 +144,31 @@ describe("mobile workspace payload bounds", () => {
     );
   });
 
+  test("fits many escaped messages in a single workspace pass, including the final array entry", () => {
+    const projects: MobileWorkspaceSnapshot["projects"] = [{
+      id: "p", name: "Project", path: "/p", branch: null,
+      terminals: Array.from({ length: 94 }, (_, i) => ({
+        id: String(i), title: "Thread", shell: "sh", agent: "Codex", model: null,
+        status: "idle", mode: "conversation", unreadOnDesktop: false,
+        completionSeq: 0, commands: [], activity: [], permission: null, conversation: [],
+      })),
+    }];
+    const last = projects[0].terminals.at(-1)!;
+    last.conversation.push({ id: "keep", sentAt: 2, role: "assistant", text: "Keep this" });
+    const expected = JSON.stringify({ projects });
+    for (const terminal of projects[0].terminals) {
+      terminal.terminalOutput = "scrollback";
+      terminal.conversation.unshift({
+        id: "old", sentAt: 1, role: "user", text: "\\\"\u0000\ud83e\udd86".repeat(200),
+      });
+    }
+    let passes = 0;
+    const snapshot = { projects, toJSON() { passes++; return { projects }; } };
+    fitMobileWorkspaceSnapshot(snapshot, utf8ByteLength(expected));
+    expect(passes).toBe(1);
+    expect(JSON.stringify({ projects })).toBe(expected);
+  });
+
   test("trims old terminal scrollback before dropping its newest screen", () => {
     const snapshot: MobileWorkspaceSnapshot = {
       projects: [{
@@ -324,6 +349,17 @@ describe("mobile workspace payload bounds", () => {
     expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES);
     expect(bounded.projects[0].terminals[0].activity).toHaveLength(0);
     expect(bounded.projects[0].terminals[1].experience?.items).toHaveLength(10);
+
+    // Crossing 9 -> 10 costs one byte, so removing only one row cannot fit.
+    const focused = bounded.projects[0].terminals[1];
+    bounded.projects[0].terminals = [focused];
+    const experience = focused.experience!;
+    experience.startIndex = 9;
+    const oneRow = utf8ByteLength(JSON.stringify(experience.items[0])) + 1;
+    const budget = utf8ByteLength(JSON.stringify(bounded)) - oneRow;
+    fitMobileWorkspaceSnapshot(bounded, budget);
+    expect(experience.startIndex).toBe(11);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(budget);
   });
 });
 

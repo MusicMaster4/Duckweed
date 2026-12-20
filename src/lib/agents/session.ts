@@ -562,6 +562,14 @@ export function isHibernated(termId: string): boolean {
   return !sessions.has(termId) && Boolean(workspaceRecovery.get(termId)?.agent);
 }
 
+// Recovery replaces AgentRecovery objects on edits. Reusing the projection lets
+// mobile and the sidebar share one model catalog and one compact preview per
+// sleeping thread, without retaining closed threads.
+const suspendedViews = new WeakMap<AgentRecovery, {
+  state: AgentSessionState;
+  catalog: AgentModelChoice[] | undefined;
+}>();
+
 /**
  * Read-only projection of a suspended agent thread from its saved snapshot.
  * Used by sidebar rows, follow-ups, and mobile sync without spawning the CLI.
@@ -570,8 +578,11 @@ export function hibernatedState(termId: string): AgentSessionState | null {
   if (sessions.has(termId)) return null;
   const saved = workspaceRecovery.get(termId)?.agent;
   if (!saved) return null;
+  const catalog = cachedModelsByScope.get(preferenceScope(saved.launch));
+  const cached = suspendedViews.get(saved);
+  if (cached && cached.state.termId === termId && cached.catalog === catalog) return cached.state;
   const presentation = agentPresentation(saved.launch.agent, saved.launch.program);
-  return {
+  const state: AgentSessionState = {
     termId,
     agent: saved.launch.agent,
     program: saved.launch.program,
@@ -587,7 +598,7 @@ export function hibernatedState(termId: string): AgentSessionState | null {
     effort: saved.launch.effort,
     serviceTier: saved.serviceTier ?? saved.launch.serviceTier ?? null,
     accessMode: saved.launch.accessMode ?? "default",
-    models: cachedModelsByScope.get(preferenceScope(saved.launch)) ??
+    models: catalog ??
       fallbackModels(saved.launch.agent, saved.launch.program),
     sessionId: saved.sessionId,
     draftThreadId: saved.draftThreadId,
@@ -600,6 +611,8 @@ export function hibernatedState(termId: string): AgentSessionState | null {
     commands: fallbackCommands(saved.launch.agent, saved.launch.program),
     started: saved.items.length > 0,
   };
+  suspendedViews.set(saved, { state, catalog });
+  return state;
 }
 
 // The periodic scan and the pre-suspension scan can finish out of order.

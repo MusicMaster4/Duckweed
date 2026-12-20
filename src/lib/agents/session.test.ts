@@ -3114,7 +3114,12 @@ describe("Custom agent UI sessions", () => {
       expect(saved?.sessionId).toBe("claude-sess-42");
       expect(saved?.launch.resumeId).toBe("claude-sess-42");
       expect(saved?.items.some((item) => item.kind === "user" && item.text === "Fix the leak")).toBe(true);
-      expect(session.hibernatedState(termId)?.sessionId).toBe("claude-sess-42");
+      const sleeping = session.hibernatedState(termId);
+      expect(sleeping?.sessionId).toBe("claude-sess-42");
+      expect(session.hibernatedState(termId)).toBe(sleeping);
+      workspaceRecovery.update(termId, { agent: { ...saved!, draft: "Updated" } });
+      expect(session.hibernatedState(termId)).not.toBe(sleeping);
+      workspaceRecovery.update(termId, { agent: saved });
 
       // Reopening with the saved snapshot shows history immediately and spawns with --resume.
       await session.start(
