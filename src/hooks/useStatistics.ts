@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import * as sessions from "../lib/agents/session";
 import { findLeaf } from "../lib/layout";
 import { saveStatistics, statistics } from "../lib/statistics";
+import { reportedModel } from "../lib/statisticsSummary";
 import type { Tab } from "../lib/types";
 import { workspaceRecovery } from "../lib/workspaceRecovery";
 
@@ -9,9 +10,9 @@ export function threadModel(tab: Tab) {
   const term = findLeaf(tab.root, tab.activeLeaf)?.term;
   if (!term) return null;
   const live = sessions.get(term);
-  if (live) return live.model;
+  if (live) return reportedModel(live.model, live.agent);
   const saved = workspaceRecovery.get(term)?.agent;
-  return saved?.runtime?.state.model ?? saved?.launch.model ?? null;
+  return saved ? reportedModel(saved.runtime?.state.model ?? saved.launch.model, saved.launch.agent) : null;
 }
 
 function threadIds(tabs: Tab[]) {
@@ -20,6 +21,12 @@ function threadIds(tabs: Tab[]) {
 
 /** A restored thread is already open. Count a blank workspace once it gets a project. */
 export function useStatistics(tabs: Tab[]) {
+  // The existing event skips history replay. Persist with the focus clock.
+  useEffect(() => sessions.subscribeTurnStart(term => {
+    const session = sessions.get(term);
+    if (session) statistics().turn(reportedModel(session.model, session.agent));
+  }), []);
+
   const previous = useRef<Set<string> | null>(null);
   useEffect(() => {
     const store = statistics();
@@ -35,9 +42,9 @@ export function useStatistics(tabs: Tab[]) {
       store.resolveModel(tab.id, threadModel(tab));
       if (!store.awaitingModel(tab.id)) continue;
       const off = sessions.subscribe(term, () => {
-        const model = sessions.get(term)?.model;
-        if (!model) return;
-        store.resolveModel(tab.id, model);
+        const session = sessions.get(term);
+        if (!session?.model) return;
+        store.resolveModel(tab.id, reportedModel(session.model, session.agent));
         off();
         saveStatistics();
       });

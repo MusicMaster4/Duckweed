@@ -348,7 +348,7 @@ export function SettingsMenu({
     matches("about updates version stable beta command palette");
   const showStatistics = section === "Statistics" && !searching;
   const statisticsHit =
-    searching && matches("statistics usage activity threads daily models time focus");
+    searching && matches("statistics usage activity threads daily models labs time focus peak hour streak agent turns");
   const aiKeyHit = matches(
     "ai artificial intelligence openrouter api key token credential store save remove secret",
   );
@@ -473,9 +473,11 @@ export function SettingsMenu({
         onScroll={() => persistScroll()}
       >
         <div className={`settings-content-inner${showStatistics ? " is-wide" : ""}`}>
-          <header className="settings-content-header">
-            <h1>{visibleTitle}</h1>
-          </header>
+          {showStatistics ? <StatisticsPanel tabs={tabs} active={active} /> : (
+            <header className="settings-content-header">
+              <h1>{visibleTitle}</h1>
+            </header>
+          )}
 
           {statisticsHit && (
             <section className="settings-section">
@@ -490,14 +492,12 @@ export function SettingsMenu({
               >
                 <span className="settings-copy">
                   <strong>Thread activity</strong>
-                  <span>Threads opened each day, time in Duckweed, and models</span>
+                  <span>Threads, agent turns, models and focus hours</span>
                 </span>
                 <small className="settings-value">Open</small>
               </button>
             </section>
           )}
-
-          {showStatistics && <StatisticsPanel tabs={tabs} active={active} />}
 
           {projectsHit && (
             <section className="settings-section">
