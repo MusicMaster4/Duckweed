@@ -168,6 +168,17 @@ export function navigationOrder(tabs: Tab[], pinnedProjects: readonly string[] =
     tab => at.get(tab.id) ?? 0, pinnedProjects);
 }
 
+/**
+ * Phone order. Like the sidebar, projects and their threads go most recent
+ * first, but a pinned thread stays inside its project: the phone lists it
+ * first there instead of in a separate group.
+ */
+export function mobileThreadOrder(tabs: Tab[], pinnedProjects: readonly string[],
+  activity: (tab: Tab) => number): Tab[] {
+  const at = new Map(tabs.map(tab => [tab.id, activity(tab)]));
+  return recentFirst(tabs, tab => projectKey(tab.project?.path ?? ""), tab => at.get(tab.id) ?? 0, pinnedProjects);
+}
+
 export function threadGroups(rows: Thread[], query: string, filter: ThreadFilter, name?: (path: string) => string,
   backgroundInInbox = false) {
   const words = query.trim().toLowerCase().split(/\s+/);

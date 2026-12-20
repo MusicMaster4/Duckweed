@@ -2351,11 +2351,11 @@ class MainActivity : AppCompatActivity() {
             )
         }.toMutableList()
         val matchedCreateActionIds = creatingByTerminal.values.mapTo(mutableSetOf()) { it.id }
-        createActions
+        // The desktop lists threads newest first, so a thread still opening goes on top.
+        val opening = createActions
             .filterNot { it.id in matchedCreateActionIds }
-            .forEach { action ->
-                terminals += optimisticTerminalForCreate(project, action, action.label.orEmpty())
-            }
+            .map { action -> optimisticTerminalForCreate(project, action, action.label.orEmpty()) }
+        terminals.addAll(0, opening.asReversed())
         return project.copy(terminals = terminals)
     }
 

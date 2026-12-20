@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { continuationFrom, continuationPrompt, HANDOFFS, splitContinuation, assignProjectColors, flattenThreads, navigationOrder, recentFirst, threadTitle, handoffContext, inFilter, projectKey, promptTitle, threadGroups, type Thread } from "./threads";
+import { continuationFrom, continuationPrompt, HANDOFFS, splitContinuation, assignProjectColors, flattenThreads, mobileThreadOrder, navigationOrder, recentFirst, threadTitle, handoffContext, inFilter, projectKey, promptTitle, threadGroups, type Thread } from "./threads";
 import type { AgentItem } from "./agents/types";
 import { uid, uidTime } from "./layout";
 
@@ -154,6 +154,16 @@ describe("single-thread workspace", () => {
     expect(navigationOrder(tabs).map(t => t.title)).toEqual(["3", "0", "2", "1"]);
     expect(navigationOrder(tabs, ["/b/", "/closed"]).map(t => t.title)).toEqual(["3", "1", "0", "2"]);
     expect(tabs.map(t => t.title)).toEqual(["0", "1", "2", "3"]);
+  });
+
+  test("the phone gets the most recent project and thread first, with pinned threads kept in their project", () => {
+    const tabs = ["a", "b", "a", "b"].map((name, i) => ({
+      ...row(String(i), name).tab, pinned: i === 0, project: { name, path: "/" + name, is_git: false, branch: null },
+    }));
+    const activity = new Map([["0", 1], ["1", 5], ["2", 3], ["3", 2]]);
+    const at = (tab: { title: string }) => activity.get(tab.title) ?? 0;
+    expect(mobileThreadOrder(tabs, [], at).map(t => t.title)).toEqual(["1", "3", "2", "0"]);
+    expect(mobileThreadOrder(tabs, ["/a"], at).map(t => t.title)).toEqual(["2", "0", "1", "3"]);
   });
 
   test("the most recent project and thread lead, below pinned threads and projects", () => {

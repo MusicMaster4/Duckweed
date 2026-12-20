@@ -1,6 +1,6 @@
 # Mobile experience
 
-The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Pinned projects and threads appear first within their lists. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
+The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Like the desktop, pinned projects come first, then the most recently used project, and inside each project pinned threads come first, then the newest thread. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
 
 ## Shared agent interface
 

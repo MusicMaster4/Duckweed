@@ -52,7 +52,7 @@ import { parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./lib/ag
 import { ThreadIcon } from "./components/ThreadIcon";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
-import { continuationFrom, continuationPrompt, flattenThreads, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import { continuationFrom, continuationPrompt, flattenThreads, mobileThreadOrder, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
 import { tabActivity } from "./lib/threadActivity";
 import "./threads.css";
 import { ChangesPanel } from "./components/ChangesPanel";
@@ -676,8 +676,8 @@ export default function App() {
       available: status && status !== "available" ? false : undefined,
     };
   }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
-  const mobileView = useRef({ mobileInfo, projectPaths, reviews, backgroundWaitInInbox, inboxReviewMinutes });
-  mobileView.current = { mobileInfo, projectPaths, reviews, backgroundWaitInInbox, inboxReviewMinutes };
+  const mobileView = useRef({ mobileInfo, projectPaths, projectPins, reviews, backgroundWaitInInbox, inboxReviewMinutes });
+  mobileView.current = { mobileInfo, projectPaths, projectPins, reviews, backgroundWaitInInbox, inboxReviewMinutes };
   const toggleProjectPin = useCallback((path: string) => {
     const key = projectKey(path);
     setProjectPins(prev => prev.some(item => projectKey(item) === key)
@@ -1426,7 +1426,9 @@ export default function App() {
       const snapshot = {
         usageLimits,
         rejectedCommands: rejectedCommands.current.length ? rejectedCommands.current : undefined,
-        projects: mobileProjects(tabsRef.current.map((tab) => ({
+        // Same order as the desktop sidebar: pinned projects, then the most
+        // recently used project first, and its newest thread first.
+        projects: mobileProjects(mobileThreadOrder(tabsRef.current, mobileView.current.projectPins, tabActivity).map((tab) => ({
           id: mobileProjectId(tab),
           path: tab.project?.path ?? "",
           branch: tab.project?.branch ?? null,

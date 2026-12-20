@@ -5231,6 +5231,14 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // inside it; neither is guaranteed, so take whichever is there.
         const model = asString(result.model) ?? asString(thread.model);
         if (model) currentModel = model;
+        // A startup resume never ran thread/start, so this is the first time
+        // the provider is known. CLIProxy shapes the catalog, so reread it.
+        const provider = asString(result.modelProvider) ?? asString(thread.modelProvider);
+        if (provider && provider !== modelProvider) {
+          modelProvider = provider;
+          if (loadingCatalog === accountGeneration) catalogChanged = true;
+          else void refreshModels(ctx);
+        }
         currentServiceTier = asString(result.serviceTier);
         ctx.emit({
           type: "session",
