@@ -169,20 +169,17 @@ import {
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
+  mobileRecentMessages,
   mobileInboxMembership,
   mobileInboxReview,
   mobileTerminalStatus,
-  mobileUsageLimits,
   truncateUtf8,
   truncateUtf8Tail,
   utf8ByteLength,
 } from "./lib/mobileWorkspace";
 import * as terminals from "./lib/terminals";
-import {
-  cachedUsage,
-  loadSettings as loadUsageSettings,
-  prefetchUsage,
-} from "./lib/usage";
+import { useStatistics } from "./hooks/useStatistics";
+import { saveStatistics } from "./lib/statistics";
 import type {
   EditorReveal,
   ProjectInfo,
@@ -402,6 +399,7 @@ export default function App() {
   const backgroundExitRequestedRef = useRef(false);
 
   const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
+  useStatistics(tabs);
   const [activeTabId, setActiveTabId] = useState(initial.activeTabId);
   const [recents, setRecents] = useState<string[]>(initial.recents);
   const [shells, setShells] = useState<ShellInfo[]>([]);
@@ -519,7 +517,7 @@ export default function App() {
     () => new Set(),
   );
   const [highlightedAgentTermId, setHighlightedAgentTermId] = useState<string | null>(null);
-  const [openAgentCount, setOpenAgentCount] = useState(0);
+
   const [scheduledSends, setScheduledSends] = useState<Map<string, ScheduledSend>>(
     () => {
       const terms = new Set(initial.tabs.flatMap(tab => leaves(tab.root).map(node => node.term)));
@@ -1400,8 +1398,6 @@ export default function App() {
     let publishQueued = false;
     let urgentPublishQueued = false;
     let publishDelay = 140;
-    const usageDays = loadUsageSettings().days;
-    let usageLimits = mobileUsageLimits(cachedUsage(usageDays)?.quotas ?? []);
     let hasPairedDevice = mobileHasPairedRef.current;
 
     const publish = (urgent = false) => {
@@ -1424,7 +1420,6 @@ export default function App() {
       }>();
 
       const snapshot = {
-        usageLimits,
         rejectedCommands: rejectedCommands.current.length ? rejectedCommands.current : undefined,
         // Same order as the desktop sidebar: pinned projects, then the most
         // recently used project first, and its newest thread first.
@@ -1453,39 +1448,10 @@ export default function App() {
             const rawAgent = meta?.agent
               ? meta.agent.charAt(0).toUpperCase() + meta.agent.slice(1)
               : null;
-            const conversationSource: Array<{
-              id: string;
-              sentAt: number;
-              role: "user" | "assistant";
-              rawText: string;
-              streaming?: boolean;
-            }> = [];
-            for (const item of session?.items ?? []) {
-              if (item.kind === "user") {
-                conversationSource.push({
-                  id: item.id,
-                  sentAt: item.at,
-                  role: "user",
-                  rawText: item.text,
-                });
-              } else if (item.kind === "assistant") {
-                conversationSource.push({
-                  id: item.id,
-                  sentAt: item.at,
-                  role: "assistant",
-                  rawText: item.text,
-                  streaming: item.streaming,
-                });
-              }
-            }
-            // Unfocused structured panes only need a compact preview + latest
-            // assistant completion for unread/list cards; full history lives in `experience`.
+            // Only project the messages that can fit in the phone preview.
             const maxConversationText = isFocused || !session ? 4_000 : 600;
-            const recentConversation = isFocused || !session
-              ? conversationSource.slice(-6)
-              : conversationSource.slice(-2);
-            const conversation = recentConversation.map((item) => {
-              const rawText = item.rawText.trim();
+            const conversation = mobileRecentMessages(session?.items ?? [], isFocused ? 6 : 2).map((item) => {
+              const rawText = item.text.trim();
               const text = truncateUtf8(
                 rawText,
                 Math.min(maxConversationText, remainingConversationBytes),
@@ -1496,10 +1462,10 @@ export default function App() {
               );
               return {
                 id: item.id,
-                sentAt: item.sentAt,
-                role: item.role,
+                sentAt: item.at,
+                role: item.kind,
                 text,
-                streaming: item.streaming || undefined,
+                streaming: item.kind === "assistant" && item.streaming || undefined,
               };
             }).filter((item) => item.text.length > 0);
             const experienceBudget = isFocused
@@ -1672,15 +1638,6 @@ export default function App() {
       if (timer) return;
       timer = window.setTimeout(publish, delay);
     };
-    const refreshUsageLimits = (maxAgeMs = 60_000) => {
-      void prefetchUsage(usageDays, maxAgeMs).then((snapshot) => {
-        if (stopped) return;
-        usageLimits = mobileUsageLimits(snapshot.quotas);
-        schedule();
-      }).catch((error) => {
-        if (!stopped) console.error("mobile usage limits sync", error);
-      });
-    };
     const offAgents = agentSessions.subscribeAll(() => {
       schedule(250);
     });
@@ -1699,28 +1656,14 @@ export default function App() {
       mobileWorkspaceSnapshotRef.current = "";
       mobileHasPairedRef.current = true;
       hasPairedDevice = true;
-      refreshUsageLimits();
-      publish(true);
-    };
-    const workspaceRefreshed = () => {
-      mobileWorkspaceSnapshotRef.current = "";
-      mobileHasPairedRef.current = true;
-      hasPairedDevice = true;
-      publish(true);
-    };
-    const refreshed = () => {
-      mobileWorkspaceSnapshotRef.current = "";
-      mobileHasPairedRef.current = true;
-      hasPairedDevice = true;
-      refreshUsageLimits(0);
       publish(true);
     };
     const retry = () => schedule(1_000);
     const read = () => publish(true);
     window.addEventListener("duckweed:mobile-read", read);
     window.addEventListener("duckweed:mobile-paired", paired);
-    window.addEventListener("duckweed:mobile-refresh", refreshed);
-    window.addEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
+    window.addEventListener("duckweed:mobile-refresh", paired);
+    window.addEventListener("duckweed:mobile-workspace-refresh", paired);
     window.addEventListener("duckweed:mobile-sync-retry", retry);
     // Turn completion is a data synchronization boundary. Send the settled
     // state directly from the protocol event, even when browser timers and
@@ -1749,29 +1692,22 @@ export default function App() {
         mobileWorkspaceSnapshotRef.current = "";
       }
     });
-    // Keep phone meters on the same live provider reading as the desktop Usage
-    // panel, not the snapshot from when the pairing was first opened.
-    const usagePoll = window.setInterval(() => {
-      if (hasPairedDevice) refreshUsageLimits(0);
-    }, 60_000);
     void mobileStatus().then((status) => {
       if (stopped || status.devices.length === 0) return;
       mobileHasPairedRef.current = true;
       mobileAllGzipRef.current = status.devices.every((device) => Boolean(device.supportsGzip));
       hasPairedDevice = true;
-      refreshUsageLimits();
       schedule(50);
     }).catch((error) => {
-      if (!stopped) console.error("mobile usage limits status", error);
+      if (!stopped) console.error("mobile pairing status", error);
     });
     if (hasPairedDevice) publish(true);
     return () => {
       stopped = true;
       if (timer) window.clearTimeout(timer);
-      window.clearInterval(usagePoll);
       window.removeEventListener("duckweed:mobile-paired", paired);
-      window.removeEventListener("duckweed:mobile-refresh", refreshed);
-      window.removeEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
+      window.removeEventListener("duckweed:mobile-refresh", paired);
+      window.removeEventListener("duckweed:mobile-workspace-refresh", paired);
       window.removeEventListener("duckweed:mobile-sync-retry", retry);
       window.removeEventListener("duckweed:mobile-read", read);
       offTurnEnds();
@@ -2060,10 +1996,6 @@ export default function App() {
     // the settle window re-runs it and must not drop a pending release.
     const settles = backgroundSettleTimers.current;
     const syncWorkingAgents = () => {
-      const openCount = termIds.filter((termId) => {
-        const meta = terminals.getMeta(termId);
-        return agentSessions.isActive(termId) || meta?.agent != null || meta?.agentUi != null;
-      }).length;
       const waits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
       // A wait can end without a new turn, so the agent never reports another
       // completion. Release sends scheduled on it once it stays idle.
@@ -2117,7 +2049,6 @@ export default function App() {
         }
         return next;
       });
-      setOpenAgentCount((previous) => (previous === openCount ? previous : openCount));
     };
 
     syncWorkingAgents();
@@ -2711,12 +2642,6 @@ export default function App() {
   const openSettings = useCallback(() => {
     navigationVersion.current++;
     terminals.clearAllBlockSelections();
-    // Warm Usage only when Settings is actually entered. The frontend cache
-    // coalesces repeated clicks and keeps quick reopenings from touching disk
-    // or provider endpoints again; leaving Settings open starts no polling.
-    void prefetchUsage(loadUsageSettings().days, 60_000).catch(() => {
-      // The Usage panel owns the visible retry/error state.
-    });
     setSettingsActive(true);
   }, []);
 
@@ -3464,6 +3389,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
+        saveStatistics();
         saveWorkspaceRef.current();
         agentSessions.flushRecovery();
         await flushDurableStorage();
@@ -4396,7 +4322,7 @@ export default function App() {
                 wellbeingEnabled={dailyUsage.state.enabled}
                 dailyLimitMinutes={dailyUsage.state.limitMinutes}
                 dailyUsedMs={dailyUsage.state.usedMs}
-                openAgentCount={openAgentCount}
+                tabs={tabs}
                 customAgentUi={customAgentUi}
                 agentFollowupMode={agentFollowupMode}
                 advanceAfterSend={advanceAfterSend}

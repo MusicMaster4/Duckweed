@@ -1,7 +1,6 @@
 import type {
   MobileConversationSnapshot,
   MobileTerminalSnapshot,
-  MobileUsageQuotaSnapshot,
   MobileWorkspaceSnapshot,
 } from "./ipc";
 import type { AgentStatus } from "./agents/types";
@@ -9,7 +8,6 @@ import { agentModelMenu, type AgentModelCatalog } from "./agentModelMenu";
 import type { MobileSlashCommandSnapshot } from "./ipc";
 import type { AgentItem } from "./agents/types";
 import type { MobileAgentActivitySnapshot } from "./ipc";
-import type { Quota } from "./usage";
 
 // The relay accepts up to 320,000 base64url ciphertext characters. Keeping the
 // serialized workspace below this smaller budget leaves room for AES-GCM,
@@ -132,26 +130,14 @@ export interface MobileTerminalActivity {
   structuredStatus: AgentStatus | null;
 }
 
-/** Keep the phone payload focused on limits a provider actually reported. */
-export function mobileUsageLimits(quotas: readonly Quota[]): MobileUsageQuotaSnapshot[] {
-  return quotas
-    .filter((quota) => quota.source === "reported" && quota.limits.length > 0)
-    .map((quota) => ({
-      agent: quota.agent,
-      label: quota.label,
-      plan: quota.plan,
-      limits: quota.limits.map((limit) => ({
-        id: limit.id,
-        label: limit.label,
-        percent: Math.max(0, Math.min(100, limit.percent)),
-        resetsAt: limit.resets_at,
-        usageHoursLeft: limit.forecast?.usage_hours_left ?? null,
-        perHour: limit.forecast?.per_hour ?? null,
-        projectedPercent: limit.forecast?.projected_percent ?? null,
-        runsOutAt: limit.forecast?.runs_out_at ?? null,
-        basis: limit.forecast?.basis ?? null,
-      })),
-    }));
+/** Work backwards so a busy thread does not allocate its whole conversation every tick. */
+export function mobileRecentMessages(items: readonly AgentItem[], limit: number) {
+  const tail: Extract<AgentItem, { kind: "user" | "assistant" }>[] = [];
+  for (let i = items.length - 1; i >= 0 && tail.length < limit; i--) {
+    const item = items[i];
+    if (item.kind === "user" || item.kind === "assistant") tail.push(item);
+  }
+  return tail.reverse();
 }
 
 /** Rebuild the compact unified diff used when a provider sent before/after text. */
@@ -263,8 +249,17 @@ export function mobileAgentActivity(
   const cachedByLimit = mobileActivityCache.get(items);
   const cached = cachedByLimit?.get(boundedLimit);
   if (cached) return cached.slice();
+  if (!boundedLimit) return [];
   const activity: MobileAgentActivitySnapshot[] = [];
-  for (const item of items) {
+  // Older rows only matter if the latest plan is outside the preview.
+  let foundPlan = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (activity.length >= boundedLimit) {
+      if (foundPlan) break;
+      if (item.kind !== "plan") continue;
+      activity.pop();
+    }
     if (item.kind === "thinking") {
       const text = item.text.trim();
       if (text) {
@@ -301,6 +296,7 @@ export function mobileAgentActivity(
               : "done",
       });
     } else if (item.kind === "plan") {
+      foundPlan = true;
       const steps = item.steps.map((step) => ({
         text: truncateUtf8(step.text.trim(), 320),
         status: step.status,
@@ -321,22 +317,7 @@ export function mobileAgentActivity(
       });
     }
   }
-  const bounded = activity.slice(-boundedLimit);
-  let latestPlan: MobileAgentActivitySnapshot | undefined;
-  for (let index = activity.length - 1; index >= 0; index -= 1) {
-    if (activity[index].kind === "plan") {
-      latestPlan = activity[index];
-      break;
-    }
-  }
-  if (
-    boundedLimit > 0 &&
-    latestPlan &&
-    !bounded.some((item) => item.id === latestPlan.id)
-  ) {
-    bounded.shift();
-    bounded.unshift(latestPlan);
-  }
+  const bounded = activity.reverse();
   let map = cachedByLimit;
   if (!map) {
     map = new Map();

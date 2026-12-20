@@ -319,7 +319,12 @@ function checkpoint(session: Session): void {
 export function flushRecovery(): void {
   for (const session of sessions.values()) {
     flushStreamEvents(session);
-    checkpoint(session);
+    // Every notification and sequenced frame queues a checkpoint. Immediate
+    // edits already updated the recovery store. A focus change must not turn
+    // unchanged sessions into dirty panes and serialize all their transcripts.
+    if (recoveryTimers.has(session.termId) || !workspaceRecovery.get(session.termId)?.agent) {
+      checkpoint(session);
+    }
   }
   // Also flush shell drafts and schedules when there are no agent sessions.
   workspaceRecovery.flush();

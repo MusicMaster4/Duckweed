@@ -2369,7 +2369,9 @@ class MainActivity : AppCompatActivity() {
         }
         lastUsageLimitsSignature = signature
         usageLimitsContent.removeAllViews()
-        usageLimitsEmpty.visibility = if (quotas.isEmpty()) View.VISIBLE else View.GONE
+        // Only legacy desktops still send provider limits.
+        findViewById<View>(R.id.legacy_usage_limits).visibility = if (quotas.isEmpty()) View.GONE else View.VISIBLE
+        usageLimitsEmpty.visibility = View.GONE
         if (quotas.isEmpty()) return
         quotas.forEachIndexed { quotaIndex, quota ->
             val card = LinearLayout(this).apply {

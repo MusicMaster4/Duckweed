@@ -28,7 +28,7 @@ account is required.
   Index descriptions, search vectors and other indexing metadata stay off the
   mobile relay.
 - The paired phone can display recent messages, live assistant and tool
-  activity, approvals, terminal output and usage limits. Opening a thread
+  activity, approvals and terminal output. Opening a thread
   requests its detailed conversation and available agent controls.
 - Replies and terminal commands are encrypted on the phone with the same paired
   secret. The relay stores only their opaque ciphertext until the desktop polls,

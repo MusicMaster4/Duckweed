@@ -32,14 +32,15 @@ mod shells;
 mod sound;
 mod terminal_shell_integration;
 mod ui_watch;
-mod usage;
 mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
+#[cfg(not(debug_assertions))]
+use tauri::Emitter;
+use tauri::{ipc::Channel, AppHandle, Manager, State};
 
 use agent_activity::AgentActivityManager;
 use agent_proc::{
@@ -55,7 +56,6 @@ use project::ProjectInfo;
 use pty::{PtyManager, SpawnResult};
 use shells::ShellInfo;
 use sound::SoundPlayer;
-use usage::{pricing, Query, Snapshot, UsageState};
 use watch::ProjectWatchManager;
 
 #[derive(Default)]
@@ -170,7 +170,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
-    "duckweed:usage:v1",
+    "duckweed:statistics:v1",
     // Ghost-text unlearning table — must match frontend DURABLE_KEYS or restore
     // aborts when seeding WebView feedback into app-data and never reaches history.
     "duckweed:suggest-feedback:v1",
@@ -264,10 +264,11 @@ const STATE_KEY: &str = "duckweed:state:v1";
 /// whole snapshot: a second window (or a dev build next to the installed app)
 /// sharing them would replace the other's threads and scheduled messages with
 /// its own stale copy.
-const WORKSPACE_KEYS: [&str; 4] = [
+const WORKSPACE_KEYS: [&str; 5] = [
     STATE_KEY,
     RECOVERY_KEY,
     "duckweed:inbox:v1",
+    "duckweed:statistics:v1",
     // Checklists are filed under tab ids and pruned to the open tabs.
     "duckweed:checklist:v1",
 ];
@@ -1082,41 +1083,6 @@ fn home_path() -> PathBuf {
     PathBuf::from(home_dir())
 }
 
-/// Where the usage index and the user's price overrides live.
-fn usage_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("duckweed"));
-    (
-        base.join("usage-index.json"),
-        base.join("usage-pricing.json"),
-    )
-}
-
-/// Token and cost totals across every installed coding agent.
-///
-/// The first call builds the index and can take a while — it reads every
-/// transcript on disk — so progress arrives on the `usage:progress` event.
-/// Later calls only re-read files that changed.
-#[tauri::command]
-async fn usage_scan(
-    app: AppHandle,
-    state: State<'_, UsageState>,
-    query: Query,
-) -> Result<Snapshot, String> {
-    let (index_path, pricing_path) = usage_paths(&app);
-    let state = state.inner().clone();
-    blocking(move || {
-        let overrides = pricing::load_overrides(&pricing_path);
-        let emit = |done: u32, total: u32| {
-            let _ = app.emit("usage:progress", (done, total));
-        };
-        usage::scan(&home_path(), &index_path, &overrides, &state, &query, &emit)
-    })
-    .await
-}
-
 /// The page's answer to a ping from the interface watch. Reaching this at
 /// all is the signal: the page ran a task and its IPC still works.
 #[tauri::command]
@@ -1748,7 +1714,6 @@ fn main() {
         .manage(agent_processes.clone())
         .manage(PortManager::default())
         .manage(ProjectWatchManager::default())
-        .manage(UsageState::default())
         .manage(DurableSettings::default())
         .manage(WorkspaceSlot::default())
         .manage(DiscordPresence::start(agent_processes))
@@ -1793,7 +1758,6 @@ fn main() {
             openrouter::openrouter_key_present,
             openrouter::openrouter_complete,
             project_embeddings::project_embed,
-            usage::project_usage,
             list_dir,
             workspace_paths,
             project_search,
@@ -1862,7 +1826,6 @@ fn main() {
             shell_integration_status,
             shell_integration_set,
             watch_project,
-            usage_scan,
             settings_load,
             settings_save,
             recovery_save,
@@ -1975,7 +1938,7 @@ mod tests {
         ]);
         write_settings_map(&path, &legacy).unwrap();
 
-        save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
+        save_setting_at(&path, "duckweed:wellbeing:v1".into(), "{}".into(), false).unwrap();
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
         assert_eq!(recovery(&load_settings_at(&path)), serde_json::json!({"a":{}}));
 
@@ -1983,7 +1946,7 @@ mod tests {
         let loaded = load_settings_at(&path);
         assert_eq!(recovery(&loaded), serde_json::json!({}));
         assert_eq!(loaded["duckweed:state:v1"], r#"{"tabs":1}"#);
-        assert_eq!(loaded["duckweed:usage:v1"], "{}");
+        assert_eq!(loaded["duckweed:wellbeing:v1"], "{}");
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
 
         // The single file of earlier versions is still read when it is all there is.
@@ -2012,7 +1975,7 @@ mod tests {
         let state = r#"{"version":1,"fontSize":16,"tabs":[{"id":"a"}],"activeTabIndex":0}"#;
         save_setting_at(&path, STATE_KEY.into(), state.into(), false).unwrap();
         save_setting_at(&path, RECOVERY_KEY.into(), r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#.into(), false).unwrap();
-        save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
+        save_setting_at(&path, "duckweed:wellbeing:v1".into(), "{}".into(), false).unwrap();
 
         // The second window starts with preferences, not the first window's threads.
         let second = load_settings_for(&path, 1);
@@ -2020,20 +1983,20 @@ mod tests {
         let seeded: serde_json::Value = serde_json::from_str(&second[STATE_KEY]).unwrap();
         assert_eq!(seeded["fontSize"], 16);
         assert_eq!(seeded["tabs"], serde_json::json!([]));
-        assert_eq!(second["duckweed:usage:v1"], "{}");
+        assert_eq!(second["duckweed:wellbeing:v1"], "{}");
 
         // Its workspace saves land in its own slot; shared preferences do not.
         for (key, value) in [
             (STATE_KEY, r#"{"version":1,"tabs":[{"id":"b"}]}"#),
             (RECOVERY_KEY, r#"{"version":1,"panes":{"b":{}}}"#),
-            ("duckweed:usage:v1", r#"{"shared":true}"#),
+            ("duckweed:wellbeing:v1", r#"{"shared":true}"#),
         ] {
             save_setting_at(&settings_path_for(&path, 1, key), key.into(), value.into(), false).unwrap();
         }
         let first = load_settings_for(&path, 0);
         assert_eq!(first[STATE_KEY], state);
         assert_eq!(recovery(&first), serde_json::json!({"a":{"timedMessages":[1]}}));
-        assert_eq!(first["duckweed:usage:v1"], r#"{"shared":true}"#);
+        assert_eq!(first["duckweed:wellbeing:v1"], r#"{"shared":true}"#);
         let second = load_settings_for(&path, 1);
         assert_eq!(second[STATE_KEY], r#"{"version":1,"tabs":[{"id":"b"}]}"#);
         assert_eq!(recovery(&second), serde_json::json!({"b":{}}));

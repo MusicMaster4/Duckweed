@@ -11,7 +11,7 @@ export const DURABLE_KEYS = [
   "duckweed:state:v1",
   "duckweed:workspace-recovery:v1",
   "duckweed:inbox:v1",
-  "duckweed:usage:v1",
+  "duckweed:statistics:v1",
   "duckweed:suggest-feedback:v1",
   // Per-tab checklists. These are the user's own notes rather than app state,
   // so an update that changes the WebView origin must not lose them.
@@ -46,6 +46,7 @@ const WORKSPACE_KEYS = new Set<string>([
   "duckweed:inbox:v1",
   "duckweed:checklist:v1",
   "duckweed:thread-activity:v1",
+  "duckweed:statistics:v1",
 ]);
 
 let workspaceSlot = 0;
@@ -163,7 +164,7 @@ export async function restoreDurableStorage(): Promise<void> {
       if (typeof nativeValue === "string") {
         // A crash can interrupt the native mirror after the synchronous save.
         // Keep the newer checkpoint instead of replacing it with an older one.
-        if ((key === "duckweed:state:v1" || key === "duckweed:workspace-recovery:v1" || key === "duckweed:inbox:v1") &&
+        if ((key === "duckweed:state:v1" || key === "duckweed:workspace-recovery:v1" || key === "duckweed:inbox:v1" || key === "duckweed:statistics:v1") &&
             existing && checkpointTime(existing) > checkpointTime(nativeValue)) {
           await invoke("settings_save", { key, value: existing });
         } else if (key === "duckweed:workspace-recovery:v1" && nativeValue.length > LOCAL_SNAPSHOT_MAX_LENGTH) {

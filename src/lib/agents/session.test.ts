@@ -210,6 +210,24 @@ const session = await import("./session");
 const { workspaceRecovery, RECOVERY_KEY, parseRecovery } = await import("../workspaceRecovery");
 
 describe("Custom agent UI sessions", () => {
+  test("repeated focus changes preserve clean snapshots and still save later edits", async () => {
+    const term = "clean-checkpoint";
+    try {
+      await session.start(term, grokLaunch, "H:/project");
+      await handshake();
+      session.flushRecovery();
+      const saved = workspaceRecovery.get(term)?.agent;
+      expect(saved).toBeTruthy();
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent).toBe(saved);
+      session.setDraft(term, "still here");
+      session.flushRecovery();
+      expect(workspaceRecovery.get(term)?.agent?.draft).toBe("still here");
+    } finally {
+      session.stop(term);
+    }
+  });
+
   test("a provider switch keeps text, attachments and editable context local until submission", async () => {
     const term = "switch-provider";
     const continuation = { label: "Claude Code", text: "Request\nPrevious task" };

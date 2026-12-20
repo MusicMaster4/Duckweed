@@ -43,7 +43,7 @@ open. A read result stays for 30 minutes after you leave. Reply to move to
 the next item right away.
 
 To find a folder again, search **Projects** by name or purpose. Right-click
-a folder to see its description and local usage. **Settings > Projects**
+a folder to see its description and open thread count. **Settings > Projects**
 controls background descriptions, which use your agent quota by default.
 Optional multilingual semantic search uses an OpenRouter key and may incur
 charges. [See what data is sent](../README.md#project-search-and-privacy).
@@ -65,8 +65,7 @@ configuration.
 
 If an agent opens as a normal terminal instead, first run its command outside
 Duckweed. Then check that the custom agent interface is enabled in the command
-palette. The [agent usage section](../README.md#agent-usage) lists the tools
-Duckweed can scan locally even when it does not provide a custom interface.
+palette. See [Statistics](../README.md#statistics) for focused time and daily thread counts.
 
 ## Next step
 

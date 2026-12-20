@@ -7,7 +7,7 @@ import {
   mobileInboxMembership,
   mobileInboxReview,
   mobileTerminalStatus,
-  mobileUsageLimits,
+  mobileRecentMessages,
   mobileSlashCommands,
   truncateUtf8,
   truncateUtf8Tail,
@@ -327,65 +327,20 @@ describe("mobile workspace payload bounds", () => {
   });
 });
 
-describe("mobile usage limits", () => {
-  test("keeps reported windows and only the fields needed by Settings", () => {
-    const limits = mobileUsageLimits([
-      {
-        agent: "codex",
-        label: "Codex",
-        source: "reported",
-        plan: "pro",
-        message: null,
-        limits: [{
-          id: "weekly",
-          label: "7-day limit",
-          used: 142,
-          limit: null,
-          percent: 142,
-          unit: "percent",
-          resets_at: 1_800_000_000_000,
-          window_ms: 7 * 24 * 60 * 60 * 1000,
-          forecast: {
-            per_hour: 2,
-            basis: "recent",
-            confidence: 0.8,
-            usage_hours_left: 12.5,
-            runs_out_at: null,
-            projected_percent: 88,
-            duty: 0.25,
-          },
-        }],
-      },
-      {
-        agent: "future-agent",
-        label: "Future Agent",
-        source: "unavailable",
-        plan: null,
-        message: "No provider data",
-        limits: [],
-      },
-    ]);
-
-    expect(limits).toEqual([{
-      agent: "codex",
-      label: "Codex",
-      plan: "pro",
-      limits: [{
-        id: "weekly",
-        label: "7-day limit",
-        percent: 100,
-        resetsAt: 1_800_000_000_000,
-        usageHoursLeft: 12.5,
-        perHour: 2,
-        projectedPercent: 88,
-        runsOutAt: null,
-        basis: "recent",
-      }],
-    }]);
-  });
-});
-
 describe("mobile terminal activity", () => {
+  test("stops reading as soon as the preview is complete", () => {
+    const items = [
+      { id: "old", at: 1, kind: "user", text: "ignored" },
+      { id: "a", at: 2, kind: "user", text: "first" },
+      { id: "t", at: 3, kind: "thinking", text: "step", streaming: false },
+      { id: "b", at: 4, kind: "assistant", text: "last", streaming: true },
+    ] as const;
+    Object.defineProperty(items, 0, { get() { throw new Error("read old history"); } });
+    expect(mobileRecentMessages(items, 2).map(item => item.id)).toEqual(["a", "b"]);
+    expect(mobileRecentMessages(items, 0)).toEqual([]);
+    expect(mobileAgentActivity(items, 0)).toEqual([]);
+  });
+
   test("keeps the newest reasoning, plan, and tool progress for the phone", () => {
     const activity = mobileAgentActivity([
       { id: "think", at: 1, kind: "thinking", text: "Inspecting the sync path", streaming: true },

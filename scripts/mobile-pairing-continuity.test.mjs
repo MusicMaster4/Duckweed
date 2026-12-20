@@ -97,8 +97,10 @@ describe("mobile pairing continuity", () => {
     );
     const build = read("android/app/build.gradle.kts");
 
-    expect(desktop).toContain('window.addEventListener("duckweed:mobile-refresh", refreshed)');
-    expect(desktop).toContain("refreshUsageLimits(0)");
+    expect(desktop).toContain('window.addEventListener("duckweed:mobile-refresh", paired)');
+    expect(desktop).not.toContain("refreshUsageLimits");
+    expect(main).not.toContain("usage_scan");
+    expect(main).not.toContain("project_usage");
     expect(desktop).toContain('listen("mobile:sync-tick", () => { void poll(); })');
     expect(native).toContain('tick_app.emit("mobile:sync-tick", ())');
     expect(desktop).not.toContain("mobileSendPresence()");
@@ -186,9 +188,9 @@ describe("mobile pairing continuity", () => {
     expect(desktop).toContain("MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES");
     expect(desktop).toContain("fitMobileWorkspaceSnapshot(snapshot");
     expect(desktop).toContain("utf8ByteLength(text)");
-    expect(desktop).toContain('.slice(-6)');
+    expect(desktop).toContain("mobileRecentMessages(session?.items ?? [], isFocused ? 6 : 2)");
     expect(desktop).toContain('item.kind === "assistant"');
-    expect(desktop).toContain("streaming: item.streaming");
+    expect(desktop).toContain('streaming: item.kind === "assistant" && item.streaming');
     expect(desktop).toContain("mobileAgentActivity(");
     expect(desktop).toMatch(/commands:\s*isFocused\s*\?\s*mobileSlashCommands\(session\)\s*:\s*\[\]/);
     expect(worker).toContain("putSyncedConversation(message.workspace)");

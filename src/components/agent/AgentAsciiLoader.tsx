@@ -88,8 +88,23 @@ export function AgentAsciiLoader({
       last = now;
       setFrame(paint((now - origin) / 1000));
     };
-    handle = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(handle);
+    const sync = () => {
+      window.cancelAnimationFrame(handle);
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        handle = window.requestAnimationFrame(tick);
+      }
+    };
+    const pause = () => window.cancelAnimationFrame(handle);
+    sync();
+    window.addEventListener("focus", sync);
+    window.addEventListener("blur", pause);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      pause();
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("blur", pause);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [paint, origin]);
 
   return (
