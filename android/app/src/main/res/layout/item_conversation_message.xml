@@ -37,6 +37,16 @@
             android:textIsSelectable="true"
             android:textSize="14sp" />
 
+        <ImageView
+            android:id="@+id/conversation_attachment_image"
+            android:layout_width="180dp"
+            android:layout_height="128dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/chip_accent"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/conversation_attachment"
             android:layout_width="wrap_content"

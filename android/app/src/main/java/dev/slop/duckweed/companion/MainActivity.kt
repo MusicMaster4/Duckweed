@@ -201,6 +201,8 @@ class MainActivity : AppCompatActivity() {
     private var questionSendButton: Button? = null
     private var questionSubmitting = false
     private var selectedDraftAttachment: MobileImageAttachment? = null
+    /** Thread whose picked image is still being read and compressed. */
+    private var preparingImageFor: Pair<String, String>? = null
     private val deliveryChecks = mutableSetOf<String>()
     private val draftPersistRunnable = Runnable { writeCurrentDraft() }
     private var refreshRequestedAt = 0L
@@ -297,13 +299,25 @@ class MainActivity : AppCompatActivity() {
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@registerForActivityResult
+        val target = selectedTarget ?: return@registerForActivityResult
+        val key = target.pairId to target.terminal.id
+        preparingImageFor = key
         conversationAttach.isEnabled = false
         findViewById<TextView>(R.id.conversation_status).text = "Preparing image..."
+        updateComposerActions()
         executor.execute {
             runCatching { MobileImageTools.read(this, uri) }
                 .onSuccess { attachment ->
                     runOnUiThread {
+                        if (preparingImageFor == key) preparingImageFor = null
                         conversationAttach.isEnabled = true
+                        val current = selectedTarget
+                        if (current?.pairId != key.first || current.terminal.id != key.second) {
+                            // Never move an image into a different thread.
+                            showNotice("The image was not attached because you switched threads.", 5_000L)
+                            updateComposerActions()
+                            return@runOnUiThread
+                        }
                         selectedDraftAttachment = attachment
                         persistCurrentDraft()
                         renderDraftAttachment()
@@ -313,7 +327,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 .onFailure { error ->
                     runOnUiThread {
+                        if (preparingImageFor == key) preparingImageFor = null
                         conversationAttach.isEnabled = true
+                        updateComposerActions()
                         Toast.makeText(
                             this,
                             error.message ?: "Could not attach this image.",
@@ -2140,9 +2156,15 @@ class MainActivity : AppCompatActivity() {
             val key = "$terminalKey:$sessionId:$epoch"
             val outgoingJson = JSONArray().apply {
                 stored.filter { it.kind == "user" && it.deliveryState in listOf("sending", "sent", "received", "failed") }.forEach { message ->
-                    put(JSONObject().put("id", message.id).put("at", message.sentAt).put("text", message.response.orEmpty()).put("state", message.deliveryState))
+                    put(JSONObject().put("id", message.id).put("at", message.sentAt).put("text", message.response.orEmpty())
+                        .put("state", message.deliveryState).put("images", experienceImagesJson(message.attachments)))
                 }
             }.toString()
+            // Desktop snapshots carry image ids only. Hand the page the copies
+            // this phone kept so sent images stay visible after delivery.
+            val localImagesJson = experienceImagesJson(
+                stored.filter { it.kind == "user" }.flatMap { it.attachments }.takeLast(MAX_LOCAL_CHAT_IMAGES),
+            ).toString()
             val historyItemsJson = experienceStore.peekItemsJson(target.pairId, target.terminal.id, target.terminal.experienceEpoch)
                 ?: cachedExperienceHistoryJson?.takeIf {
                     cachedExperienceHistoryKey?.let { k -> k.first == target.pairId && k.second == target.terminal.id } == true
@@ -2154,6 +2176,7 @@ class MainActivity : AppCompatActivity() {
                 experienceJson = target.terminal.experience!!,
                 online = desktopOnline,
                 outgoingJson = outgoingJson,
+                localImagesJson = localImagesJson,
                 historyItemsJson = historyItemsJson,
             )
             conversationLatest.visibility = View.GONE
@@ -2190,6 +2213,19 @@ class MainActivity : AppCompatActivity() {
                     awaitWorkspaceConfirmation = !terminalMode,
                 )
             }
+    }
+
+    private fun experienceImagesJson(attachments: List<MobileImageAttachment>): JSONArray = JSONArray().apply {
+        attachments.forEach { attachment ->
+            val source = MobileImageTools.displayDataUrl(attachment) ?: return@forEach
+            put(JSONObject()
+                .put("id", attachment.id)
+                .put("name", attachment.name)
+                .put("mimeType", attachment.mimeType)
+                .put("dataUrl", source)
+                .put("thumbnailDataUrl", attachment.thumbnailDataUrl ?: source)
+                .put("size", attachment.size))
+        }
     }
 
     private fun optimisticAgentSpec(command: String): Triple<String, String, String>? {
@@ -3760,6 +3796,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendConversationMessage() {
         val target = selectedTarget ?: return
+        if (isPreparingImage(target)) {
+            // Sending now would deliver the text without the picked image.
+            showNotice("Wait for the image to finish preparing.", 3_000L)
+            return
+        }
         val text = conversationInput.text.toString().trim().take(32_000)
         val attachments = listOfNotNull(selectedDraftAttachment)
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -4059,9 +4100,13 @@ class MainActivity : AppCompatActivity() {
             target.terminal.status != "exited" &&
             target.terminal.permission == null &&
             isDesktopOnline(target.pairId) &&
+            !isPreparingImage(target) &&
             (conversationInput.text.isNotBlank() || selectedDraftAttachment != null)
         conversationSend.alpha = if (conversationSend.isEnabled) 1f else 0.38f
     }
+
+    private fun isPreparingImage(target: ConversationTarget): Boolean =
+        preparingImageFor == (target.pairId to target.terminal.id)
 
     private fun openIntentResponse() {
         if (isAppLockEnabled() && !appUnlocked) return
@@ -4165,6 +4210,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PAGE_HISTORY = "page-history"
         private const val CONNECTION_FRESH_MS = 75_000L
         private const val PENDING_ALPHA = 0.48f
+        private const val MAX_LOCAL_CHAT_IMAGES = 16
         private const val APP_LOCK_PREFERENCES = "app-lock"
         private const val APP_LOCK_ENABLED = "enabled"
         private val APP_LOCK_AUTHENTICATORS =

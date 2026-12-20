@@ -1,6 +1,7 @@
 package dev.slop.duckweed.companion
 
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.text.Spannable
 import android.text.SpannableStringBuilder
@@ -34,6 +35,16 @@ class ConversationAdapter(
         override fun sizeOf(key: String, value: Spanned) = key.length + value.length
     }
     private val expandedActivity = mutableSetOf<String>()
+    private val attachmentPreviews = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    private fun attachmentPreview(attachment: MobileImageAttachment): Bitmap? {
+        val source = MobileImageTools.displayDataUrl(attachment) ?: return null
+        val key = "${attachment.id}:${source.length}"
+        attachmentPreviews.get(key)?.let { return it }
+        return MobileImageTools.decodePreview(attachment)?.also { attachmentPreviews.put(key, it) }
+    }
 
     fun submit(next: List<ConversationTimelineItem>, committed: () -> Unit = {}) {
         submitList(next) {
@@ -75,6 +86,9 @@ class ConversationAdapter(
         private val author: TextView = view.findViewById(R.id.conversation_author)
         private val text: TextView = view.findViewById(R.id.conversation_text)
         private val attachment: TextView = view.findViewById(R.id.conversation_attachment)
+        private val attachmentImage: ImageView = view.findViewById<ImageView>(R.id.conversation_attachment_image).apply {
+            clipToOutline = true
+        }
         private val time: TextView = view.findViewById(R.id.conversation_time)
         private val delivery: TextView = view.findViewById(R.id.conversation_delivery)
 
@@ -117,6 +131,9 @@ class ConversationAdapter(
             text.visibility = if (message.response.isNullOrBlank() && messageAttachment != null) View.GONE else View.VISIBLE
             attachment.visibility = if (messageAttachment == null) View.GONE else View.VISIBLE
             attachment.text = messageAttachment?.name
+            val preview = messageAttachment?.let(::attachmentPreview)
+            attachmentImage.setImageBitmap(preview)
+            attachmentImage.visibility = if (preview == null) View.GONE else View.VISIBLE
             time.text = relativeTime(message.sentAt)
             time.setTextColor(ContextCompat.getColor(
                 itemView.context, if (outgoing) R.color.duckweed_text else R.color.duckweed_text_faint,

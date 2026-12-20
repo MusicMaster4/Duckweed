@@ -101,15 +101,19 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
         experienceJson: String,
         online: Boolean,
         outgoingJson: String = "[]",
+        localImagesJson: String = "[]",
         historyItemsJson: String? = null,
     ) {
         lastOnline = online
-        val builder = StringBuilder(experienceJson.length + outgoingJson.length + (historyItemsJson?.length ?: 0) + 128)
+        val builder = StringBuilder(
+            experienceJson.length + outgoingJson.length + localImagesJson.length + (historyItemsJson?.length ?: 0) + 160,
+        )
         builder.append("{\"key\":").append(JSONObject.quote(key))
         builder.append(",\"terminalKey\":").append(JSONObject.quote(terminalKey))
         builder.append(",\"experience\":").append(experienceJson)
         builder.append(",\"online\":").append(online)
         builder.append(",\"outgoing\":").append(outgoingJson)
+        builder.append(",\"localImages\":").append(localImagesJson)
         if (!historyItemsJson.isNullOrEmpty()) {
             builder.append(",\"historyItems\":").append(historyItemsJson)
         }

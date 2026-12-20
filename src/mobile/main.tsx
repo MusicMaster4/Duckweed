@@ -9,10 +9,10 @@ import { SubagentMap } from "../components/agent/subagents/SubagentMap";
 import { SubagentUiProvider } from "../components/agent/subagents/SubagentUiContext";
 import { SubagentFocus } from "../components/agent/subagents/SubagentFocus";
 import { subagentForCallId, subagentRosters } from "../lib/agents/subagents";
-import { emptyUsage, type AgentItem, type AgentSessionState } from "../lib/agents/types";
+import { emptyUsage, type AgentImageAttachment, type AgentItem, type AgentSessionState } from "../lib/agents/types";
 import { latestWorkflow } from "../lib/agentWorkflow";
 import type { MobileAgentExperience } from "../lib/mobileExperience";
-import { mobileConversationTimeline, type MobileOutgoingMessage } from "../lib/mobileConversation";
+import { mobileConversationTimeline, mobileDeliveryNotice, type MobileOutgoingMessage } from "../lib/mobileConversation";
 import { distanceFromBottom } from "../lib/agentScroll";
 import { nextMobilePinned } from "../lib/mobileScroll";
 import { mobileSideView, type MobilePendingSide } from "../lib/mobileSide";
@@ -26,6 +26,8 @@ interface Update {
   experience: MobileAgentExperience;
   online: boolean;
   outgoing?: MobileOutgoingMessage[];
+  /** Images this phone sent in this thread, matched to desktop messages by id. */
+  localImages?: AgentImageAttachment[];
   historyItems?: AgentItem[];
 }
 
@@ -249,8 +251,8 @@ function Conversation() {
   }, [items, focused, visibleCount, scheduleFollow]);
 
   const { visibleItems, outgoing } = useMemo(
-    () => mobileConversationTimeline(items, update?.outgoing ?? []),
-    [items, update?.outgoing],
+    () => mobileConversationTimeline(items, update?.outgoing ?? [], update?.localImages ?? []),
+    [items, update?.outgoing, update?.localImages],
   );
   const plan = useMemo(() => latestWorkflow(items), [items]);
   const rosters = useMemo(() => subagentRosters(items), [items]);
@@ -327,6 +329,7 @@ function Conversation() {
   }, [update?.experience.sideConversation?.id]);
 
   if (!update) return <div className="mobile-loading" role="status">Opening conversation...</div>;
+  const deliveryNotice = mobileDeliveryNotice(outgoing);
   const experience = update.experience;
   const session: AgentSessionState = {
     models: [], commands: [], pending: [], permission: null,
@@ -363,8 +366,8 @@ function Conversation() {
             label={session.label} mark={session.mark} program={session.program} cwd={session.cwd} />}
         </div>
       </div>
-      {outgoing.some(message => message.state !== "failed") &&
-        <div className="mobile-delivery" role="status">Sending to desktop...</div>}
+      {deliveryNotice && <div className={`mobile-delivery${deliveryNotice.failed ? " is-failed" : ""}`}
+        role="status">{deliveryNotice.text}</div>}
       {jump && <button className="mobile-jump" onClick={() => {
         pinned.current = true; setJump(false); scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
       }}>Jump to latest</button>}

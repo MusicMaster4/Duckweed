@@ -1,4 +1,4 @@
-import type { AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
+import type { AgentImageAttachment, AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
 import { truncateUtf8, utf8ByteLength } from "./mobileWorkspace";
 
 export type MobileAgentExperience = Pick<AgentSessionState,
@@ -15,8 +15,22 @@ export type MobileAgentExperience = Pick<AgentSessionState,
   startIndex?: number;
 };
 
+/**
+ * Image data URLs are too large for the phone snapshot. Keep each image's
+ * identity so the phone can show the copy it sent, or a placeholder.
+ */
+function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAttachment[] {
+  return (images ?? []).slice(0, 8).map(image => ({
+    id: image.id,
+    name: truncateUtf8(image.name, 120),
+    mimeType: image.mimeType,
+    dataUrl: "",
+    size: image.size,
+  }));
+}
+
 function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMedia = false): AgentItem {
-  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: [] };
+  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: imageMetadata(item.images) };
   if (item.kind === "assistant" || item.kind === "thinking") return { ...item, text: truncateUtf8(item.text, textBudget) };
   if (item.kind !== "tool") return { ...item };
   const outputBudget = compactMedia ? Math.min(512, textBudget) : Math.min(4_000, textBudget);

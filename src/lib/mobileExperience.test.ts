@@ -19,6 +19,14 @@ describe("mobile desktop experience", () => {
     expect(result.nextEffort).toBe("low");
     expect(result.conversationEpoch).toBe("user");
   });
+  test("sends image identities without their data so the phone can match its own copy", () => {
+    const image = { id: "phone-image", name: "shot.png", mimeType: "image/png" as const,
+      dataUrl: `data:image/png;base64,${"A".repeat(50_000)}`, thumbnailDataUrl: "data:image/png;base64,AA", size: 37_000 };
+    const items = [{ kind: "user" as const, id: "user", at: 1, text: "", images: [image] }];
+    const [user] = mobileAgentExperience({ ...session, items }, true).items;
+    expect(user.kind === "user" && user.images).toEqual([{ id: "phone-image", name: "shot.png", mimeType: "image/png", dataUrl: "", size: 37_000 }]);
+    expect(items[0].images[0].dataUrl.length).toBeGreaterThan(50_000);
+  });
   test("bounds long UTF-8 transcripts without mutating the desktop", () => {
     const items = Array.from({ length: 90 }, (_, index) => ({ kind: "assistant" as const, id: `a${index}`, at: index, text: "??".repeat(12_000), streaming: index === 89 }));
     const focused = mobileAgentExperience({ ...session, items }, true);

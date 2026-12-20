@@ -9528,6 +9528,38 @@ body.is-dragging-prompt * {
   border-color: rgba(255, 255, 255, 0.26);
 }
 
+.agent-image-preview.is-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  color: var(--text-faint);
+}
+
+.agent-image-preview.is-unavailable:hover {
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.agent-image-preview.is-unavailable svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agent-image-preview.is-unavailable span {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .agent-image-preview img {
   display: block;
   width: 100%;

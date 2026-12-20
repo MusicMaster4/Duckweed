@@ -42,6 +42,8 @@ data class MobileImageAttachment(
     val mimeType: String,
     val dataUrl: String?,
     val size: Int,
+    /** Small local copy that stays on the phone after the original is dropped. */
+    val thumbnailDataUrl: String? = null,
 )
 
 data class EncryptedEnvelope(val nonce: String, val ciphertext: String)
