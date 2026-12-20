@@ -498,7 +498,7 @@ describe("codex adapter", () => {
     expect(h.sent.filter(message => message.method === "model/list")).toHaveLength(6);
   });
 
-  test("fills the CLIProxy Persistent gap only for Astra 6.3 and sends the selected effort", async () => {
+  test("offers only the efforts the CLIProxy catalog lets Codex run and sends the selection", async () => {
     const h = harness();
     await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
     const request = h.sent.find(message => message.method === "model/list")!;
@@ -509,25 +509,63 @@ describe("codex adapter", () => {
     h.feed({ id: request.id, result: { data: [
       row("gpt-6.3-astra"), row("gpt-6.2-astra"),
       row("openai/gpt-6.3-astra", ["ultra", "persistent"]),
-      row("gpt-future", ["persistent"]),
     ] } });
     await Promise.resolve();
+    // Codex runs an unlisted level at the model default, so it must not be offered.
     expect(h.state().models.map(model => model.efforts)).toEqual([
-      ["medium", "ultra", "persistent"], ["medium", "ultra"],
-      ["ultra", "persistent"], ["persistent"],
+      ["medium", "ultra"], ["medium", "ultra"], ["ultra", "persistent"],
     ]);
+    h.adapter.command?.("/effort persistent", h.ctx);
+    expect(h.state().effort).toBe("medium");
+    h.adapter.command?.("/effort ultra", h.ctx);
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({
+      method: "turn/start", params: { model: "gpt-6.3-astra", effort: "ultra" },
+    });
+  });
+
+  test("sends Persistent when the provider catalog lists it and keeps it after the echo", async () => {
+    const h = harness();
+    await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
+    const request = h.sent.find(message => message.method === "model/list")!;
+    h.feed({ id: request.id, result: { data: [{
+      id: "gpt-6.3-astra", defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["medium", "ultra", "persistent"].map(reasoningEffort => ({ reasoningEffort })),
+    }] } });
+    await Promise.resolve();
     h.adapter.command?.("/effort persistent", h.ctx);
     h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
     expect(h.sent.at(-1)).toMatchObject({
       method: "turn/start", params: { model: "gpt-6.3-astra", effort: "persistent" },
     });
-    h.adapter.command?.("/model gpt-6.2-astra", h.ctx);
-    expect(h.state().effort).toBe("medium");
-    h.adapter.command?.("/effort persistent", h.ctx);
-    expect(h.state().effort).toBe("medium");
+    const notices = () => h.state().items.filter(item => item.kind === "notice" && item.tone === "error");
+    h.notify("thread/settings/updated", {
+      threadId: "thread_1", threadSettings: { model: "gpt-6.3-astra", effort: "persistent" },
+    });
+    expect(h.state().effort).toBe("persistent");
+    expect(notices()).toHaveLength(0);
   });
 
-  test("learns the CLIProxy provider from thread/resume and offers Persistent on Astra 6.3", async () => {
+  test("reports when Codex runs a message with a different effort than requested", async () => {
+    const h = harness({ effort: "persistent" });
+    await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { effort: "persistent" } });
+    h.notify("thread/settings/updated", {
+      threadId: "thread_1", threadSettings: { model: "gpt-6.3-astra", effort: "medium" },
+    });
+    expect(h.state().effort).toBe("medium");
+    const notices = () => h.state().items.filter(item => item.kind === "notice" && item.tone === "error");
+    expect(notices()).toHaveLength(1);
+    expect(JSON.stringify(notices()[0])).toContain("did not accept persistent");
+    // A later settings change from another client is not blamed on this message.
+    h.notify("thread/settings/updated", {
+      threadId: "thread_1", threadSettings: { model: "gpt-6.3-astra", effort: "high" },
+    });
+    expect(notices()).toHaveLength(1);
+  });
+
+  test("learns the CLIProxy provider from thread/resume and refreshes its catalog as advertised", async () => {
     const h = harness();
     await h.handshake({ model: "gpt-6.3-astra" });
     const astra = { data: [{
@@ -549,7 +587,7 @@ describe("codex adapter", () => {
     expect(lists()).toHaveLength(2);
     h.feed({ id: lists()[1].id, result: astra });
     await Promise.resolve();
-    expect(h.state().models[0].efforts).toEqual(["medium", "ultra", "persistent"]);
+    expect(h.state().models[0].efforts).toEqual(["medium", "ultra"]);
     await resumed;
     await h.adapter.dispose?.(h.ctx, { preserveWork: true });
   });

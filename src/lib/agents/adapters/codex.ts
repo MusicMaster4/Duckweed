@@ -576,6 +576,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
    * While a Fast Mode write is in flight, keep the effort the user already has.
    */
   let preserveEffortDuringFastToggle = false;
+  /**
+   * The effort the latest root `turn/start` asked for. Codex validates it
+   * against the provider catalog and runs an unsupported level at the model
+   * default without failing the turn, so its settings echo is the only signal.
+   */
+  let requestedTurnEffort: string | null = null;
   let currentAccess: AgentAccessMode = "default";
   /** `model/list`, once it lands; empty until then, so validation is lenient. */
   let models: CodexModel[] = [];
@@ -2432,7 +2438,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   function reconcileEffort() {
     if (!currentEffort) return {};
     const active = models.find(model => model.id === currentModel) ?? models.find(model => model.displayName === currentModel);
-    if (!active || (!active.reportsEfforts && currentEffort !== "persistent")) return {};
+    if (!active || !active.reportsEfforts) return {};
     const level = matchEffort(active.efforts, currentEffort);
     if (level === currentEffort) return {};
     currentEffort = level ?? (active.defaultEffort && matchEffort(active.efforts, active.defaultEffort)) ?? null;
@@ -2492,17 +2498,10 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         visible.set(model.id, model);
       }
       if (!visible.size) return;
+      // Offer exactly the catalog Codex validates turns against. Codex
+      // silently runs an unlisted effort at the model default, so adding a
+      // level here would show one effort while the turn uses another.
       models = [...visible.values()];
-      // CLIProxy's catalog currently stops at Ultra for GPT-6.3 Astra.
-      // The native OpenAI catalog also offers Persistent on this exact model.
-      if (modelProvider?.toLowerCase() === "cliproxy") {
-        for (const model of models) {
-          if (/^(?:openai\/)?gpt-6\.3-astra$/i.test(model.id) &&
-              model.efforts.includes("ultra") && !model.efforts.includes("persistent")) {
-            model.efforts.push("persistent");
-          }
-        }
-      }
       const hiddenCurrent = advertisedModels.some(
         (model) =>
           model.hidden && !visible.has(model.id) &&
@@ -2513,10 +2512,21 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         repairedModel = (models.find((model) => model.isDefault) ?? models[0]).id;
         currentModel = repairedModel;
       }
+      const retiredEffort = currentEffort;
+      const reconciled = reconcileEffort();
+      if ("effort" in reconciled && retiredEffort &&
+          retiredEffort.toLowerCase() !== currentEffort?.toLowerCase()) {
+        ctx.emit({
+          type: "notice",
+          tone: "info",
+          text: `${currentModel ?? "This model"} does not offer ${retiredEffort} effort with this Codex provider. ` +
+            (currentEffort ? `Using ${currentEffort} instead.` : "Using the model default instead."),
+        });
+      }
       ctx.emit({
         type: "session",
         ...(repairedModel ? { model: repairedModel } : {}),
-        ...reconcileEffort(),
+        ...reconciled,
         models: models.map((model) => ({
           id: model.id,
           label: model.displayName || model.id,
@@ -3648,6 +3658,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           settings && Object.prototype.hasOwnProperty.call(settings, "serviceTier"),
         );
         const applyEffort = Boolean(effort) && !preserveEffortDuringFastToggle;
+        const requested = requestedTurnEffort;
+        if (applyEffort) requestedTurnEffort = null;
+        if (applyEffort && requested && effort && effort.toLowerCase() !== requested.toLowerCase()) {
+          ctx.emit({
+            type: "notice",
+            tone: "error",
+            text: `Codex ran this message with ${effort} effort because ${model ?? currentModel ?? "this model"} ` +
+              `did not accept ${requested} with this provider.`,
+          });
+        }
         if (model) currentModel = model;
         if (applyEffort) currentEffort = effort;
         if (hasServiceTier) currentServiceTier = asString(settings?.serviceTier);
@@ -4391,7 +4411,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         return "handled";
       }
       const level = matchEffort(options, arg) ?? arg;
-      if ((active?.reportsEfforts || (active && level === "persistent")) && !options.includes(level)) {
+      if (active?.reportsEfforts && !options.includes(level)) {
         ctx.emit({
           type: "notice",
           tone: "error",
@@ -4538,6 +4558,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     if (!recovery) ctx.emit({ type: "user", text: prompt.text, images: prompt.images });
     ctx.emit({ type: "status", status: "working" });
     rootTurnMayBeActive = true;
+    requestedTurnEffort = currentEffort;
     // The request is optimistic. A start response/notification, live item,
     // or active thread status must confirm it before thread-idle is allowed
     // to close this turn.
