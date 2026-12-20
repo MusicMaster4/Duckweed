@@ -54,7 +54,17 @@ export type ThinkingPulseMotion =
   | "dart"
   | "waft"
   | "ratchet"
-  | "drip";
+  | "drip"
+  | "inhale"
+  | "exhale"
+  | "vortex"
+  | "heartbeat"
+  | "ricochet"
+  | "pinch"
+  | "squeeze"
+  | "shear"
+  | "lean"
+  | "rock";
 
 export interface ThinkingPulsePattern {
   id: string;
@@ -641,6 +651,92 @@ const NINTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
     })),
   );
 
+/**
+ * A tenth bank of ten formations with five motions of its own. These motions
+ * move the matrix as one body instead of cell by cell: every cell knows where
+ * it sits relative to the centre (--pulse-x and --pulse-y, each -1, 0 or 1),
+ * so a lit cell can lean toward the core, away from it, or around it. The
+ * moves it adds are an inhale toward the centre, an exhale away from it, a
+ * clockwise vortex, a double heartbeat, and a ricochet out and back through.
+ * Every formation is a permutation of 0 through 8, so all three quarter-turns
+ * stay distinct animations.
+ */
+const TENTH_MATRIX_FORMATIONS: ReadonlyArray<readonly [string, readonly number[]]> = [
+  ["storm-eye", [8, 1, 5, 4, 0, 2, 7, 3, 6]],
+  ["trade-wind", [1, 4, 6, 0, 2, 7, 3, 5, 8]],
+  ["jet-stream", [3, 4, 2, 8, 1, 5, 0, 7, 6]],
+  ["cloud-burst", [1, 5, 3, 7, 0, 8, 4, 6, 2]],
+  ["fork-lightning", [7, 0, 6, 2, 1, 5, 8, 3, 4]],
+  ["rain-shadow", [5, 2, 0, 7, 4, 1, 8, 6, 3]],
+  ["monsoon-turn", [6, 5, 4, 7, 2, 3, 8, 1, 0]],
+  ["aurora-veil", [4, 5, 8, 2, 3, 7, 0, 1, 6]],
+  ["crosswind", [4, 2, 6, 0, 8, 1, 7, 3, 5]],
+  ["doldrums", [4, 3, 8, 5, 0, 7, 6, 1, 2]],
+];
+
+const TENTH_MATRIX_PROFILES: ReadonlyArray<
+  readonly [string, ThinkingPulseMotion, number]
+> = [
+  ["inhaling", "inhale", 54],
+  ["exhaling", "exhale", 66],
+  ["swirling", "vortex", 50],
+  ["beating", "heartbeat", 70],
+  ["ricocheting", "ricochet", 58],
+];
+
+const TENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+  TENTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
+    TENTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
+      id: `${formationId}-${profileId}`,
+      steps,
+      motion,
+      durationMs: PULSE_DURATION_MS,
+      stepMs: stepMs + formationIndex,
+    })),
+  );
+
+/**
+ * An eleventh bank of ten formations with five motions of its own, built on
+ * the same per-cell position as the bank above but along one axis at a time.
+ * The moves it adds are a pinch toward the centre column, a squeeze toward the
+ * centre row, a shear that slides the rows past each other, a lean that tips
+ * the columns, and a rock that turns the whole grid one way and then the
+ * other. Same construction rules: exclusive motions, permutation formations.
+ */
+const ELEVENTH_MATRIX_FORMATIONS: ReadonlyArray<readonly [string, readonly number[]]> = [
+  ["downbeat", [0, 3, 6, 7, 1, 4, 5, 8, 2]],
+  ["syncopation", [1, 0, 2, 4, 3, 5, 7, 6, 8]],
+  ["arpeggio", [5, 8, 2, 7, 1, 4, 0, 3, 6]],
+  ["glissando", [7, 5, 0, 6, 1, 3, 2, 4, 8]],
+  ["fermata", [1, 6, 2, 5, 0, 7, 4, 8, 3]],
+  ["staccato", [0, 2, 4, 7, 8, 6, 5, 3, 1]],
+  ["crescendo", [6, 3, 7, 1, 8, 2, 4, 0, 5]],
+  ["counterpoint", [1, 6, 0, 3, 8, 2, 5, 7, 4]],
+  ["rubato", [3, 1, 7, 5, 8, 0, 2, 6, 4]],
+  ["coda", [2, 0, 4, 6, 8, 7, 5, 1, 3]],
+];
+
+const ELEVENTH_MATRIX_PROFILES: ReadonlyArray<
+  readonly [string, ThinkingPulseMotion, number]
+> = [
+  ["pinching", "pinch", 52],
+  ["squeezing", "squeeze", 61],
+  ["shearing", "shear", 47],
+  ["leaning", "lean", 64],
+  ["rocking", "rock", 56],
+];
+
+const ELEVENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+  ELEVENTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
+    ELEVENTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
+      id: `${formationId}-${profileId}`,
+      steps,
+      motion,
+      durationMs: PULSE_DURATION_MS,
+      stepMs: stepMs + formationIndex,
+    })),
+  );
+
 const BASE_PATTERNS: readonly BasePattern[] = [
   ...PATHS.map(([id, sequence]) => ({ id, steps: stepsFromSequence(sequence) })),
   ...WAVES.map(([id, steps]) => ({ id, steps })),
@@ -706,6 +802,8 @@ const ORIGINAL_PULSE_PATTERNS: readonly ThinkingPulsePattern[] = [
   ...SEVENTH_MATRIX_PULSE_PATTERNS,
   ...EIGHTH_MATRIX_PULSE_PATTERNS,
   ...NINTH_MATRIX_PULSE_PATTERNS,
+  ...TENTH_MATRIX_PULSE_PATTERNS,
+  ...ELEVENTH_MATRIX_PULSE_PATTERNS,
 ];
 
 /**

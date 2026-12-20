@@ -816,6 +816,10 @@ function ActivityPulse({
               {
                 "--pulse-duration": `${pattern.durationMs}ms`,
                 "--pulse-delay": `${step * pattern.stepMs}ms`,
+                // Offset from the centre cell, for motions that move the
+                // matrix as one body (inhale, vortex, shear, ...).
+                "--pulse-x": (index % 3) - 1,
+                "--pulse-y": Math.floor(index / 3) - 1,
               } as React.CSSProperties
             }
           />

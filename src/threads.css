@@ -602,3 +602,18 @@
   }
 }
 .confirm-message { overflow-wrap: anywhere; }
+
+/* Settling a thread: see src/lib/settleThread.ts. */
+.thread-entry[data-settling] { isolation: isolate; pointer-events: none; }
+.thread-entry[data-settling] .thread-row-actions { visibility: visible; }
+.thread-entry[data-settling] .thread-row-state { display: none; }
+.thread-entry[data-settling][data-settle] .thread-row { padding-right: 74px; }
+.thread-row-actions .thread-btn[data-settled] { color: var(--accent); background: var(--accent-dim); }
+.thread-settle-ascii { position: absolute; inset: 0; pointer-events: none; }
+.thread-settle-grain { position: absolute; white-space: pre; will-change: transform, opacity; }
+.thread-settle-grain[data-ascii] {
+  color: var(--accent) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}

@@ -15034,6 +15034,2165 @@ function paintSlipwayBoat(t: number): string {
   });
 }
 
+/* ========================================================================
+   The twelfth collection: fractals and raymarched solids, a run of classic
+   demo effects, strange attractors and harmonic motion, turning wireframes,
+   and a set of quiet scenes from the sky, the water and the desk. Same
+   contract as everything above: a pure painter over the shared grid.
+   ===================================================================== */
+
+type Vec3 = readonly [number, number, number];
+
+/** Yaw about the vertical axis, then pitch about the horizontal one. */
+function spin3(point: Vec3, yaw: number, pitch: number): Vec3 {
+  const cosYaw = Math.cos(yaw);
+  const sinYaw = Math.sin(yaw);
+  const x = point[0] * cosYaw + point[2] * sinYaw;
+  const z = -point[0] * sinYaw + point[2] * cosYaw;
+  const cosPitch = Math.cos(pitch);
+  const sinPitch = Math.sin(pitch);
+  return [x, point[1] * cosPitch - z * sinPitch, point[1] * sinPitch + z * cosPitch];
+}
+
+/** Gentle perspective: points further away (larger z) shrink towards centre. */
+function lens3(point: Vec3, scale: number, distance = 3.4): Vec3 {
+  const factor = (distance / (distance + point[2])) * scale;
+  return [point[0] * factor, point[1] * factor, point[2]];
+}
+
+function ease01(value: number): number {
+  const x = clamp01(value);
+  return x * x * (3 - 2 * x);
+}
+
+function fract(value: number): number {
+  return value - Math.floor(value);
+}
+
+type DepthPlot = (u: number, v: number, z: number, weight: number) => void;
+
+/**
+ * Like paintPlotted, but with a depth buffer so a near stroke cuts through a
+ * far one instead of merging with it. That is what makes crossings in the
+ * wireframes below read as over and under.
+ */
+function paintDepth(draw: (plot: DepthPlot) => void): string {
+  const light = new Float32Array(W * H);
+  const depth = new Float32Array(W * H).fill(Infinity);
+  const plot: DepthPlot = (u, v, z, weight) => {
+    if (weight <= 0) return;
+    const gx = ((u / ASPECT + 1) / 2) * W - 0.5;
+    const gy = ((v + 1) / 2) * H - 0.5;
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    for (let dy = 0; dy <= 1; dy += 1) {
+      for (let dx = 0; dx <= 1; dx += 1) {
+        const px = x0 + dx;
+        const py = y0 + dy;
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        const falloff = (1 - Math.abs(gx - px)) * (1 - Math.abs(gy - py));
+        if (falloff <= 0) continue;
+        const index = py * W + px;
+        const lit = weight * Math.min(1, falloff * 1.7);
+        if (depth[index] === Infinity || (z < depth[index] - 0.08 && falloff > 0.3)) {
+          depth[index] = z;
+          light[index] = lit;
+        } else if (z < depth[index] + 0.08 && lit > light[index]) {
+          light[index] = lit;
+        }
+      }
+    }
+  };
+  draw(plot);
+  return paintGrid((x, y) => light[y * W + x]);
+}
+
+/** A straight stroke between two projected points, shaded by nearness. */
+function depthSegment(plot: DepthPlot, a: Vec3, b: Vec3, near: number, far: number, base: number) {
+  const steps = Math.ceil(Math.max(Math.abs(b[0] - a[0]) / 0.05, Math.abs(b[1] - a[1]) / 0.08)) + 1;
+  for (let step = 0; step <= steps; step += 1) {
+    const f = step / steps;
+    const z = a[2] + (b[2] - a[2]) * f;
+    const closeness = clamp01((far - z) / (far - near));
+    plot(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, z, base + (1 - base) * closeness);
+  }
+}
+
+type Plot2 = (u: number, v: number, weight: number) => void;
+
+function traceLine(plot: Plot2, u1: number, v1: number, u2: number, v2: number, w1: number, w2 = w1) {
+  const steps = Math.ceil(Math.max(Math.abs(u2 - u1) / 0.05, Math.abs(v2 - v1) / 0.08)) + 1;
+  for (let step = 0; step <= steps; step += 1) {
+    const f = step / steps;
+    plot(u1 + (u2 - u1) * f, v1 + (v2 - v1) * f, w1 + (w2 - w1) * f);
+  }
+}
+
+function traceRing(plot: Plot2, cu: number, cv: number, ru: number, rv: number, weight: number) {
+  const samples = Math.max(10, Math.ceil(Math.max(ru, rv) * 60));
+  for (let sample = 0; sample < samples; sample += 1) {
+    const angle = (sample / samples) * TAU;
+    plot(cu + Math.cos(angle) * ru, cv + Math.sin(angle) * rv, weight);
+  }
+}
+
+/**
+ * Accumulates many tiny samples into a histogram and maps it through a
+ * square-root curve. Attractors and chaos games are made of density, not of strokes.
+ */
+function paintDensity(
+  scatter: (drop: (u: number, v: number) => void) => void,
+  floor = 0.14,
+  gain = 1,
+): string {
+  const counts = new Float32Array(W * H);
+  scatter((u, v) => {
+    const gx = ((u / ASPECT + 1) / 2) * W - 0.5;
+    const gy = ((v + 1) / 2) * H - 0.5;
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    const fx = gx - x0;
+    const fy = gy - y0;
+    for (let dy = 0; dy <= 1; dy += 1) {
+      for (let dx = 0; dx <= 1; dx += 1) {
+        const px = x0 + dx;
+        const py = y0 + dy;
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        counts[py * W + px] += (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy);
+      }
+    }
+  });
+  let peak = 0;
+  for (let index = 0; index < counts.length; index += 1) peak = Math.max(peak, counts[index]);
+  if (peak <= 0) return paintGrid(() => 0);
+  return paintGrid((x, y) => {
+    const count = counts[y * W + x];
+    if (count < 0.05) return 0;
+    return clamp01(floor + Math.pow(count / peak, 0.5) * (1 - floor)) * gain;
+  });
+}
+
+/** Small deterministic generator for anything that has to be laid out per epoch. */
+function seededRandom(seed: number): () => number {
+  let state = (seed * 2654435761) >>> 0 || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* -- Mandelbrot dive: breathing in and out of seahorse valley ------------- */
+
+const MANDEL_TARGET_X = -0.743643887037151;
+const MANDEL_TARGET_Y = 0.13182590420533;
+
+const mandelbrotZoomField: Field = (u, v, t) => {
+  /* Dive and surface on a slow cosine, so the zoom never has to cut back. */
+  const depth = 0.5 - 0.5 * Math.cos(t * 0.22);
+  const scale = 1.25 * Math.exp(-depth * 4.6);
+  const drift = Math.min(1, depth * 1.6);
+  const angle = t * 0.05;
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  const cx = -0.55 + (MANDEL_TARGET_X + 0.55) * drift + (u * cosA - v * sinA) * scale;
+  const cy = MANDEL_TARGET_Y * drift + (u * sinA + v * cosA) * scale;
+  const limit = 80 + Math.floor(depth * 220);
+  let x = 0;
+  let y = 0;
+  let i = 0;
+  for (; i < limit; i += 1) {
+    const xx = x * x;
+    const yy = y * y;
+    if (xx + yy > 64) break;
+    y = 2 * x * y + cy;
+    x = xx - yy + cx;
+  }
+  /* The set reads as a quiet solid shape and its rim glows brighter. */
+  if (i >= limit) return 0.48;
+  const smooth = i + 1 - Math.log2(Math.log2(Math.sqrt(x * x + y * y)));
+  const band = 0.5 + 0.5 * Math.cos(smooth * 0.35 - t * 1.6);
+  const glow = clamp01(smooth / (18 + depth * 40));
+  return clamp01(0.03 + Math.pow(glow, 2) * (0.5 + band * 0.4));
+};
+
+/* -- Julia morph: the filled set breathing as c walks a circle -------------- */
+
+const juliaMorphField: Field = (u, v, t) => {
+  const angle = t * 0.21 + 1.2;
+  const cr = 0.7885 * Math.cos(angle);
+  const ci = 0.7885 * Math.sin(angle);
+  let x = u * 0.95;
+  let y = v * 0.95;
+  const limit = 56;
+  let i = 0;
+  for (; i < limit; i += 1) {
+    const xx = x * x;
+    const yy = y * y;
+    if (xx + yy > 16) break;
+    y = 2 * x * y + ci;
+    x = xx - yy + cr;
+  }
+  if (i >= limit) return 0.3 + 0.35 * clamp01(Math.sqrt(x * x + y * y));
+  const smooth = i + 1 - Math.log2(Math.log2(Math.sqrt(x * x + y * y)));
+  const ripple = 0.82 + 0.18 * Math.cos(smooth * 0.9 - t * 3);
+  return clamp01(Math.pow(clamp01(smooth / 20), 1.1) * ripple);
+};
+
+/* -- Newton basins: three roots fighting over the plane --------------------- */
+
+const NEWTON_ROOTS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [-0.5, Math.sqrt(3) / 2],
+  [-0.5, -Math.sqrt(3) / 2],
+];
+const NEWTON_TONES = [0.95, 0.6, 0.32];
+
+const newtonBasinsField: Field = (u, v, t) => {
+  const zoom = 0.8 + Math.sin(t * 0.31) * 0.22;
+  const spin = t * 0.12;
+  let x = (u * Math.cos(spin) - v * Math.sin(spin)) * zoom;
+  let y = (u * Math.sin(spin) + v * Math.cos(spin)) * zoom;
+  /* Relaxing the step bends the basin boundaries without moving the roots. */
+  const relax = 1 + Math.sin(t * 0.47) * 0.32;
+  for (let i = 0; i < 30; i += 1) {
+    const x2 = x * x - y * y;
+    const y2 = 2 * x * y;
+    const fr = x2 * x - y2 * y - 1;
+    const fi = x2 * y + y2 * x;
+    const pr = 3 * x2;
+    const pi = 3 * y2;
+    const den = pr * pr + pi * pi;
+    if (den < 1e-12) break;
+    x -= relax * ((fr * pr + fi * pi) / den);
+    y -= relax * ((fi * pr - fr * pi) / den);
+    for (let root = 0; root < 3; root += 1) {
+      const [rx, ry] = NEWTON_ROOTS[root];
+      if ((x - rx) * (x - rx) + (y - ry) * (y - ry) < 1e-3) {
+        return clamp01(NEWTON_TONES[root] * (0.4 + 0.6 * Math.pow(0.86, i)));
+      }
+    }
+  }
+  return 0.04;
+};
+
+/* -- Gyroid flight: gliding down one channel of a minimal surface ---------- */
+
+function gyroidSheet(x: number, y: number, z: number): number {
+  const g = Math.sin(x) * Math.cos(y) + Math.sin(y) * Math.cos(z) + Math.sin(z) * Math.cos(x);
+  return (Math.abs(g) - 0.3) * 0.55;
+}
+
+const gyroidFlightField: Field = (u, v, t) => {
+  const roll = Math.sin(t * 0.3) * 0.7;
+  let dx = u * Math.cos(roll) - v * Math.sin(roll);
+  let dy = u * Math.sin(roll) + v * Math.cos(roll);
+  let dz = 1.35;
+  const length = Math.hypot(dx, dy, dz);
+  dx /= length;
+  dy /= length;
+  dz /= length;
+  /* Along x = pi/2, y = 0 the gyroid is pinned at 1, as far from the sheet as
+     it gets, so the camera can fly straight without ever clipping a wall. */
+  const ox = Math.PI / 2;
+  const oy = 0;
+  const oz = t * 1.1;
+  let distance = 0;
+  for (let step = 0; step < 48; step += 1) {
+    const px = ox + dx * distance;
+    const py = oy + dy * distance;
+    const pz = oz + dz * distance;
+    const d = gyroidSheet(px, py, pz);
+    if (d < 0.008) {
+      const e = 0.03;
+      const nx = gyroidSheet(px + e, py, pz) - gyroidSheet(px - e, py, pz);
+      const ny = gyroidSheet(px, py + e, pz) - gyroidSheet(px, py - e, pz);
+      const nz = gyroidSheet(px, py, pz + e) - gyroidSheet(px, py, pz - e);
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      const facing = Math.abs((nx * dx + ny * dy + nz * dz) / nl);
+      const fog = Math.exp(-distance * 0.24);
+      return clamp01((0.18 + 0.82 * facing) * fog * 1.15);
+    }
+    distance += d;
+    if (distance > 10) break;
+  }
+  return 0;
+};
+
+/* -- Mercury drops: liquid metal beads merging and parting ------------------ */
+
+function mercuryDistance(x: number, y: number, z: number, t: number): number {
+  let d = Infinity;
+  for (let bead = 0; bead < 4; bead += 1) {
+    const bx = Math.sin(t * 0.7 + bead * 1.7) * 0.95;
+    const by = Math.cos(t * 0.9 + bead * 2.3) * 0.32;
+    const bz = Math.sin(t * 0.5 + bead) * 0.4;
+    const radius = 0.44 + bead * 0.05;
+    const sphere = Math.hypot(x - bx, y - by, z - bz) - radius;
+    if (d === Infinity) {
+      d = sphere;
+      continue;
+    }
+    /* Polynomial smooth minimum: the neck between two beads. */
+    const k = 0.32;
+    const h = clamp01(0.5 + (0.5 * (sphere - d)) / k);
+    d = sphere + (d - sphere) * h - k * h * (1 - h);
+  }
+  return d;
+}
+
+const mercuryDropsField: Field = (u, v, t) => {
+  let dx = u;
+  let dy = v;
+  let dz = 3.2;
+  const length = Math.hypot(dx, dy, dz);
+  dx /= length;
+  dy /= length;
+  dz /= length;
+  let distance = 0;
+  for (let step = 0; step < 40; step += 1) {
+    const px = dx * distance;
+    const py = dy * distance;
+    const pz = -3.5 + dz * distance;
+    const d = mercuryDistance(px, py, pz, t);
+    if (d < 0.004) {
+      const e = 0.01;
+      let nx = mercuryDistance(px + e, py, pz, t) - mercuryDistance(px - e, py, pz, t);
+      let ny = mercuryDistance(px, py + e, pz, t) - mercuryDistance(px, py - e, pz, t);
+      let nz = mercuryDistance(px, py, pz + e, t) - mercuryDistance(px, py, pz - e, t);
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      /* Light from upper left and in front; v grows downwards on screen. */
+      const lx = -0.5;
+      const ly = -0.65;
+      const lz = -0.58;
+      const diffuse = Math.max(0, nx * lx + ny * ly + nz * lz);
+      const dot = dx * nx + dy * ny + dz * nz;
+      const rx = dx - 2 * dot * nx;
+      const ry = dy - 2 * dot * ny;
+      const rz = dz - 2 * dot * nz;
+      const specular = Math.pow(Math.max(0, rx * lx + ry * ly + rz * lz), 12);
+      const rim = Math.pow(1 - Math.abs(dot), 3);
+      return clamp01(0.1 + diffuse * 0.5 + specular * 0.7 + rim * 0.2);
+    }
+    distance += d;
+    if (distance > 7) break;
+  }
+  return 0;
+};
+
+/* -- Menger sponge: a level-one sponge turning in space -------------------- */
+
+function boxDistance(x: number, y: number, z: number, half: number): number {
+  const qx = Math.abs(x) - half;
+  const qy = Math.abs(y) - half;
+  const qz = Math.abs(z) - half;
+  const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+  return outside + Math.min(Math.max(qx, qy, qz), 0);
+}
+
+function mengerDistance(x: number, y: number, z: number): number {
+  let d = boxDistance(x, y, z, 1);
+  let scale = 1;
+  for (let level = 0; level < 1; level += 1) {
+    const ax = x * scale - 2 * Math.floor((x * scale) / 2) - 1;
+    const ay = y * scale - 2 * Math.floor((y * scale) / 2) - 1;
+    const az = z * scale - 2 * Math.floor((z * scale) / 2) - 1;
+    scale *= 3;
+    const rx = Math.abs(1 - 3 * Math.abs(ax));
+    const ry = Math.abs(1 - 3 * Math.abs(ay));
+    const rz = Math.abs(1 - 3 * Math.abs(az));
+    const cross = (Math.min(Math.max(rx, ry), Math.max(ry, rz), Math.max(rz, rx)) - 1) / scale;
+    d = Math.max(d, cross);
+  }
+  return d;
+}
+
+const mengerSpongeField: Field = (u, v, t) => {
+  const yaw = t * 0.45;
+  const pitch = 0.55 + Math.sin(t * 0.3) * 0.25;
+  let dx = u;
+  let dy = v;
+  let dz = 1.75;
+  const length = Math.hypot(dx, dy, dz);
+  dx /= length;
+  dy /= length;
+  dz /= length;
+  let distance = 0;
+  for (let step = 0; step < 56; step += 1) {
+    const world: Vec3 = [dx * distance, dy * distance, -3.6 + dz * distance];
+    /* Turning the ray into the sponge's frame is cheaper than moving the sponge. */
+    const local = spin3(spin3(world, 0, -pitch), -yaw, 0);
+    const d = mengerDistance(local[0], local[1], local[2]);
+    if (d < 0.004) {
+      const e = 0.006;
+      const nx = mengerDistance(local[0] + e, local[1], local[2]) - mengerDistance(local[0] - e, local[1], local[2]);
+      const ny = mengerDistance(local[0], local[1] + e, local[2]) - mengerDistance(local[0], local[1] - e, local[2]);
+      const nz = mengerDistance(local[0], local[1], local[2] + e) - mengerDistance(local[0], local[1], local[2] - e);
+      const normal = spin3(spin3([nx, ny, nz], yaw, 0), 0, pitch);
+      const nl = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+      const diffuse = Math.max(0, (-0.45 * normal[0] - 0.6 * normal[1] - 0.66 * normal[2]) / nl);
+      const occlusion = 1 - step / 70;
+      return clamp01((0.12 + diffuse * 0.88) * occlusion);
+    }
+    distance += d;
+    if (distance > 8) break;
+  }
+  return 0;
+};
+
+/* -- Synthwave sun: a striped sun over an endless neon grid ----------------- */
+
+function synthwaveSample(u: number, v: number, t: number): number {
+  const horizon = 0.14;
+  if (v < horizon) {
+    const sunV = -0.26;
+    const radius = 0.62;
+    const r = Math.hypot(u, v - sunV);
+    if (r < radius) {
+      const lower = (v - sunV) / radius;
+      /* The cut-outs widen towards the horizon and slide down through the disc. */
+      if (lower > -0.15) {
+        const stripe = fract(v * 6.5 - t * 0.55);
+        if (stripe < clamp01((lower + 0.15) * 0.5)) return 0.03;
+      }
+      return clamp01(0.62 + (v - sunV + radius) * 0.3);
+    }
+    const ridge = horizon - 0.06 - Math.pow(fbm(u * 1.3 + 7, 2.2, 3), 2) * 0.55;
+    if (v > ridge) return v > ridge + 0.07 ? 0.14 : 0.42;
+    const twinkle = 0.5 + 0.5 * Math.sin(t * 2.4 + hash2(Math.floor(u * 9), Math.floor(v * 5)) * 30);
+    return hash2(Math.floor(u * 9) + 3, Math.floor(v * 5) + 1) > 0.9 ? 0.15 + twinkle * 0.3 : 0.02;
+  }
+  const rise = v - horizon;
+  const depth = 0.35 / rise;
+  const fade = clamp01(rise * 4);
+  const across = fract(depth * 0.45 + t * 0.9);
+  const rowWidth = Math.max(0.12, (0.45 * 0.35 * 0.2) / (rise * rise));
+  const row = clamp01(1 - Math.min(across, 1 - across) / Math.min(0.5, rowWidth));
+  const lane = fract(u * depth * 0.6 + 0.5);
+  const laneWidth = Math.max(0.1, 0.12 * depth * 0.6);
+  const column = clamp01(1 - Math.min(lane, 1 - lane) / Math.min(0.5, laneWidth));
+  return clamp01(0.04 + Math.max(row, column) * 0.85 * fade * (rowWidth > 0.5 ? 0.4 : 1));
+}
+
+/* A cell is a fifth of the frame tall, so sample it four times over. */
+const synthwaveSunField: Field = (u, v, t) =>
+  (synthwaveSample(u, v - 0.075, t) +
+    synthwaveSample(u, v - 0.025, t) +
+    synthwaveSample(u, v + 0.025, t) +
+    synthwaveSample(u, v + 0.075, t)) /
+  4;
+
+/* -- Ringed planet: a banded world inside a tilted ring --------------------- */
+
+const ringedPlanetField: Field = (u, v, t) => {
+  const opening = 0.36 + Math.sin(t * 0.21) * 0.1;
+  const roll = -0.2;
+  const x = u * Math.cos(roll) - v * Math.sin(roll);
+  const y = u * Math.sin(roll) + v * Math.cos(roll);
+  const ry = y / opening;
+  const rr = Math.hypot(x, ry);
+  let ring = -1;
+  if (rr > 0.82 && rr < 1.6) {
+    const angle = Math.atan2(ry, x);
+    const bands = 0.6 + 0.08 * Math.sin(rr * 9);
+    /* The dark division between the bright inner ring and the outer one. */
+    const division = Math.abs(rr - 1.28) < 0.06 ? 0.1 : 1;
+    const clumps = 0.88 + 0.12 * Math.sin(angle * 5 - t * (1.6 / rr));
+    ring = clamp01(bands * division * clumps * 0.85);
+  }
+  const radius = 0.62;
+  const pr = Math.hypot(x, y);
+  if (pr < radius) {
+    /* The near half of the ring passes in front of the disc. */
+    if (ring >= 0 && ry > 0) return ring;
+    const nz = Math.sqrt(1 - (pr / radius) * (pr / radius));
+    const nx = x / radius;
+    const ny = y / radius;
+    const light = clamp01(-0.62 * nx - 0.38 * ny + 0.69 * nz);
+    const longitude = Math.atan2(nx, nz) + t * 0.4;
+    const belts = 0.85 + 0.15 * Math.sin(ny * 9 + Math.sin(longitude * 2 + ny * 5) * 0.7);
+    return clamp01(0.06 + light * 0.94 * belts);
+  }
+  if (ring >= 0) return ring;
+  const star = hash2(Math.floor(u * 8) + 11, Math.floor(v * 5) + 4);
+  return star > 0.92 ? 0.12 + 0.3 * (0.5 + 0.5 * Math.sin(t * 2 + star * 40)) : 0.02;
+};
+
+/* -- Accretion disk: a black hole wearing its lensed halo ------------------- */
+
+const accretionDiskField: Field = (u, v, t) => {
+  const r = Math.hypot(u, v);
+  const flat = 0.34;
+  const dy = v / flat;
+  const dr = Math.hypot(u, dy);
+  const angle = Math.atan2(dy, u);
+  /* Inner material laps the hole faster than outer material, so the noise is
+     carried round at a rate that falls with radius. */
+  const carried = angle - t * (1.3 / (Math.pow(dr, 1.5) + 0.25));
+  const swirl = fbm(Math.cos(carried) * dr * 2.4 + 9, Math.sin(carried) * dr * 2.4 + 9, 3);
+  const profile = clamp01((dr - 0.44) * 9) * clamp01(1 - (dr - 0.56) / 1.1);
+  const doppler = 0.78 - (0.28 * u) / (dr + 0.01);
+  const disk = profile * (0.35 + swirl * 0.85) * doppler;
+  const hole = 0.36;
+  let value = hash2(Math.floor(u * 8), Math.floor(v * 5)) > 0.94 ? 0.22 : 0.02;
+  if (r < hole) {
+    value = 0;
+  } else {
+    /* Light from the far side of the disk is bent over the top of the hole. */
+    const arc = clamp01(1 - Math.abs(r - 0.56) / 0.12) * clamp01(0.4 - v * 2) * (0.6 + swirl * 0.5);
+    const photon = clamp01(1 - Math.abs(r - 0.4) / 0.06) * 0.75;
+    value = Math.max(value, arc, photon, dy < 0 ? disk : 0);
+  }
+  if (dy >= 0) value = Math.max(value, disk);
+  return clamp01(value);
+};
+
+/* -- Orbital cloud: electron probability lobes turning over ----------------- */
+
+const ORBITAL_CYCLE = 6;
+
+function orbitalDensity(x: number, y: number, z: number, shape: number): number {
+  const r2 = x * x + y * y + z * z;
+  if (shape === 0) return x * x * Math.exp(-r2 * 3.2) * 9.4;
+  if (shape === 1) {
+    const lobe = 3 * z * z - r2;
+    return lobe * lobe * Math.exp(-r2 * 3.6) * 9.5;
+  }
+  return x * x * y * y * Math.exp(-r2 * 3.4) * 87;
+}
+
+const orbitalCloudField: Field = (u, v, t) => {
+  const yaw = t * 0.55;
+  const pitch = 0.45 + Math.sin(t * 0.25) * 0.2;
+  const slot = t / ORBITAL_CYCLE;
+  const current = Math.floor(slot) % 3;
+  const next = (current + 1) % 3;
+  const blend = ease01((fract(slot) - 0.72) / 0.28);
+  let sum = 0;
+  for (let step = 0; step < 14; step += 1) {
+    const z = -1.2 + (step / 13) * 2.4;
+    const local = spin3(spin3([u * 1.05, v * 1.05, z], 0, -pitch), -yaw, 0);
+    const a = orbitalDensity(local[0], local[1], local[2], current);
+    const b = blend > 0 ? orbitalDensity(local[0], local[1], local[2], next) : 0;
+    sum += a + (b - a) * blend;
+  }
+  const nucleus = clamp01(1 - Math.hypot(u, v) / 0.07);
+  return clamp01(1 - Math.exp(-sum * 0.42) + nucleus);
+};
+
+/* -- Truchet flow: quarter arcs that join into rivers of dashes ------------- */
+
+const truchetFlowField: Field = (u, v, t) => {
+  const size = 0.95;
+  const x = u / size + t * 0.16;
+  const y = v / size + t * 0.1;
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  let fx = x - cx;
+  const fy = y - cy;
+  const flipped = hash2(cx * 1.3 + 7, cy * 2.1 + 3) > 0.5;
+  if (flipped) fx = 1 - fx;
+  const nearA = Math.abs(Math.hypot(fx, fy) - 0.5);
+  const nearB = Math.abs(Math.hypot(1 - fx, 1 - fy) - 0.5);
+  const first = nearA < nearB;
+  const along = first ? Math.atan2(fy, fx) : Math.atan2(1 - fy, 1 - fx);
+  /* Neighbouring tiles are mirror images, so the flow direction alternates
+     with the checker parity to keep the dashes running one way along a path. */
+  const parity = ((cx + cy) & 1) === 0 ? 1 : -1;
+  const direction = (first ? 1 : -1) * (flipped ? -1 : 1) * parity;
+  const dash = 0.5 + 0.5 * Math.cos(along * 4 + direction * t * 4);
+  const line = clamp01(1 - Math.min(nearA, nearB) / 0.11);
+  return clamp01(0.03 + line * (0.35 + dash * 0.65));
+};
+
+/* -- Rotozoom: a tiled floor spun and zoomed under the camera --------------- */
+
+const rotozoomField: Field = (u, v, t) => {
+  const angle = t * 0.42;
+  const zoom = 0.72 + Math.sin(t * 0.55) * 0.2;
+  const x = (u * Math.cos(angle) - v * Math.sin(angle)) * zoom + t * 0.6;
+  const y = (u * Math.sin(angle) + v * Math.cos(angle)) * zoom + Math.sin(t * 0.3) * 2;
+  const fx = x - Math.floor(x) - 0.5;
+  const fy = y - Math.floor(y) - 0.5;
+  const even = ((Math.floor(x) + Math.floor(y)) & 1) === 0;
+  const disc = clamp01((0.3 - Math.hypot(fx, fy)) * 9);
+  return even ? 0.12 + disc * 0.85 : 0.5 - disc * 0.42;
+};
+
+/* -- Raster bars: shaded bars rolling round an invisible drum --------------- */
+
+const rasterBarsField: Field = (u, v, t) => {
+  let front = -Infinity;
+  let value = hash2(Math.floor((u + t * 0.7) * 6), Math.floor(v * 5)) > 0.93 ? 0.2 : 0.02;
+  for (let bar = 0; bar < 5; bar += 1) {
+    const phase = t * 1.6 + bar * 0.62;
+    const centre = Math.sin(phase) * 0.62 + Math.sin(u * 1.1 + t * 1.8) * 0.06;
+    const depth = Math.cos(phase);
+    const half = 0.16 + depth * 0.04;
+    const offset = (v - centre) / half;
+    if (Math.abs(offset) >= 1 || depth <= front) continue;
+    front = depth;
+    /* A tube profile: bright along the middle, falling away at both lips. */
+    value = (0.22 + 0.58 * Math.sqrt(1 - offset * offset)) * (0.75 + 0.25 * depth);
+  }
+  return clamp01(value);
+};
+
+/* -- Twister: a square column wringing itself out ---------------------------- */
+
+const twisterBarField: Field = (u, v, t) => {
+  const twist = t * 1.1 + Math.sin(v * 1.7 + t * 0.9) * 1.8;
+  const x = u - Math.sin(v * 1.3 - t * 1.4) * 0.35;
+  const radius = 0.62;
+  for (let face = 0; face < 4; face += 1) {
+    const edge = twist + (face * Math.PI) / 2;
+    const left = radius * Math.sin(edge);
+    const right = radius * Math.sin(edge + Math.PI / 2);
+    if (right <= left || x < left || x >= right) continue;
+    const facing = Math.cos(edge + Math.PI / 4);
+    const tone = face % 2 === 0 ? 1 : 0.7;
+    const across = (x - left) / (right - left);
+    const lip = Math.min(across, 1 - across) < 0.1 ? 0.75 : 1;
+    return clamp01((0.22 + 0.72 * facing) * tone * lip);
+  }
+  return 0.02;
+};
+
+/* -- Hurricane eye: rain bands wound round a clear eye ---------------------- */
+
+const hurricaneEyeField: Field = (u, v, t) => {
+  const r = Math.hypot(u, v);
+  const angle = Math.atan2(v, u);
+  /* Two log spiral rain bands turning as one, with cloud texture riding them. */
+  const spiral = angle + Math.log(r + 0.05) * 2.4 - t * 0.6;
+  const arms = Math.pow(0.5 + 0.5 * Math.cos(spiral * 2), 1.6);
+  const turned = angle - t * 0.6;
+  const cloud = fbm(Math.cos(turned) * r * 1.6 + 4, Math.sin(turned) * r * 1.6 + 4, 2);
+  const eye = clamp01((r - 0.14) / 0.12);
+  const wall = Math.exp(-Math.pow((r - 0.3) / 0.08, 2));
+  const outer = clamp01((1.7 - r) / 0.7);
+  const cover = arms * 0.65 + cloud * 0.35;
+  return clamp01(0.03 + (cover * 0.75 * outer + wall * 0.5) * eye);
+};
+
+/* -- Cloud sea: peaks standing out of a rolling cloud layer ----------------- */
+
+const CLOUD_SEA_PEAKS: ReadonlyArray<readonly [number, number, number]> = [
+  [-1.05, 0.55, 1.1],
+  [0.3, 0.85, 1],
+  [1.3, 0.45, 1.3],
+];
+
+const cloudSeaField: Field = (u, v, t) => {
+  let ridge = 2;
+  let sunlit = false;
+  for (const [peak, top, slope] of CLOUD_SEA_PEAKS) {
+    const edge = -top + Math.abs(u - peak) * slope;
+    if (edge < ridge) {
+      ridge = edge;
+      sunlit = u < peak;
+    }
+  }
+  const cloudTop = 0.12 + Math.sin(u * 2.2 + t * 0.5) * 0.06 + Math.sin(u * 5.1 - t * 0.8) * 0.03;
+  if (v > cloudTop) {
+    const billow = fbm(u * 1.4 + t * 0.18, v * 2.6 - t * 0.12, 2);
+    const lip = clamp01(1 - (v - cloudTop) / 0.25);
+    return clamp01(0.2 + billow * 0.3 + lip * 0.3);
+  }
+  if (v >= ridge) {
+    /* A bright crest line, snow under it, and the lit face towards the sun. */
+    if (v - ridge < 0.09) return 0.75;
+    const snow = v - ridge < 0.28 ? 0.15 : 0;
+    return (sunlit ? 0.34 : 0.16) + snow;
+  }
+  const sun = clamp01((0.14 - Math.hypot(u + 0.62, v + 0.62)) * 9);
+  const star = hash2(Math.floor(u * 8) + 2, Math.floor(v * 5) + 9) > 0.93 ? 0.18 : 0.02;
+  return clamp01(star + sun * 0.85);
+};
+
+/* -- Winding road: a pseudo 3D drive through endless bends ------------------ */
+
+function roadBend(z: number): number {
+  return Math.sin(z * 0.22) * 6 + Math.sin(z * 0.09 + 1) * 9;
+}
+
+const windingRoadField: Field = (u, v, t) => {
+  const horizon = -0.22;
+  const travel = t * 6;
+  const heading = (roadBend(travel + 0.05) - roadBend(travel - 0.05)) / 0.1;
+  if (v <= horizon) {
+    /* The far hills slide against the turn, which sells the steering. */
+    const hillU = u - heading * 0.12 + travel * 0.01;
+    const hill = horizon - 0.05 - Math.pow(fbm(hillU * 1.1 + 4, 1.3, 3), 1.6) * 0.42;
+    if (v > hill) return 0.2;
+    const sun = clamp01((0.2 - Math.hypot(u - 0.7 + heading * 0.05, v + 0.62)) * 8);
+    return clamp01(0.03 + sun * 0.8);
+  }
+  const depth = 0.32 / (v - horizon);
+  const z = travel + depth;
+  const offset = roadBend(z) - roadBend(travel) - heading * depth;
+  const centre = (offset * 0.75) / depth;
+  const half = 0.32 / depth;
+  const dx = Math.abs(u - centre);
+  const band = fract(z * 0.5) < 0.5;
+  const haze = clamp01(1 - depth / 18);
+  if (dx < half) {
+    const edge = half - dx;
+    if (edge < Math.max(0.06, half * 0.12)) return 0.25 + (band ? 0.6 : 0.25) * haze;
+    if (dx < Math.max(0.045, half * 0.05) && fract(z * 0.33) < 0.5) return 0.25 + 0.55 * haze;
+    return band ? 0.24 : 0.2;
+  }
+  return 0.04 + (band ? 0.1 : 0.03) * haze;
+};
+
+/* -- Watchful eye: an eye that looks about and blinks ----------------------- */
+
+const EYE_GLANCE = 1.15;
+
+function eyeTarget(slot: number): readonly [number, number] {
+  return [(hash(slot * 3.17) * 2 - 1) * 0.55, (hash(slot * 5.31) * 2 - 1) * 0.12];
+}
+
+const watchfulEyeField: Field = (u, v, t) => {
+  const cycle = t % 4.7;
+  const blink = cycle > 4.4 ? Math.sin(((cycle - 4.4) / 0.3) * Math.PI) : 0;
+  const open = 1 - blink * 0.95;
+  const xn = u / 1.4;
+  const brow = Math.abs(v - (-0.86 + xn * xn * 0.28 - open * 0.04));
+  if (Math.abs(xn) >= 1) return brow < 0.07 && Math.abs(xn) < 1.05 ? 0.3 : 0.02;
+  const shape = Math.pow(1 - xn * xn, 0.85);
+  const top = -0.6 * shape * open;
+  const bottom = 0.48 * shape * open;
+  if (Math.abs(v - top) < 0.08) return 0.85;
+  if (Math.abs(v - bottom) < 0.07) return 0.55;
+  if (brow < 0.07) return 0.4;
+  /* Lashes: short ticks fanning out of the upper lid. */
+  for (let lash = -3; lash <= 3; lash += 1) {
+    const lx = lash * 0.32;
+    const lidV = -0.6 * Math.pow(1 - (lx / 1.4) * (lx / 1.4), 0.85) * open;
+    const along = (lidV - v) / 0.18;
+    if (along > 0 && along < 1 && Math.abs(u - (lx + lash * 0.05 * along)) < 0.06) return 0.6;
+  }
+  if (v < top || v > bottom) return 0.02;
+  const slot = Math.floor(t / EYE_GLANCE);
+  const [ax, ay] = eyeTarget(slot - 1);
+  const [bx, by] = eyeTarget(slot);
+  const move = ease01((t - slot * EYE_GLANCE) / 0.14);
+  /* A slow drift between glances keeps the eye alive while it holds a look. */
+  const gx = ax + (bx - ax) * move + Math.sin(t * 1.3) * 0.06;
+  const gy = ay + (by - ay) * move;
+  const d = Math.hypot(u - gx, v - gy);
+  const pupil = 0.13 + Math.sin(t * 0.7) * 0.03;
+  if (d < pupil) return Math.hypot(u - gx + 0.06, v - gy + 0.05) < 0.05 ? 0.12 : 1;
+  if (d < 0.37) {
+    const fibres = 0.5 + 0.5 * Math.cos(Math.atan2(v - gy, u - gx) * 14);
+    return clamp01(0.4 + fibres * 0.18 + (d > 0.31 ? 0.25 : 0));
+  }
+  return clamp01(0.08 + clamp01(1 - (v - top) / 0.18) * 0.12);
+};
+
+/* -- Beating heart: a heart that thumps out echoes on every beat ------------ */
+
+function heartDistance(x: number, y: number): number {
+  const px = Math.abs(x);
+  if (y + px > 1) return Math.hypot(px - 0.25, y - 0.75) - Math.SQRT2 / 4;
+  const toTop = (px - 0) * (px - 0) + (y - 1) * (y - 1);
+  const m = 0.5 * Math.max(px + y, 0);
+  const toFold = (px - m) * (px - m) + (y - m) * (y - m);
+  return Math.sqrt(Math.min(toTop, toFold)) * Math.sign(px - y);
+}
+
+const HEART_PERIOD = 1.15;
+
+const beatingHeartField: Field = (u, v, t) => {
+  const phase = (t % HEART_PERIOD) / HEART_PERIOD;
+  const beat = Math.exp(-Math.pow((phase - 0.08) / 0.05, 2)) + 0.6 * Math.exp(-Math.pow((phase - 0.3) / 0.06, 2));
+  const scale = 1.3 * (1 + beat * 0.08);
+  const d = heartDistance(u / scale, -v / scale + 0.56) * scale;
+  let value = 0.02;
+  /* Each beat sends an echo outward that thins as it goes. */
+  for (let echo = 0; echo < 2; echo += 1) {
+    const age = phase + echo;
+    const radius = 0.08 + age * 0.55;
+    const ring = clamp01(1 - Math.abs(d - radius) / 0.06) * clamp01(1 - age / 2);
+    value = Math.max(value, ring * 0.6);
+  }
+  if (d < 0) {
+    const shine = clamp01(1 - Math.hypot(u + 0.35, v + 0.3) / 0.75);
+    value = 0.45 + shine * 0.35 + beat * 0.15;
+  }
+  if (Math.abs(d) < 0.06) value = Math.max(value, 0.95);
+  return clamp01(value);
+};
+
+/* -- Iso pillars: a block of columns rising and falling in a wave ----------- */
+
+const ISO_ORDER: ReadonlyArray<readonly [number, number]> = (() => {
+  const cells: Array<[number, number]> = [];
+  for (let i = 0; i < 4; i += 1) for (let j = 0; j < 4; j += 1) cells.push([i, j]);
+  /* Front to back, so the first column that covers a cell is the one seen. */
+  return cells.sort((a, b) => b[0] + b[1] - (a[0] + a[1]));
+})();
+
+const isoPillarsField: Field = (u, v, t) => {
+  const a = 0.36;
+  const b = 0.18;
+  /* Columns are narrower than their spacing, so each one stands on its own. */
+  const halfW = a * 0.62;
+  const halfH = b * 0.62;
+  for (const [i, j] of ISO_ORDER) {
+    const sx = (i - j) * a;
+    const dx = Math.abs(u - sx);
+    if (dx > halfW) continue;
+    const base = (i + j - 3) * b + 0.42;
+    const wave = Math.sin(t * 2 - Math.hypot(i - 1.5, j - 1.5) * 1.5);
+    const height = 0.2 + 0.32 * (0.5 + 0.5 * wave);
+    const top = base - height;
+    const lip = halfH * (1 - dx / halfW);
+    if (v < top - lip || v > base + lip) continue;
+    if (Math.abs(v - top) <= lip) return clamp01(0.55 + height * 0.7);
+    return u < sx ? 0.38 : 0.18;
+  }
+  return 0.02;
+};
+
+/* -- Knight's tour: a knight visiting every square exactly once ------------- */
+
+const KNIGHT_STEP = 0.3;
+const KNIGHT_MOVES: ReadonlyArray<readonly [number, number]> = [
+  [1, 2],
+  [2, 1],
+  [2, -1],
+  [1, -2],
+  [-1, -2],
+  [-2, -1],
+  [-2, 1],
+  [-1, 2],
+];
+const knightTours = new Map<number, number[]>();
+
+/** Warnsdorff's rule: always jump to the square with the fewest onward moves. */
+function knightTour(start: number): number[] {
+  const cached = knightTours.get(start);
+  if (cached) return cached;
+  const exits = (square: number, seen: Uint8Array) => {
+    const x = square % 8;
+    const y = Math.floor(square / 8);
+    const out: number[] = [];
+    for (const [mx, my] of KNIGHT_MOVES) {
+      const nx = x + mx;
+      const ny = y + my;
+      if (nx >= 0 && nx < 8 && ny >= 0 && ny < 8 && !seen[ny * 8 + nx]) out.push(ny * 8 + nx);
+    }
+    return out;
+  };
+  const seen = new Uint8Array(64);
+  const path = [start];
+  seen[start] = 1;
+  while (path.length < 64) {
+    const options = exits(path[path.length - 1], seen);
+    if (options.length === 0) break;
+    let best = options[0];
+    let fewest = Infinity;
+    for (const option of options) {
+      seen[option] = 1;
+      const onward = exits(option, seen).length;
+      seen[option] = 0;
+      if (onward < fewest) {
+        fewest = onward;
+        best = option;
+      }
+    }
+    seen[best] = 1;
+    path.push(best);
+  }
+  knightTours.set(start, path);
+  return path;
+}
+
+const KNIGHT_STARTS = [0, 63, 7, 56, 18, 45];
+
+function paintKnightsTour(t: number): string {
+  const cycle = 64 * KNIGHT_STEP + 2.6;
+  const epoch = Math.floor(t / cycle);
+  const local = t - epoch * cycle;
+  const tour = knightTour(KNIGHT_STARTS[epoch % KNIGHT_STARTS.length]);
+  const order = new Int16Array(64).fill(99);
+  tour.forEach((square, index) => (order[square] = index));
+  const reached = Math.min(tour.length - 1, Math.floor(local / KNIGHT_STEP));
+  const fade = clamp01(1 - (local - 64 * KNIGHT_STEP - 1.4));
+  return paintGrid((x, y) => {
+    const bx = Math.floor((x - 6) / 2);
+    const by = y - 1;
+    if (x < 6 || bx > 7 || by < 0 || by > 7) return 0;
+    const checker = (bx + by) % 2 === 0 ? 0.16 : 0.08;
+    const index = order[by * 8 + bx];
+    if (index > reached) return checker;
+    if (index === reached) return Math.max(checker, fade);
+    const age = reached - index;
+    return Math.max(checker, (0.32 + 0.45 * Math.exp(-age / 6)) * fade);
+  });
+}
+
+/* -- Maze runner: a maze carves itself, then something runs it -------------- */
+
+const MAZE_COLS = 13;
+const MAZE_ROWS = 4;
+const MAZE_CYCLE = 12;
+
+interface MazePlan {
+  /** Grid cells in the order the carver opened them. */
+  carve: number[];
+  /** Grid cells from the entrance to the exit. */
+  route: number[];
+}
+
+let mazeCache: { epoch: number; plan: MazePlan } | null = null;
+
+function mazePlan(epoch: number): MazePlan {
+  if (mazeCache && mazeCache.epoch === epoch) return mazeCache.plan;
+  const random = seededRandom(epoch * 97 + 13);
+  const cell = (cx: number, cy: number) => (1 + cy * 2) * W + 1 + cx * 2;
+  const visited = new Uint8Array(MAZE_COLS * MAZE_ROWS);
+  const open = new Uint8Array(W * H);
+  const carve: number[] = [cell(0, 0)];
+  open[cell(0, 0)] = 1;
+  visited[0] = 1;
+  const stack: Array<[number, number]> = [[0, 0]];
+  while (stack.length) {
+    const [cx, cy] = stack[stack.length - 1];
+    const options: Array<[number, number]> = [];
+    for (const [mx, my] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const nx = cx + mx;
+      const ny = cy + my;
+      if (nx >= 0 && nx < MAZE_COLS && ny >= 0 && ny < MAZE_ROWS && !visited[ny * MAZE_COLS + nx]) {
+        options.push([nx, ny]);
+      }
+    }
+    if (!options.length) {
+      stack.pop();
+      continue;
+    }
+    const [nx, ny] = options[Math.floor(random() * options.length)];
+    visited[ny * MAZE_COLS + nx] = 1;
+    const wall = (cell(cx, cy) + cell(nx, ny)) / 2;
+    open[wall] = 1;
+    open[cell(nx, ny)] = 1;
+    carve.push(wall, cell(nx, ny));
+    stack.push([nx, ny]);
+  }
+  /* Breadth-first search over the open grid cells finds the one true route. */
+  const start = cell(0, 0);
+  const goal = cell(MAZE_COLS - 1, MAZE_ROWS - 1);
+  const parent = new Int32Array(W * H).fill(-1);
+  parent[start] = start;
+  const queue = [start];
+  for (let head = 0; head < queue.length; head += 1) {
+    const at = queue[head];
+    if (at === goal) break;
+    for (const step of [1, -1, W, -W]) {
+      const next = at + step;
+      if (next >= 0 && next < W * H && open[next] && parent[next] < 0) {
+        parent[next] = at;
+        queue.push(next);
+      }
+    }
+  }
+  const route: number[] = [];
+  for (let at = goal; at !== start && at >= 0; at = parent[at]) route.push(at);
+  route.push(start);
+  route.reverse();
+  const plan = { carve, route };
+  mazeCache = { epoch, plan };
+  return plan;
+}
+
+function paintMazeRunner(t: number): string {
+  const epoch = Math.floor(t / MAZE_CYCLE);
+  const local = t - epoch * MAZE_CYCLE;
+  const { carve, route } = mazePlan(epoch);
+  const carved = Math.floor(local / 0.045);
+  const running = (local - carve.length * 0.045 - 0.4) / 0.07;
+  const fade = clamp01((MAZE_CYCLE - local) / 0.8);
+  const opened = new Float32Array(W * H).fill(-1);
+  for (let index = 0; index < Math.min(carved, carve.length); index += 1) opened[carve[index]] = carved - index;
+  const trail = new Float32Array(W * H).fill(-1);
+  if (running > 0) {
+    const head = Math.min(route.length - 1, Math.floor(running));
+    for (let index = 0; index <= head; index += 1) trail[route[index]] = head - index;
+  }
+  return paintGrid((x, y) => {
+    if (x > 26 || y > 8) return 0;
+    const index = y * W + x;
+    let value = 0.42;
+    if (opened[index] >= 0) {
+      const age = opened[index];
+      value = age < 1 ? 1 : 0.22 * Math.exp(-age / 6);
+    }
+    if (trail[index] >= 0) value = trail[index] < 1 ? 1 : 0.5 + 0.3 * Math.exp(-trail[index] / 10);
+    return value * fade;
+  });
+}
+
+/* -- Clifford attractor: a strange attractor drifting between forms -------- */
+
+function paintCliffordAttractor(t: number): string {
+  const a = -1.4 + Math.sin(t * 0.11) * 0.16;
+  const b = 1.6 + Math.sin(t * 0.07 + 1) * 0.14;
+  const c = 1 + Math.sin(t * 0.09 + 2) * 0.18;
+  const d = 0.7 + Math.sin(t * 0.13 + 3) * 0.18;
+  return paintDensity((drop) => {
+    let x = 0.1;
+    let y = 0.1;
+    for (let i = 0; i < 9000; i += 1) {
+      const nx = Math.sin(a * y) + c * Math.cos(a * x);
+      y = Math.sin(b * x) + d * Math.cos(b * y);
+      x = nx;
+      if (i > 20) drop(x * 0.62, y * 0.47);
+    }
+  }, 0.18);
+}
+
+/* -- Chaos game: random jumps that settle into a fractal -------------------- */
+
+const CHAOS_SHAPES: ReadonlyArray<{ sides: number; ratio: number; norepeat: boolean }> = [
+  { sides: 3, ratio: 0.5, norepeat: false },
+  { sides: 5, ratio: 0.382, norepeat: false },
+  { sides: 4, ratio: 0.5, norepeat: true },
+  { sides: 6, ratio: 0.333, norepeat: false },
+];
+const CHAOS_CYCLE = 8;
+
+function paintChaosGame(t: number): string {
+  const epoch = Math.floor(t / CHAOS_CYCLE);
+  const local = t - epoch * CHAOS_CYCLE;
+  const shape = CHAOS_SHAPES[epoch % CHAOS_SHAPES.length];
+  const count = Math.floor(ease01(local / 4.5) * 5200) + 40;
+  const fade = clamp01((CHAOS_CYCLE - local) / 0.9);
+  const turn = t * 0.12 - Math.PI / 2;
+  const corners: Array<[number, number]> = [];
+  for (let side = 0; side < shape.sides; side += 1) {
+    const angle = turn + (side / shape.sides) * TAU;
+    corners.push([Math.cos(angle) * 1.02, Math.sin(angle) * 0.98 + 0.08]);
+  }
+  return paintDensity(
+    (drop) => {
+      let x = 0;
+      let y = 0;
+      let last = -1;
+      for (let i = 0; i < count; i += 1) {
+        let pick = Math.floor(hash(i * 1.618 + epoch * 37.1) * shape.sides);
+        if (shape.norepeat && pick === last) pick = (pick + 1 + (i % (shape.sides - 1))) % shape.sides;
+        last = pick;
+        x += (corners[pick][0] - x) * (1 - shape.ratio);
+        y += (corners[pick][1] - y) * (1 - shape.ratio);
+        if (i > 8) drop(x, y);
+      }
+    },
+    0.3,
+    fade,
+  );
+}
+
+/* -- Lorenz attractor: the butterfly, turning, with a comet running it ----- */
+
+let lorenzTrack: Float32Array | null = null;
+const LORENZ_POINTS = 5200;
+
+function lorenzPoints(): Float32Array {
+  if (lorenzTrack) return lorenzTrack;
+  const track = new Float32Array(LORENZ_POINTS * 3);
+  let x = 0.1;
+  let y = 0;
+  let z = 0;
+  const dt = 0.007;
+  for (let i = -500; i < LORENZ_POINTS; i += 1) {
+    for (let sub = 0; sub < 2; sub += 1) {
+      const dx = 10 * (y - x);
+      const dy = x * (28 - z) - y;
+      const dz = x * y - (8 / 3) * z;
+      x += dx * dt * 0.5;
+      y += dy * dt * 0.5;
+      z += dz * dt * 0.5;
+    }
+    if (i >= 0) {
+      track[i * 3] = x;
+      track[i * 3 + 1] = y;
+      track[i * 3 + 2] = z;
+    }
+  }
+  lorenzTrack = track;
+  return track;
+}
+
+function paintLorenzAttractor(t: number): string {
+  const track = lorenzPoints();
+  const yaw = t * 0.35;
+  const cosYaw = Math.cos(yaw);
+  const sinYaw = Math.sin(yaw);
+  const head = Math.floor(t * 160) % LORENZ_POINTS;
+  return paintPlotted((plot) => {
+    const place = (index: number, weight: number) => {
+      const x = track[index * 3];
+      const y = track[index * 3 + 1];
+      const z = track[index * 3 + 2];
+      const across = x * cosYaw + y * sinYaw;
+      const depth = -x * sinYaw + y * cosYaw;
+      plot((across / 21) * 1.45, -((z - 25) / 24) * 0.92, weight * (0.7 + 0.3 * clamp01(0.5 - depth / 40)));
+    };
+    for (let index = 0; index < LORENZ_POINTS; index += 3) place(index, 0.12);
+    for (let back = 0; back < 700; back += 1) {
+      const index = (head - back + LORENZ_POINTS) % LORENZ_POINTS;
+      place(index, 0.3 + 0.7 * Math.pow(1 - back / 700, 2));
+    }
+  });
+}
+
+/* -- Dragon curve: a paper strip unfolding into the dragon ----------------- */
+
+const DRAGON_SEGMENTS = 128;
+const DRAGON_TURNS: Int8Array = (() => {
+  const turns = new Int8Array(DRAGON_SEGMENTS);
+  for (let k = 1; k < DRAGON_SEGMENTS; k += 1) turns[k] = ((k & -k) << 1) & k ? -1 : 1;
+  return turns;
+})();
+
+function paintDragonCurve(t: number): string {
+  const cycle = 11;
+  const phase = (t % cycle) / cycle;
+  const open = phase < 0.45 ? ease01(phase / 0.45) : phase < 0.7 ? 1 : 1 - ease01((phase - 0.7) / 0.3);
+  /* At a full half turn the strip lies folded flat; at a quarter it is the dragon. */
+  const bend = Math.PI * (0.9 - open * 0.4);
+  const xs = new Float32Array(DRAGON_SEGMENTS + 1);
+  const ys = new Float32Array(DRAGON_SEGMENTS + 1);
+  let heading = 0;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  for (let k = 1; k <= DRAGON_SEGMENTS; k += 1) {
+    xs[k] = xs[k - 1] + Math.cos(heading);
+    ys[k] = ys[k - 1] + Math.sin(heading);
+    if (k < DRAGON_SEGMENTS) heading += DRAGON_TURNS[k] * bend;
+    minX = Math.min(minX, xs[k]);
+    maxX = Math.max(maxX, xs[k]);
+    minY = Math.min(minY, ys[k]);
+    maxY = Math.max(maxY, ys[k]);
+  }
+  /* Fit the strip to the frame, but cap the zoom so the tight early folds
+     grow into the dragon instead of filling the screen with zigzags. */
+  const scale = Math.min(3 / Math.max(1, maxX - minX), 1.75 / Math.max(1, maxY - minY), 0.35);
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  const turn = t * 0.06;
+  return paintPlotted((plot) => {
+    for (let k = 0; k < DRAGON_SEGMENTS; k += 1) {
+      const weight = 0.3 + 0.6 * (k / DRAGON_SEGMENTS);
+      for (let s = 0; s < 4; s += 1) {
+        const f = s / 4;
+        const x = (xs[k] + (xs[k + 1] - xs[k]) * f - midX) * scale;
+        const y = (ys[k] + (ys[k + 1] - ys[k]) * f - midY) * scale;
+        plot(x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn), weight);
+      }
+    }
+  });
+}
+
+/* -- Epicycles: a chain of turning circles drawing a duck ------------------- */
+
+const DUCK_OUTLINE: ReadonlyArray<readonly [number, number]> = [
+  [-1, 0.25],
+  [-0.7, 0.15],
+  [-0.3, 0.12],
+  [0.1, 0.18],
+  [0.25, 0.35],
+  [0.22, 0.55],
+  [0.3, 0.72],
+  [0.45, 0.78],
+  [0.6, 0.72],
+  [0.66, 0.6],
+  [0.86, 0.56],
+  [0.88, 0.5],
+  [0.66, 0.46],
+  [0.6, 0.38],
+  [0.55, 0.25],
+  [0.7, 0.05],
+  [0.62, -0.2],
+  [0.35, -0.35],
+  [-0.1, -0.38],
+  [-0.5, -0.3],
+  [-0.8, -0.1],
+];
+
+interface Epicycle {
+  frequency: number;
+  radius: number;
+  phase: number;
+}
+
+const DUCK_EPICYCLES: readonly Epicycle[] = (() => {
+  /* Resample the outline evenly by arc length, then take its Fourier series. */
+  const samples = 128;
+  const points: Array<[number, number]> = [];
+  const lengths = [0];
+  for (let i = 0; i < DUCK_OUTLINE.length; i += 1) {
+    const a = DUCK_OUTLINE[i];
+    const b = DUCK_OUTLINE[(i + 1) % DUCK_OUTLINE.length];
+    lengths.push(lengths[i] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+  const total = lengths[lengths.length - 1];
+  for (let s = 0; s < samples; s += 1) {
+    const at = (s / samples) * total;
+    let i = 0;
+    while (lengths[i + 1] < at) i += 1;
+    const a = DUCK_OUTLINE[i];
+    const b = DUCK_OUTLINE[(i + 1) % DUCK_OUTLINE.length];
+    const f = (at - lengths[i]) / (lengths[i + 1] - lengths[i]);
+    points.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+  }
+  const terms: Epicycle[] = [];
+  for (let k = -24; k <= 24; k += 1) {
+    let re = 0;
+    let im = 0;
+    for (let n = 0; n < samples; n += 1) {
+      const angle = (-TAU * k * n) / samples;
+      re += points[n][0] * Math.cos(angle) - points[n][1] * Math.sin(angle);
+      im += points[n][0] * Math.sin(angle) + points[n][1] * Math.cos(angle);
+    }
+    terms.push({ frequency: k, radius: Math.hypot(re, im) / samples, phase: Math.atan2(im, re) });
+  }
+  return terms.sort((a, b) => b.radius - a.radius).slice(0, 15);
+})();
+
+function epicycleTip(s: number, limit = DUCK_EPICYCLES.length): readonly [number, number] {
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < limit; i += 1) {
+    const term = DUCK_EPICYCLES[i];
+    const angle = term.frequency * s * TAU + term.phase;
+    x += term.radius * Math.cos(angle);
+    y += term.radius * Math.sin(angle);
+  }
+  return [x, y];
+}
+
+function paintEpicycles(t: number): string {
+  const period = 8;
+  const s = (t % period) / period;
+  const place = (x: number, y: number): [number, number] => [(x + 0.06) * 1.45, -(y - 0.2) * 1.45];
+  return paintPlotted((plot) => {
+    for (let back = 0; back < 150; back += 1) {
+      const age = back / 150;
+      const [x, y] = epicycleTip(s - age * 0.85);
+      const [u, v] = place(x, y);
+      plot(u, v, 0.95 - age * 0.65);
+    }
+    let x = 0;
+    let y = 0;
+    for (const term of DUCK_EPICYCLES) {
+      const angle = term.frequency * s * TAU + term.phase;
+      const nx = x + term.radius * Math.cos(angle);
+      const ny = y + term.radius * Math.sin(angle);
+      const [cu, cv] = place(x, y);
+      const [nu, nv] = place(nx, ny);
+      if (term.radius > 0.04) traceRing(plot, cu, cv, term.radius * 1.45, term.radius * 1.45, 0.16);
+      traceLine(plot, cu, cv, nu, nv, 0.42);
+      x = nx;
+      y = ny;
+    }
+    const [pu, pv] = place(x, y);
+    plot(pu, pv, 1);
+  });
+}
+
+/* -- Double pendulum: chaos on two hinges, with a trace behind it ---------- */
+
+const PENDULUM_RATE = 50;
+const PENDULUM_SECONDS = 48;
+let pendulumTrack: Float32Array | null = null;
+
+function pendulumAngles(): Float32Array {
+  if (pendulumTrack) return pendulumTrack;
+  const frames = PENDULUM_RATE * PENDULUM_SECONDS;
+  const track = new Float32Array(frames * 2);
+  let state = [2.6, 0, 2.2, 0];
+  const g = 9.81;
+  const derive = ([a1, w1, a2, w2]: number[]) => {
+    const delta = a1 - a2;
+    const den = 3 - Math.cos(2 * a1 - 2 * a2);
+    const acc1 =
+      (-3 * g * Math.sin(a1) - g * Math.sin(a1 - 2 * a2) - 2 * Math.sin(delta) * (w2 * w2 + w1 * w1 * Math.cos(delta))) /
+      den;
+    const acc2 =
+      (2 * Math.sin(delta) * (w1 * w1 * 2 + g * 2 * Math.cos(a1) + w2 * w2 * Math.cos(delta))) / den;
+    return [w1, acc1, w2, acc2];
+  };
+  const dt = 1 / (PENDULUM_RATE * 4);
+  for (let frame = 0; frame < frames; frame += 1) {
+    track[frame * 2] = state[0];
+    track[frame * 2 + 1] = state[2];
+    for (let sub = 0; sub < 4; sub += 1) {
+      const k1 = derive(state);
+      const k2 = derive(state.map((value, i) => value + (k1[i] * dt) / 2));
+      const k3 = derive(state.map((value, i) => value + (k2[i] * dt) / 2));
+      const k4 = derive(state.map((value, i) => value + k3[i] * dt));
+      state = state.map((value, i) => value + ((k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) * dt) / 6);
+    }
+  }
+  pendulumTrack = track;
+  return track;
+}
+
+function paintDoublePendulum(t: number): string {
+  const track = pendulumAngles();
+  const frames = PENDULUM_RATE * PENDULUM_SECONDS;
+  const local = (t * 0.8) % PENDULUM_SECONDS;
+  const frame = Math.floor(local * PENDULUM_RATE);
+  const pivotV = -0.05;
+  const arm = 0.44;
+  const bobs = (index: number) => {
+    const a1 = track[index * 2];
+    const a2 = track[index * 2 + 1];
+    const u1 = Math.sin(a1) * arm;
+    const v1 = pivotV + Math.cos(a1) * arm;
+    return [u1, v1, u1 + Math.sin(a2) * arm, v1 + Math.cos(a2) * arm] as const;
+  };
+  return paintPlotted((plot) => {
+    /* The trace never reaches back across the loop point. */
+    const reach = Math.min(110, frame);
+    for (let back = reach; back > 0; back -= 1) {
+      const [, , u2, v2] = bobs((frame - back + frames) % frames);
+      plot(u2, v2, 0.15 + 0.45 * (1 - back / 110));
+    }
+    const [u1, v1, u2, v2] = bobs(frame);
+    traceLine(plot, -0.25, pivotV, 0.25, pivotV, 0.35);
+    traceLine(plot, 0, pivotV, u1, v1, 0.55);
+    traceLine(plot, u1, v1, u2, v2, 0.55);
+    traceRing(plot, u1, v1, 0.05, 0.05, 0.85);
+    traceRing(plot, u2, v2, 0.06, 0.06, 1);
+  });
+}
+
+/* -- Pendulum wave: fifteen pendulums drifting in and out of step ---------- */
+
+function paintPendulumWave(t: number): string {
+  const cycle = 30;
+  const middle = (H - 1) / 2;
+  /* Fourteen pendulums, two columns each. Splitting a bob between the two
+     rows it straddles keeps the travelling snake smooth at ten rows tall. */
+  return paintGrid((x, y) => {
+    const rate = TAU * ((18 + Math.floor(x / 2)) / cycle);
+    const row = middle + middle * 0.92 * Math.cos(rate * t);
+    const lag = middle + middle * 0.92 * Math.cos(rate * (t - 0.06));
+    const bob = clamp01(1 - Math.abs(y - row));
+    const trail = clamp01(1 - Math.abs(y - lag)) * 0.4;
+    const rest = Math.abs(y - middle) < 1 ? 0.06 : 0;
+    return Math.max(rest, trail, bob);
+  });
+}
+
+/* -- Harmonic strings: four strings ringing in their own modes -------------- */
+
+function paintHarmonicStrings(t: number): string {
+  const left = -1.5;
+  const right = 1.5;
+  return paintPlotted((plot) => {
+    traceLine(plot, left, -0.9, left, 0.9, 0.3);
+    traceLine(plot, right, -0.9, right, 0.9, 0.3);
+    for (let string = 0; string < 4; string += 1) {
+      const base = -0.66 + string * 0.44;
+      const mode = string + 1;
+      const since = (((t - string * 1.5) % 6) + 6) % 6;
+      const amp = 0.17 * Math.exp(-since * 0.5) * clamp01(since / 0.08);
+      const swing = Math.cos((8 + mode * 3.5) * t);
+      for (let i = 0; i <= 70; i += 1) {
+        const x = i / 70;
+        const u = left + x * (right - left);
+        const shape = Math.sin(mode * Math.PI * x);
+        plot(u, base + amp * shape * swing, 0.35 + 0.5 * Math.abs(shape) * clamp01(amp * 7));
+        /* The faint envelope shows the mode even when the string is crossing. */
+        if (amp > 0.03 && i % 2 === 0) {
+          plot(u, base + amp * Math.abs(shape), 0.12);
+          plot(u, base - amp * Math.abs(shape), 0.12);
+        }
+      }
+    }
+  });
+}
+
+/* -- Radial visualizer: a ring of bars pumping to a beat --------------------- */
+
+function paintRadialVisualizer(t: number): string {
+  const beat = Math.exp(-fract(t * 2.1) * 5);
+  const bars = 32;
+  const spin = t * 0.25;
+  const inner = 0.32 + beat * 0.05;
+  return paintPlotted((plot) => {
+    for (let bar = 0; bar < bars; bar += 1) {
+      const angle = spin + (bar / bars) * TAU;
+      const band = Math.min(bar, bars - bar);
+      const wobble = 0.5 + 0.5 * Math.sin(t * (2.3 + hash(band * 3.7) * 3) + band);
+      const level = clamp01(0.2 + wobble * 0.4 + beat * (1 - band / 16) * 0.5);
+      const length = 0.08 + level * 0.52;
+      for (let s = 0; s <= 7; s += 1) {
+        const r = inner + (s / 7) * length;
+        plot(Math.cos(angle) * r, Math.sin(angle) * r, 0.4 + 0.6 * (s / 7) * level);
+      }
+    }
+    traceRing(plot, 0, 0, inner - 0.1, inner - 0.1, 0.3 + beat * 0.6);
+  });
+}
+
+/* -- Borromean rings: three rings, no two linked, all three inseparable ---- */
+
+function paintBorromeanRings(t: number): string {
+  const yaw = t * 0.5;
+  const pitch = t * 0.31;
+  return paintDepth((plot) => {
+    for (let ring = 0; ring < 3; ring += 1) {
+      for (let sample = 0; sample < 150; sample += 1) {
+        const s = (sample / 150) * TAU;
+        const a = 2 * Math.cos(s) * 0.5;
+        const b = Math.sin(s) * 0.5;
+        /* Three ellipses in mutually perpendicular planes. */
+        const point: Vec3 = ring === 0 ? [a, b, 0] : ring === 1 ? [0, a, b] : [b, 0, a];
+        const [u, v, z] = lens3(spin3(point, yaw, pitch), 0.82);
+        plot(u, v, z, 0.35 + 0.65 * clamp01(0.5 - z));
+      }
+    }
+  });
+}
+
+/* -- Dodecahedron: twelve pentagons turning slowly -------------------------- */
+
+const PHI = (1 + Math.sqrt(5)) / 2;
+const DODECA_VERTICES: readonly Vec3[] = (() => {
+  const out: Vec3[] = [];
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) out.push([x, y, z]);
+  for (const a of [-1, 1]) {
+    for (const b of [-1, 1]) {
+      out.push([0, a / PHI, b * PHI]);
+      out.push([a / PHI, b * PHI, 0]);
+      out.push([a * PHI, 0, b / PHI]);
+    }
+  }
+  return out;
+})();
+const DODECA_EDGES: ReadonlyArray<readonly [number, number]> = (() => {
+  const edges: Array<[number, number]> = [];
+  for (let a = 0; a < DODECA_VERTICES.length; a += 1) {
+    for (let b = a + 1; b < DODECA_VERTICES.length; b += 1) {
+      const [ax, ay, az] = DODECA_VERTICES[a];
+      const [bx, by, bz] = DODECA_VERTICES[b];
+      if (Math.abs(Math.hypot(ax - bx, ay - by, az - bz) - 2 / PHI) < 1e-6) edges.push([a, b]);
+    }
+  }
+  return edges;
+})();
+
+function paintDodecahedron(t: number): string {
+  const yaw = t * 0.55;
+  const pitch = t * 0.37;
+  const placed = DODECA_VERTICES.map((vertex) => lens3(spin3(vertex, yaw, pitch), 0.5));
+  return paintDepth((plot) => {
+    for (const [a, b] of DODECA_EDGES) depthSegment(plot, placed[a], placed[b], -1.7, 1.7, 0.1);
+    for (const [u, v, z] of placed) plot(u, v, z - 0.05, 0.6 + 0.4 * clamp01(0.5 - z / 3.4));
+  });
+}
+
+/* -- Star tetrahedron: two tetrahedra turning through each other ------------ */
+
+function tetraVertices(flip: number, yaw: number): Vec3[] {
+  const out: Vec3[] = [[0, -flip, 0]];
+  for (let k = 0; k < 3; k += 1) {
+    const angle = yaw + (k / 3) * TAU + (flip < 0 ? Math.PI / 3 : 0);
+    out.push([Math.cos(angle) * 0.943, flip / 3, Math.sin(angle) * 0.943]);
+  }
+  return out;
+}
+
+function paintStarTetrahedron(t: number): string {
+  const pitch = 0.32 + Math.sin(t * 0.4) * 0.12;
+  return paintDepth((plot) => {
+    for (const [flip, yaw] of [
+      [1, t * 0.6],
+      [-1, -t * 0.6],
+    ]) {
+      const placed = tetraVertices(flip, yaw).map((vertex) => lens3(spin3(vertex, 0, pitch), 0.88));
+      for (let a = 0; a < 4; a += 1) {
+        for (let b = a + 1; b < 4; b += 1) depthSegment(plot, placed[a], placed[b], -1, 1, 0.25);
+      }
+    }
+  });
+}
+
+/* -- Umbrella: rain running off an umbrella ------------------------------- */
+
+function paintUmbrella(t: number): string {
+  const cu = Math.sin(t * 0.6) * 0.08;
+  const cv = 0.02;
+  const ribs = 6;
+  const canopyV = (u: number) => {
+    const x = clamp01(1 - ((u - cu) / 1.0) ** 2);
+    return cv - Math.sqrt(x) * 0.55;
+  };
+  return paintPlotted((plot) => {
+    /* Rain only falls where the canopy does not cover. */
+    for (let drop = 0; drop < 46; drop += 1) {
+      const u = hash(drop * 3.7) * 3.4 - 1.7;
+      const v = fract(t * (0.55 + hash(drop * 1.9) * 0.3) + hash(drop * 5.3)) * 2.3 - 1.15;
+      const covered = Math.abs(u - cu) < 1.0 && v > canopyV(u);
+      if (covered) continue;
+      plot(u, v, 0.4);
+      plot(u - 0.02, v - 0.12, 0.18);
+    }
+    for (let s = 0; s <= 48; s += 1) {
+      const angle = Math.PI + (s / 48) * Math.PI;
+      plot(cu + Math.cos(angle) * 1.0, cv + Math.sin(angle) * 0.55, 0.85);
+    }
+    /* The hem sags between the rib tips. */
+    for (let rib = 0; rib < ribs; rib += 1) {
+      const a = Math.PI + (rib / ribs) * Math.PI;
+      const b = Math.PI + ((rib + 1) / ribs) * Math.PI;
+      const au = cu + Math.cos(a) * 1.0;
+      const bu = cu + Math.cos(b) * 1.0;
+      const av = cv + Math.sin(a) * 0.55;
+      const bv = cv + Math.sin(b) * 0.55;
+      for (let s = 0; s <= 8; s += 1) {
+        const f = s / 8;
+        plot(au + (bu - au) * f, av + (bv - av) * f + Math.sin(f * Math.PI) * 0.08 + 0.02, 0.55);
+      }
+      if (rib > 0) traceLine(plot, cu, cv - 0.55, au, av, 0.3);
+      /* A drip gathers at each rib tip and lets go. */
+      const drip = fract(t * 0.9 + hash(rib * 2.1));
+      plot(au, av + 0.05 + drip * drip * 0.9, 0.7 * (1 - drip * 0.5));
+    }
+    traceLine(plot, cu, cv - 0.65, cu, 0.82, 0.7);
+    for (let s = 0; s <= 6; s += 1) {
+      const angle = (s / 6) * Math.PI;
+      plot(cu + 0.1 - Math.cos(angle) * 0.1, 0.82 + Math.sin(angle) * 0.1, 0.7);
+    }
+    for (let x = 0; x <= 40; x += 1) plot(-1.65 + (x / 40) * 3.3, 0.96, 0.15);
+  });
+}
+
+/* -- Spacetime fabric: a grid pulled about by two orbiting masses ---------- */
+
+function paintSpacetimeFabric(t: number): string {
+  const orbit = t * 0.8;
+  const masses: Array<[number, number, number]> = [
+    [Math.cos(orbit) * 0.62, Math.sin(orbit) * 0.32, 0.09],
+    [-Math.cos(orbit) * 0.62, -Math.sin(orbit) * 0.32, 0.06],
+  ];
+  /* Each grid point is pulled towards the masses, harder the closer it is. */
+  const bend = (u: number, v: number): readonly [number, number] => {
+    let du = 0;
+    let dv = 0;
+    for (const [mu, mv, mass] of masses) {
+      const dx = u - mu;
+      const dy = v - mv;
+      const d2 = dx * dx + dy * dy + 0.05;
+      du -= (mass * dx) / d2;
+      dv -= (mass * dy) / d2;
+    }
+    return [u + du, v + dv];
+  };
+  return paintPlotted((plot) => {
+    for (let k = -4; k <= 4; k += 1) {
+      for (let s = 0; s <= 44; s += 1) {
+        const [u, v] = bend(k * 0.4, -1.1 + (s / 44) * 2.2);
+        plot(u, v, 0.32);
+      }
+    }
+    for (let k = -2; k <= 2; k += 1) {
+      for (let s = 0; s <= 70; s += 1) {
+        const [u, v] = bend(-1.8 + (s / 70) * 3.6, k * 0.4);
+        plot(u, v, 0.32);
+      }
+    }
+    masses.forEach(([mu, mv, mass]) => {
+      const radius = mass * 1.3;
+      traceRing(plot, mu, mv, radius, radius, 1);
+      plot(mu, mv, 1);
+    });
+  });
+}
+
+/* -- Polygon nest: triangle, square and pentagon, each at its own pace ----- */
+
+function paintPolygonNest(t: number): string {
+  return paintPlotted((plot) => {
+    for (let ring = 0; ring < 3; ring += 1) {
+      const sides = 3 + ring;
+      const radius = 0.32 + ring * 0.31;
+      const turn = t * (0.55 - ring * 0.3) + Math.sin(t * 0.7 + ring) * 0.25;
+      /* A pulse runs outward through the rings, one after another. */
+      const pulse = Math.max(0, Math.sin(t * 1.6 - ring * 0.9));
+      for (let side = 0; side < sides; side += 1) {
+        const a = turn + (side / sides) * TAU - Math.PI / 2;
+        const b = turn + ((side + 1) / sides) * TAU - Math.PI / 2;
+        traceLine(
+          plot,
+          Math.cos(a) * radius,
+          Math.sin(a) * radius,
+          Math.cos(b) * radius,
+          Math.sin(b) * radius,
+          0.4 + 0.55 * pulse,
+        );
+      }
+    }
+  });
+}
+
+/* -- Day and night: the sun and the moon taking turns over the hills ------- */
+
+function hillLine(u: number): number {
+  return 0.5 + Math.sin(u * 2.1 + 1) * 0.1 + Math.sin(u * 4.3) * 0.05;
+}
+
+function paintDayNight(t: number): string {
+  const cycle = 12;
+  const phase = (t % cycle) / cycle;
+  const isSun = phase < 0.5;
+  const along = isSun ? phase * 2 : (phase - 0.5) * 2;
+  const angle = Math.PI * (1 - along);
+  const bu = Math.cos(angle) * 1.4;
+  const bv = 0.55 - Math.sin(angle) * 1.2;
+  const night = isSun ? 0 : Math.sin(along * Math.PI);
+  return paintPlotted((plot) => {
+    for (let s = 0; s < 18; s += 1) {
+      const su = hash(s * 4.3) * 3.2 - 1.6;
+      const sv = hash(s * 7.9) * 1.3 - 0.95;
+      const twinkle = 0.5 + 0.5 * Math.sin(t * 3 + s * 2.4);
+      if (sv < hillLine(su) - 0.1) plot(su, sv, (0.15 + twinkle * 0.35) * night);
+    }
+    /* Anything below the ridge is hidden, which makes the rise and set. */
+    const sky = (u: number, v: number, weight: number) => {
+      if (v < hillLine(u) - 0.04) plot(u, v, weight);
+    };
+    if (isSun) {
+      for (let a = 0; a < 20; a += 1) {
+        const ang = (a / 20) * TAU;
+        sky(bu + Math.cos(ang) * 0.17, bv + Math.sin(ang) * 0.17, 0.9);
+      }
+      sky(bu, bv, 0.5);
+      for (let ray = 0; ray < 8; ray += 1) {
+        const ang = (ray / 8) * TAU + t * 0.6;
+        for (let s = 0; s <= 2; s += 1) {
+          const reach = 0.25 + s * 0.06;
+          sky(bu + Math.cos(ang) * reach, bv + Math.sin(ang) * reach, 0.6 - s * 0.12);
+        }
+      }
+    } else {
+      for (let a = 0; a < 26; a += 1) {
+        const ang = (a / 26) * TAU;
+        for (const radius of [0.2, 0.13]) {
+          const pu = bu + Math.cos(ang) * radius;
+          const pv = bv + Math.sin(ang) * radius;
+          /* A crescent: whatever the offset disc covers is shadow. */
+          if (Math.hypot(pu - bu - 0.1, pv - bv + 0.04) > 0.17) sky(pu, pv, 0.9);
+        }
+      }
+    }
+    for (let x = 0; x <= 60; x += 1) {
+      const u = -1.7 + (x / 60) * 3.4;
+      plot(u, hillLine(u), 0.45);
+      plot(u, 0.8 + Math.sin(u * 1.4 + 2) * 0.08, 0.25);
+    }
+  });
+}
+
+/* -- Enso: one brush stroke circle, painted and let go ---------------------- */
+
+function paintEnso(t: number): string {
+  const cycle = 6.5;
+  const epoch = Math.floor(t / cycle);
+  const local = t - epoch * cycle;
+  const drawn = 1 - Math.pow(1 - clamp01(local / 2.2), 3);
+  const fade = clamp01((cycle - local) / 1.3);
+  const start = hash(epoch * 3.1 + 0.4) * TAU;
+  const radius = 0.66 + hash(epoch * 5.7 + 0.2) * 0.1;
+  const sweep = TAU * (0.84 + hash(epoch * 9.3 + 0.7) * 0.09);
+  return paintPlotted((plot) => {
+    const samples = 170;
+    for (let i = 0; i <= samples * drawn; i += 1) {
+      const s = i / samples;
+      const angle = start + s * sweep;
+      /* Heavy where the brush lands, thinning and breaking up as it runs dry. */
+      const width = 0.22 * (1 - s * 0.72) + 0.03;
+      const wobble = 1 + 0.04 * Math.sin(s * 9 + epoch);
+      for (let bristle = 0; bristle < 5; bristle += 1) {
+        const dry = s > 0.5 && hash(bristle * 13.1 + Math.floor(s * 40) + epoch * 7) < (s - 0.5) * 1.7;
+        if (dry) continue;
+        const r = radius * wobble + (bristle / 4 - 0.5) * width;
+        plot(Math.cos(angle) * r, Math.sin(angle) * r, (0.55 + 0.45 * (1 - s)) * fade);
+      }
+    }
+  });
+}
+
+/* -- Constellation: stars found, joined into a figure, and let go ----------- */
+
+function paintConstellation(t: number): string {
+  const cycle = 9;
+  const epoch = Math.floor(t / cycle);
+  const local = t - epoch * cycle;
+  const fade = clamp01((cycle - local) / 1.2);
+  const random = seededRandom(epoch * 31 + 5);
+  const stars: Array<[number, number]> = [];
+  for (let s = 0; s < 7; s += 1) stars.push([random() * 2.6 - 1.3, random() * 1.4 - 0.7]);
+  /* Walk nearest neighbours from the leftmost star so the figure has no jumps. */
+  const chain: Array<[number, number]> = [stars.reduce((a, b) => (b[0] < a[0] ? b : a))];
+  const left = stars.filter((star) => star !== chain[0]);
+  while (left.length) {
+    const [cu, cv] = chain[chain.length - 1];
+    let best = 0;
+    for (let i = 1; i < left.length; i += 1) {
+      if (Math.hypot(left[i][0] - cu, left[i][1] - cv) < Math.hypot(left[best][0] - cu, left[best][1] - cv)) best = i;
+    }
+    chain.push(left.splice(best, 1)[0]);
+  }
+  return paintPlotted((plot) => {
+    for (let s = 0; s < 16; s += 1) {
+      const twinkle = 0.5 + 0.5 * Math.sin(t * (1.2 + hash(s * 2.3) * 2) + s * 4);
+      plot(hash(s * 7.1) * 3.3 - 1.65, hash(s * 3.9) * 1.9 - 0.95, 0.06 + twinkle * 0.16);
+    }
+    for (let k = 0; k + 1 < chain.length; k += 1) {
+      const progress = clamp01((local - 1.6 - k * 0.45) / 0.45);
+      if (progress <= 0) continue;
+      const [au, av] = chain[k];
+      const [bu, bv] = chain[k + 1];
+      traceLine(plot, au, av, au + (bu - au) * progress, av + (bv - av) * progress, 0.45 * fade);
+    }
+    chain.forEach(([u, v], k) => {
+      const shown = clamp01((local - k * 0.22) / 0.3);
+      const twinkle = 0.85 + 0.15 * Math.sin(t * 3 + k * 2);
+      plot(u, v, shown * twinkle * fade);
+      plot(u - 0.07, v, shown * 0.45 * fade);
+      plot(u + 0.07, v, shown * 0.45 * fade);
+    });
+  });
+}
+
+/* -- Sky lanterns: paper lanterns rising off still water -------------------- */
+
+function paintSkyLanterns(t: number): string {
+  const waterline = 0.58;
+  return paintPlotted((plot) => {
+    for (let x = 0; x <= 40; x += 1) {
+      const u = -1.6 + (x / 40) * 3.2;
+      if (fract(u * 1.6 + t * 0.4 + Math.sin(x) * 0.3) < 0.55) plot(u, waterline, 0.22);
+    }
+    for (let k = 0; k < 9; k += 1) {
+      const depth = hash(k * 4.1);
+      const scale = 0.6 + depth * 0.4;
+      const progress = fract(t * (0.05 + depth * 0.04) + hash(k * 9.7));
+      const v = waterline - 0.08 - progress * 1.7;
+      const u = (hash(k * 2.9) * 2 - 1) * 1.35 + Math.sin(t * 0.8 + k) * 0.08 * (0.3 + progress);
+      const flicker = 0.82 + 0.18 * Math.sin(t * 5 + k * 3);
+      const glow = (0.45 + depth * 0.55) * flicker * clamp01((v + 1.05) * 3);
+      const halfW = 0.06 * scale;
+      const halfH = 0.08 * scale;
+      for (let gy = -1; gy <= 1; gy += 1) {
+        for (let gx = -1; gx <= 1; gx += 1) {
+          const lit = glow * (gy === 1 ? 1 : 0.8);
+          plot(u + gx * halfW, v + gy * halfH, lit);
+          /* Mirror into the water, broken up by ripples, if close enough. */
+          const mirrored = 2 * waterline - v - gy * halfH;
+          if (mirrored < 1 && mirrored > waterline + 0.06) {
+            plot(u + gx * halfW + Math.sin(t * 3 + mirrored * 14) * 0.05, mirrored, lit * 0.35);
+          }
+        }
+      }
+    }
+  });
+}
+
+/* -- Falling leaves: leaves tumbling down on a lazy wind -------------------- */
+
+function paintFallingLeaves(t: number): string {
+  return paintPlotted((plot) => {
+    for (let k = 0; k < 7; k += 1) {
+      const speed = 0.1 + hash(k * 3.7) * 0.06;
+      const progress = fract(t * speed + hash(k * 3.3));
+      const cv = -1.2 + progress * 2.4;
+      const cu = (hash(k * 7.7) * 2 - 1) * 1.3 + Math.sin(t * 0.9 + k * 2) * 0.35 + progress * 0.3;
+      const spin = t * (1 + hash(k * 1.9)) + k;
+      /* Tumbling shows up as the leaf's width collapsing and opening. */
+      const flip = Math.cos(t * (1.6 + hash(k * 5.3) * 0.8) + k);
+      const weight = 0.55 + hash(k * 6.1) * 0.4;
+      const axisU = Math.cos(spin);
+      const axisV = Math.sin(spin);
+      for (let s = 0; s <= 14; s += 1) {
+        const f = s / 14;
+        const along = (f - 0.5) * 0.36;
+        const width = 0.1 * Math.sin(Math.PI * f) * flip;
+        const mu = cu + axisU * along;
+        const mv = cv + axisV * along;
+        plot(mu - axisV * width, mv + axisU * width, weight);
+        plot(mu + axisV * width, mv - axisU * width, weight);
+        plot(mu, mv, weight * 0.7);
+      }
+      plot(cu - axisU * 0.24, cv - axisV * 0.24, weight * 0.6);
+    }
+  });
+}
+
+/* -- Manta ray: a ray gliding up through drifting plankton ------------------ */
+
+function pointInPolygon(u: number, v: number, polygon: ReadonlyArray<readonly [number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const [ui, vi] = polygon[i];
+    const [uj, vj] = polygon[j];
+    if (vi > v !== vj > v && u < ((uj - ui) * (v - vi)) / (vj - vi) + ui) inside = !inside;
+  }
+  return inside;
+}
+
+function quadratic(a: readonly [number, number], c: readonly [number, number], b: readonly [number, number], f: number) {
+  const g = 1 - f;
+  return [g * g * a[0] + 2 * g * f * c[0] + f * f * b[0], g * g * a[1] + 2 * g * f * c[1] + f * f * b[1]] as const;
+}
+
+function paintMantaRay(t: number): string {
+  const flap = Math.sin(t * 1.6);
+  const bank = Math.sin(t * 0.4) * 0.16;
+  const cu = Math.sin(t * 0.3) * 0.25;
+  const cv = Math.cos(t * 0.37) * 0.06 - 0.05;
+  const span = 1.3 * (1 - 0.12 * flap * flap);
+  const tip: [number, number] = [span, 0.1 - flap * 0.14];
+  const half: Array<readonly [number, number]> = [[0, -0.44]];
+  for (let s = 1; s <= 10; s += 1) half.push(quadratic([0.14, -0.4], [0.62, -0.36 + flap * 0.06], tip, s / 10));
+  for (let s = 1; s <= 8; s += 1) half.push(quadratic(tip, [0.66, 0.26], [0.26, 0.28], s / 8));
+  half.push([0.1, 0.38]);
+  const outline = [...half, ...[...half].reverse().map(([x, y]) => [-x, y] as const)];
+  const cosB = Math.cos(bank);
+  const sinB = Math.sin(bank);
+  const place = ([x, y]: readonly [number, number]) => [cu + x * cosB - y * sinB, cv + x * sinB + y * cosB] as const;
+  const polygon = outline.map(place);
+  return paintPlotted((plot) => {
+    for (let p = 0; p < 24; p += 1) {
+      const pv = fract(hash(p * 2.3) + t * (0.08 + hash(p * 4.1) * 0.06)) * 2.2 - 1.1;
+      plot(hash(p * 8.7) * 3.2 - 1.6, pv, 0.2 + hash(p * 1.3) * 0.15);
+    }
+    for (let gv = -1; gv <= 1; gv += 0.09) {
+      for (let gu = -1.7; gu <= 1.7; gu += 0.055) {
+        if (pointInPolygon(gu, gv, polygon)) plot(gu, gv, 0.34 + 0.12 * Math.sin(gu * 3 + gv * 4));
+      }
+    }
+    for (let i = 0; i < polygon.length; i += 1) {
+      const [au, av] = polygon[i];
+      const [bu, bv] = polygon[(i + 1) % polygon.length];
+      traceLine(plot, au, av, bu, bv, 0.85);
+    }
+    for (const side of [-1, 1]) {
+      const [fu, fv] = place([side * 0.15, -0.42]);
+      const [hu, hv] = place([side * 0.12, -0.56]);
+      traceLine(plot, fu, fv, hu, hv, 0.75);
+    }
+    const [su, sv] = place([0, 0.38]);
+    const [eu, ev] = place([Math.sin(t * 1.6 - 1) * 0.12, 0.98]);
+    traceLine(plot, su, sv, eu, ev, 0.6, 0.25);
+  });
+}
+
+/* -- Geese: a V of birds rowing across a pale sky --------------------------- */
+
+function paintGeese(t: number): string {
+  const lead = fract(t * 0.07) * 5.6 - 1.9;
+  return paintPlotted((plot) => {
+    for (let streak = 0; streak < 3; streak += 1) {
+      const sv = -0.55 + streak * 0.55;
+      const su = fract(-t * (0.02 + streak * 0.01) + streak * 0.37) * 4.6 - 2.3;
+      for (let s = 0; s <= 24; s += 1) {
+        const f = s / 24;
+        plot(su + f * 1.2, sv + Math.sin(f * Math.PI) * -0.05, 0.12 + Math.sin(f * Math.PI) * 0.1);
+      }
+    }
+    for (let bird = 0; bird < 7; bird += 1) {
+      const rank = Math.ceil(bird / 2);
+      const side = bird === 0 ? 0 : bird % 2 === 0 ? 1 : -1;
+      const bu = lead - rank * 0.34;
+      const bv = -0.12 + side * rank * 0.2 + Math.sin(t * 1.3 + bird) * 0.025;
+      const beat = Math.sin(t * 5.5 - rank * 0.7);
+      for (const wing of [-1, 1]) {
+        const elbowU = bu + wing * 0.08;
+        const elbowV = bv - 0.03 - beat * 0.04;
+        const tipU = bu + wing * 0.17;
+        const tipV = bv - 0.02 - beat * 0.1;
+        traceLine(plot, bu, bv, elbowU, elbowV, 0.85);
+        traceLine(plot, elbowU, elbowV, tipU, tipV, 0.7);
+      }
+      plot(bu + 0.04, bv + 0.01, 1);
+    }
+  });
+}
+
+/* -- Drop splash: a drop, its crown, the jet, and the rings ----------------- */
+
+function paintDropSplash(t: number): string {
+  const surface = 0.4;
+  const local = t % 3.4;
+  return paintPlotted((plot) => {
+    const impact = local - 0.7;
+    let rippleShift = (_u: number) => 0;
+    if (impact > 0) {
+      rippleShift = (u: number) => {
+        let lift = 0;
+        for (let ring = 0; ring < 3; ring += 1) {
+          const radius = (impact - ring * 0.3) * 0.75;
+          if (radius <= 0) continue;
+          lift += 0.05 * Math.exp(-impact * 0.8) * Math.exp(-Math.pow((Math.abs(u) - radius) / 0.08, 2));
+        }
+        return lift;
+      };
+    }
+    for (let x = 0; x <= 60; x += 1) {
+      const u = -1.65 + (x / 60) * 3.3;
+      plot(u, surface - rippleShift(u), 0.4);
+    }
+    if (impact < 0) {
+      const fall = local / 0.7;
+      const v = -1.1 + fall * fall * (surface + 1.1);
+      traceRing(plot, 0, v, 0.06, 0.06, 0.95);
+      plot(0, v - 0.1, 0.6);
+      return;
+    }
+    for (let ring = 0; ring < 3; ring += 1) {
+      const radius = (impact - ring * 0.3) * 0.75;
+      if (radius > 0.05) traceRing(plot, 0, surface, radius, radius * 0.18, 0.35 * Math.exp(-impact * 0.6));
+    }
+    if (impact < 0.8) {
+      const radius = 0.15 + impact * 0.9;
+      const height = Math.sin((impact / 0.8) * Math.PI) * 0.4;
+      traceRing(plot, 0, surface - height, radius, radius * 0.18, 0.85);
+      traceLine(plot, -radius, surface, -radius, surface - height, 0.6);
+      traceLine(plot, radius, surface, radius, surface - height, 0.6);
+    }
+    if (impact > 0.2 && impact < 1.2) {
+      const flight = impact - 0.2;
+      for (let drop = 0; drop < 8; drop += 1) {
+        const angle = (drop / 8) * TAU + 0.2;
+        const u = Math.cos(angle) * (0.3 + flight * 0.9);
+        const v = surface - 0.3 - Math.sin(angle) * 0.05 - flight * 0.9 + flight * flight * 2.2;
+        if (v < surface) plot(u, v, 0.9);
+      }
+    }
+    if (impact > 0.9 && impact < 2.1) {
+      const rise = (impact - 0.9) / 1.2;
+      const height = Math.sin(rise * Math.PI) * 0.6;
+      traceLine(plot, 0, surface, 0, surface - height, 0.95, 0.75);
+      if (rise > 0.4) {
+        const pinch = surface - height - 0.14 - (rise - 0.4) * 0.3;
+        if (pinch < surface - 0.05) traceRing(plot, 0, pinch, 0.05, 0.05, 1);
+      }
+    }
+  });
+}
+
+/* -- Tendril: a jointed stem reaching after a drifting firefly -------------- */
+
+function paintTendril(t: number): string {
+  const segments = 9;
+  const length = 0.17;
+  const base: [number, number] = [0, 0.95];
+  const target: [number, number] = [
+    Math.sin(t * 0.53) * 1.15 + Math.sin(t * 1.3) * 0.18,
+    -0.2 + Math.cos(t * 0.71) * 0.45,
+  ];
+  /* FABRIK from the same rest pose every frame keeps the pose a pure function
+     of time while still converging to a natural reach. */
+  const joints: Array<[number, number]> = [];
+  for (let j = 0; j <= segments; j += 1) joints.push([Math.sin(j * 0.3) * 0.08, base[1] - j * length]);
+  for (let pass = 0; pass < 14; pass += 1) {
+    joints[segments] = [target[0], target[1]];
+    for (let j = segments - 1; j >= 0; j -= 1) {
+      const [nu, nv] = joints[j + 1];
+      const d = Math.hypot(joints[j][0] - nu, joints[j][1] - nv) || 1;
+      joints[j] = [nu + ((joints[j][0] - nu) / d) * length, nv + ((joints[j][1] - nv) / d) * length];
+    }
+    joints[0] = [base[0], base[1]];
+    for (let j = 1; j <= segments; j += 1) {
+      const [pu, pv] = joints[j - 1];
+      const d = Math.hypot(joints[j][0] - pu, joints[j][1] - pv) || 1;
+      joints[j] = [pu + ((joints[j][0] - pu) / d) * length, pv + ((joints[j][1] - pv) / d) * length];
+    }
+  }
+  return paintPlotted((plot) => {
+    traceLine(plot, -0.5, 0.97, 0.5, 0.97, 0.3);
+    for (let j = 0; j < segments; j += 1) {
+      const [au, av] = joints[j];
+      const [bu, bv] = joints[j + 1];
+      traceLine(plot, au, av, bu, bv, 0.9 - (j / segments) * 0.35);
+      if (j % 3 === 1) {
+        const du = bu - au;
+        const dv = bv - av;
+        const side = j % 2 === 0 ? 1 : -1;
+        traceLine(plot, au, av, au + (du - dv * side) * 0.9, av + (dv + du * side) * 0.9, 0.45);
+      }
+    }
+    const pulse = 0.55 + 0.45 * Math.sin(t * 4);
+    plot(target[0], target[1], pulse);
+    plot(target[0] + 0.06, target[1], pulse * 0.4);
+    plot(target[0] - 0.06, target[1], pulse * 0.4);
+  });
+}
+
+/* -- Brilliant cut: a faceted gem turning, with glints ---------------------- */
+
+function paintBrilliantCut(t: number): string {
+  const facets = 8;
+  const yaw = t * 0.6;
+  const pitch = -0.32;
+  const table: Vec3[] = [];
+  const girdle: Vec3[] = [];
+  for (let k = 0; k < facets; k += 1) {
+    const a = (k / facets) * TAU;
+    const b = a + Math.PI / facets;
+    table.push([Math.cos(a) * 0.45, -0.42, Math.sin(a) * 0.45]);
+    girdle.push([Math.cos(b) * 0.88, -0.14, Math.sin(b) * 0.88]);
+  }
+  const culet: Vec3 = [0, 0.8, 0];
+  const place = (point: Vec3) => lens3(spin3(point, yaw, pitch), 1.05);
+  const tableAt = table.map(place);
+  const girdleAt = girdle.map(place);
+  const culetAt = place(culet);
+  return paintDepth((plot) => {
+    for (let k = 0; k < facets; k += 1) {
+      const next = (k + 1) % facets;
+      depthSegment(plot, tableAt[k], tableAt[next], -1, 1, 0.3);
+      depthSegment(plot, girdleAt[k], girdleAt[next], -1, 1, 0.3);
+      depthSegment(plot, tableAt[k], girdleAt[k], -1, 1, 0.3);
+      depthSegment(plot, tableAt[next], girdleAt[k], -1, 1, 0.3);
+      depthSegment(plot, girdleAt[k], culetAt, -1, 1, 0.22);
+    }
+    /* A glint jumps between facet corners as the stone turns. */
+    const slot = Math.floor(t * 2.2);
+    const corner = girdleAt[Math.floor(hash(slot * 1.7) * facets)];
+    const flash = Math.sin(fract(t * 2.2) * Math.PI);
+    if (corner[2] < 0.2) {
+      for (let arm = 1; arm <= 2; arm += 1) {
+        const w = flash * (1.1 - arm * 0.3);
+        plot(corner[0] + arm * 0.07, corner[1], -9, w);
+        plot(corner[0] - arm * 0.07, corner[1], -9, w);
+        plot(corner[0], corner[1] + arm * 0.1, -9, w);
+        plot(corner[0], corner[1] - arm * 0.1, -9, w);
+      }
+    }
+  });
+}
+
+/* -- Binary star: a giant feeding on its smaller companion ------------------ */
+
+function paintBinaryStar(t: number): string {
+  const angle = t * 0.7;
+  const tilt = 0.35;
+  const giant: [number, number] = [Math.cos(angle) * 0.28, Math.sin(angle) * 0.28 * tilt];
+  const donor: [number, number] = [-Math.cos(angle) * 0.62, -Math.sin(angle) * 0.62 * tilt];
+  return paintPlotted((plot) => {
+    for (let s = 0; s < 24; s += 1) plot(hash(s * 5.1) * 3.3 - 1.65, hash(s * 2.7) * 1.9 - 0.95, 0.14);
+    /* The ring round the giant turns faster than the pair orbit. */
+    for (let d = 0; d < 26; d += 1) {
+      const a = (d / 26) * TAU + t * 2;
+      plot(giant[0] + Math.cos(a) * 0.4, giant[1] + Math.sin(a) * 0.4 * 0.3, 0.35 + 0.2 * Math.sin(a * 3));
+    }
+    for (let p = 0; p < 16; p += 1) {
+      const s = fract(t * 0.8 + p / 16);
+      const u = donor[0] + (giant[0] - donor[0]) * s;
+      const v = donor[1] + (giant[1] - donor[1]) * s;
+      const swing = Math.sin(s * Math.PI) * 0.18;
+      plot(u - Math.sin(angle) * swing, v + Math.cos(angle) * swing, 0.5 + s * 0.3);
+    }
+    for (let r = 0; r <= 4; r += 1) traceRing(plot, giant[0], giant[1], (r / 4) * 0.27, (r / 4) * 0.27, 1 - r * 0.06);
+    for (let r = 0; r <= 2; r += 1) {
+      /* The donor is pulled into a teardrop pointing at the giant. */
+      const ru = (r / 2) * 0.13;
+      traceRing(plot, donor[0], donor[1], ru, ru, 0.7);
+    }
+    traceLine(plot, donor[0], donor[1], donor[0] + (giant[0] - donor[0]) * 0.25, donor[1] + (giant[1] - donor[1]) * 0.25, 0.65, 0.4);
+  });
+}
+
+/* -- Snow globe: shaken, swirling, then settling ---------------------------- */
+
+function paintSnowGlobe(t: number): string {
+  const local = t % 8;
+  const shake = Math.sin(local * 18) * 0.05 * Math.exp(-local * 3);
+  const cu = shake;
+  const cv = -0.24;
+  const radius = 0.66;
+  const ground = 0.3;
+  return paintPlotted((plot) => {
+    traceRing(plot, cu, cv, radius, radius, 0.42);
+    for (let a = 0; a < 10; a += 1) {
+      const angle = Math.PI * 1.1 + (a / 10) * 0.7;
+      plot(cu + Math.cos(angle) * radius * 0.82, cv + Math.sin(angle) * radius * 0.82, 0.7);
+    }
+    traceLine(plot, cu - 0.5, 0.5, cu + 0.5, 0.5, 0.6);
+    traceLine(plot, cu - 0.5, 0.5, cu - 0.68, 0.92, 0.6);
+    traceLine(plot, cu + 0.5, 0.5, cu + 0.68, 0.92, 0.6);
+    traceLine(plot, cu - 0.68, 0.92, cu + 0.68, 0.92, 0.6);
+    traceLine(plot, cu - 0.55, ground, cu + 0.55, ground, 0.5);
+    for (let tier = 0; tier < 3; tier += 1) {
+      const top = ground - 0.52 + tier * 0.13;
+      const width = 0.12 + tier * 0.06;
+      traceLine(plot, cu, top, cu - width, top + 0.18, 0.75);
+      traceLine(plot, cu, top, cu + width, top + 0.18, 0.75);
+    }
+    const floor = ground - cv - 0.05;
+    for (let flake = 0; flake < 36; flake += 1) {
+      const orbit = 0.12 + hash(flake * 1.7) * 0.42;
+      const swirl = hash(flake * 2.9) * TAU + local * (1.6 + hash(flake * 3.3)) * Math.exp(-local * 0.25);
+      const su = Math.cos(swirl) * orbit;
+      const sv = Math.sin(swirl) * orbit * 0.8;
+      const restU = (hash(flake * 4.1) * 2 - 1) * 0.5;
+      const settle = ease01((local - 0.8) / 6);
+      const u = su + (restU - su) * settle + Math.sin(local * 1.3 + flake) * 0.03 * (1 - settle);
+      const v = sv + (floor - sv) * settle;
+      if (Math.hypot(u, v) < radius - 0.06) plot(cu + u, cv + v, 0.6 + hash(flake * 5.9) * 0.4);
+    }
+  });
+}
+
+/* -- Pursuit squares: squares nested in a twisting endless zoom ------------- */
+
+function paintPursuitSquares(t: number): string {
+  const step = 0.28 + Math.sin(t * 0.25) * 0.05;
+  const ratio = Math.hypot(step, 1 - step);
+  const twist = Math.atan2(step, 1 - step);
+  const phase = fract(t * 0.35);
+  return paintPlotted((plot) => {
+    for (let level = 0; level < 26; level += 2) {
+      const depth = level - phase * 2;
+      const size = 1.5 * Math.pow(ratio, depth);
+      if (size < 0.45) break;
+      const turn = depth * twist + t * 0.05;
+      const corners: Array<[number, number]> = [];
+      for (let c = 0; c < 4; c += 1) {
+        const angle = turn + Math.PI / 4 + (c * Math.PI) / 2;
+        corners.push([Math.cos(angle) * size * Math.SQRT1_2, Math.sin(angle) * size * Math.SQRT1_2]);
+      }
+      const weight = 0.3 + 0.4 * clamp01(1 - depth / 8);
+      for (let c = 0; c < 4; c += 1) {
+        const [au, av] = corners[c];
+        const [bu, bv] = corners[(c + 1) % 4];
+        traceLine(plot, au, av, bu, bv, weight);
+      }
+    }
+  });
+}
+
 /** Builds one painter. Called once per surface that shows an animation. */
 export type PainterFactory = () => Painter;
 
@@ -15691,4 +17850,57 @@ export const ASCII_ANIMATIONS: readonly PainterFactory[] = [
   stateless(paintCrabPot),
   stateless(paintHarbourCrane),
   stateless(paintSlipwayBoat),
+  /* The twelfth collection: fractals and raymarched solids, demo effects,
+     attractors and harmonic motion, turning wireframes, and quiet scenes
+     from the sky, the water and the desk. */
+  field(mandelbrotZoomField),
+  field(juliaMorphField),
+  field(newtonBasinsField),
+  field(gyroidFlightField),
+  field(mercuryDropsField),
+  field(mengerSpongeField),
+  field(synthwaveSunField),
+  field(ringedPlanetField),
+  field(accretionDiskField),
+  field(orbitalCloudField),
+  field(truchetFlowField),
+  field(rotozoomField),
+  field(rasterBarsField),
+  field(twisterBarField),
+  field(hurricaneEyeField),
+  field(cloudSeaField),
+  field(windingRoadField),
+  field(watchfulEyeField),
+  field(beatingHeartField),
+  field(isoPillarsField),
+  stateless(paintKnightsTour),
+  stateless(paintMazeRunner),
+  stateless(paintCliffordAttractor),
+  stateless(paintChaosGame),
+  stateless(paintLorenzAttractor),
+  stateless(paintDragonCurve),
+  stateless(paintEpicycles),
+  stateless(paintDoublePendulum),
+  stateless(paintPendulumWave),
+  stateless(paintHarmonicStrings),
+  stateless(paintRadialVisualizer),
+  stateless(paintBorromeanRings),
+  stateless(paintPolygonNest),
+  stateless(paintDodecahedron),
+  stateless(paintStarTetrahedron),
+  stateless(paintUmbrella),
+  stateless(paintSpacetimeFabric),
+  stateless(paintEnso),
+  stateless(paintConstellation),
+  stateless(paintSkyLanterns),
+  stateless(paintFallingLeaves),
+  stateless(paintMantaRay),
+  stateless(paintGeese),
+  stateless(paintDropSplash),
+  stateless(paintTendril),
+  stateless(paintBrilliantCut),
+  stateless(paintBinaryStar),
+  stateless(paintSnowGlobe),
+  stateless(paintPursuitSquares),
+  stateless(paintDayNight),
 ];
