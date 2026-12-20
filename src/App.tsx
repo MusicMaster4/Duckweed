@@ -2571,8 +2571,8 @@ export default function App() {
     [removeThreads],
   );
 
-  // Close threads where nothing was ever sent once they sit unused for the
-  // configured number of days. Inbox items and scheduled sends stay open.
+  // Close threads once they sit unused for the configured number of days.
+  // Pinned threads, Inbox items, scheduled sends and running work stay open.
   useUnusedThreadCleanup({
     tabs, active: activeTerm, enabled: closeUnusedThreads, days: unusedThreadDays,
     keep: () => {

@@ -1,6 +1,5 @@
 import { test, expect } from "bun:test";
-import { parseRecovery } from "./workspaceRecovery";
-import { isUnusedShell, parseThreadActivity, trackThreads, unusedTabs, unusedThreadDays } from "./unusedThreads";
+import { hasNoDraft, parseThreadActivity, trackThreads, unusedTabs, unusedThreadDays } from "./unusedThreads";
 import type { Tab } from "./types";
 
 const DAY = 24 * 60 * 60_000;
@@ -21,7 +20,7 @@ test("new threads start their idle clock and closed ones drop out", () => {
   expect(parseThreadActivity("broken").size).toBe(0);
 });
 
-test("only unpinned threads idle for the whole period with nothing sent close", () => {
+test("only unpinned threads idle for the whole period close", () => {
   const now = 10 * DAY;
   const old = now - 3 * DAY;
   const activity = new Map([
@@ -35,26 +34,15 @@ test("only unpinned threads idle for the whole period with nothing sent close", 
   ];
   const closing = unusedTabs(tabs, {
     activity, now, days: 3, keep: new Set(["inbox"]),
-    unused: term => term !== "used" && term !== "mixedB",
+    idle: term => term !== "used" && term !== "mixedB",
   });
   expect(closing.map(t => t.id)).toEqual(["empty", "split"]);
 });
 
-test("only a restored shell with an empty history and draft is unused", () => {
-  const { panes } = parseRecovery(JSON.stringify({ version: 1, panes: {
-    empty: { history: [], draft: "  " },
-    used: { history: ["git status"], draft: "" },
-    pending: { history: [], draft: "bun test" },
-    missingHistory: { draft: "" },
-    missingDraft: { history: [] },
-    invalidHistory: { history: [null], draft: "" },
-  } }));
-  expect(isUnusedShell(panes.empty)).toBe(true);
-  expect(isUnusedShell(panes.used)).toBe(false);
-  expect(isUnusedShell(panes.pending)).toBe(false);
-  expect(isUnusedShell(panes.missingHistory)).toBe(false);
-  expect(isUnusedShell(panes.missingDraft)).toBe(false);
-  expect(isUnusedShell(panes.invalidHistory)).toBe(false);
+test("a shell with an unsent draft is not idle", () => {
+  expect(hasNoDraft({ draft: "  " })).toBe(true);
+  expect(hasNoDraft({})).toBe(true);
+  expect(hasNoDraft({ draft: "bun test" })).toBe(false);
 });
 
 test("unused thread days are clamped", () => {

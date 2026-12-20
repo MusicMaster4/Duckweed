@@ -56,9 +56,9 @@ export function trackThreads(activity: ThreadActivity, terms: readonly string[],
   return next ?? activity;
 }
 
-// A restored shell can have commands even before it runs anything this session.
-export function isUnusedShell(shell: { draft?: string; history?: readonly string[] }): boolean {
-  return shell.history?.length === 0 && shell.draft?.trim() === "";
+// An unsent draft is work the user has not finished, so its thread stays.
+export function hasNoDraft(shell: { draft?: string }): boolean {
+  return !shell.draft?.trim();
 }
 
 export interface UnusedThreadCheck {
@@ -67,8 +67,8 @@ export interface UnusedThreadCheck {
   days: number;
   /** Threads that must stay: the open one, Inbox items and scheduled sends. */
   keep: ReadonlySet<string>;
-  /** True when nothing was ever sent in the thread and nothing is pending. */
-  unused: (term: string) => boolean;
+  /** True when nothing runs, waits, or sits unsent in the thread. */
+  idle: (term: string) => boolean;
 }
 
 // A tab closes only when every pane in it qualifies. Pinned tabs never close.
@@ -79,7 +79,7 @@ export function unusedTabs(tabs: readonly Tab[], check: UnusedThreadCheck): Tab[
     return leaves(tab.root).every(node => {
       if (node.pinned || check.keep.has(node.term)) return false;
       const at = check.activity.get(node.term);
-      return at !== undefined && at <= cutoff && check.unused(node.term);
+      return at !== undefined && at <= cutoff && check.idle(node.term);
     });
   });
 }

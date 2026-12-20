@@ -306,7 +306,7 @@ export function SettingsMenu({
     "background work process waiting running inbox triangle threads still running reply ready",
   );
   const unusedThreadsHit = matches(
-    "close unused threads automatically empty idle days never sent message cleanup inactive",
+    "close idle threads automatically unused days old cleanup inactive",
   );
   const sleepIdleHit = matches(
     "suspend idle threads sleep hibernate pause background agents memory ram minutes resume",
@@ -838,10 +838,10 @@ export function SettingsMenu({
                   onClick={onToggleCloseUnusedThreads}
                 >
                   <span className="settings-copy">
-                    <strong>Close unused threads</strong>
+                    <strong>Close idle threads</strong>
                     <span>
-                      Close open threads where you never sent a message after they sit idle.
-                      Pinned, scheduled and Inbox threads stay open
+                      Close threads you have not opened for a while, even with a conversation.
+                      Pinned, scheduled, Inbox and running threads stay open
                     </span>
                   </span>
                   <SettingsToggle enabled={closeUnusedThreads} />
@@ -851,12 +851,12 @@ export function SettingsMenu({
                 <div className={`settings-row${closeUnusedThreads ? "" : " is-disabled"}`}>
                   <span className="settings-copy">
                     <strong>Unused for</strong>
-                    <span>Days without use before an empty thread closes</span>
+                    <span>Days since you last opened a thread before it closes</span>
                   </span>
                   <div className="settings-stepper wellbeing-stepper">
                     <button
                       type="button"
-                      aria-label="Decrease unused thread days"
+                      aria-label="Decrease idle thread days"
                       disabled={!closeUnusedThreads || unusedThreadDays <= MIN_UNUSED_THREAD_DAYS}
                       onClick={() => onUnusedThreadDays(unusedThreadDays - 1)}
                     >
@@ -865,7 +865,7 @@ export function SettingsMenu({
                     <span>{unusedThreadDays === 1 ? "1 day" : `${unusedThreadDays} days`}</span>
                     <button
                       type="button"
-                      aria-label="Increase unused thread days"
+                      aria-label="Increase idle thread days"
                       disabled={!closeUnusedThreads || unusedThreadDays >= MAX_UNUSED_THREAD_DAYS}
                       onClick={() => onUnusedThreadDays(unusedThreadDays + 1)}
                     >

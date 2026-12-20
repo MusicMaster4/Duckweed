@@ -3,31 +3,30 @@ import * as agents from "../lib/agents/session";
 import * as terminals from "../lib/terminals";
 import { leaves } from "../lib/layout";
 import {
-  isUnusedShell, readThreadActivity, saveThreadActivity, trackThreads, unusedTabs, type ThreadActivity,
+  hasNoDraft, readThreadActivity, saveThreadActivity, trackThreads, unusedTabs, type ThreadActivity,
 } from "../lib/unusedThreads";
 import type { Tab } from "../lib/types";
 import { workspaceRecovery } from "../lib/workspaceRecovery";
 
 // Wait for restored agent sessions to load their transcripts before judging
-// whether a thread was ever used, then check again every few minutes.
+// whether a thread is idle, then check again every few minutes.
 const FIRST_CHECK = 2 * 60_000;
 const CHECK_EVERY = 10 * 60_000;
 
-// Only close threads with positive evidence that nothing was sent. A pane
-// whose session has not loaded yet is treated as used.
-function isUnused(term: string) {
+// A thread closes after sitting unused even if it has a conversation, but
+// never while it runs, waits on the user, or holds an unsent draft. A pane
+// whose session has not loaded yet is treated as busy.
+function isIdle(term: string) {
   const session = agents.get(term);
   if (session) {
     return (session.status === "idle" || session.status === "exited") &&
       !session.loadingHistory && !session.authenticationRequired && !session.continuation &&
       session.pending.length === 0 &&
-      !session.items.some(item => item.kind === "user" || item.kind === "assistant") &&
       !agents.getDraft(term).trim() && agents.getDraftImages(term).length === 0;
   }
   const meta = terminals.getMeta(term);
   if (meta) {
-    return !meta.ran && !meta.busy && !meta.agent && !meta.agentUi &&
-      isUnusedShell({ draft: terminals.getDraft(term), history: terminals.localHistory(term) });
+    return !meta.busy && !meta.agent && !meta.agentUi && hasNoDraft({ draft: terminals.getDraft(term) });
   }
   // Suspended threads still keep their full recovery record on disk/memory.
   const saved = workspaceRecovery.get(term);
@@ -35,10 +34,9 @@ function isUnused(term: string) {
   if (saved.agent) {
     return !saved.agent.continuation &&
       saved.agent.queued.length === 0 &&
-      !saved.agent.items.some(item => item.kind === "user" || item.kind === "assistant") &&
       !saved.agent.draft.trim() && saved.agent.images.length === 0;
   }
-  return isUnusedShell(saved);
+  return hasNoDraft(saved);
 }
 
 interface Options {
@@ -83,7 +81,7 @@ export function useUnusedThreadCleanup({ tabs, active, enabled, days, keep, clos
       const keep = new Set(latest.current.keep());
       if (open) keep.add(open);
       return unusedTabs(current, {
-        activity: activity.current, now: Date.now(), days: limit, keep, unused: isUnused,
+        activity: activity.current, now: Date.now(), days: limit, keep, idle: isIdle,
       });
     };
     const run = async () => {
