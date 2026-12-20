@@ -77,6 +77,9 @@ struct Watch {
     strong: bool,
     /// Candidate turn end waiting for a quiet period before emit.
     pending_complete: Option<Instant>,
+    /// Turns the user stopped since the last poll. Each one releases the
+    /// prompt credit the frontend took for it, without a completion.
+    interrupts: u32,
 }
 
 struct SessionCandidate {
@@ -105,6 +108,9 @@ enum LineSignal {
     Working,
     /// Candidate turn end — schedule emit after [`COMPLETE_QUIET`].
     Completed,
+    /// The user stopped the turn. Nothing finished, so there is no completion,
+    /// but the turn is over and no longer counts as running.
+    Interrupted,
 }
 
 #[derive(Default)]
@@ -146,6 +152,7 @@ impl AgentActivityManager {
                 offset: 0,
                 strong: false,
                 pending_complete: None,
+                interrupts: 0,
             },
         );
     }
@@ -207,6 +214,15 @@ impl AgentActivityManager {
 
             let signal = ingest_session_lines(watch);
             apply_line_signal(watch, signal);
+            for _ in 0..std::mem::take(&mut watch.interrupts) {
+                let _ = app.emit(
+                    "agent:interrupted",
+                    CompletionPayload {
+                        id: id.clone(),
+                        agent: watch.agent.clone(),
+                    },
+                );
+            }
             if watch
                 .pending_complete
                 .is_some_and(|since| since.elapsed() >= COMPLETE_QUIET)
@@ -293,7 +309,7 @@ impl AgentActivityManager {
 fn apply_line_signal(watch: &mut Watch, signal: LineSignal) {
     match signal {
         LineSignal::None => {}
-        LineSignal::Working => watch.pending_complete = None,
+        LineSignal::Working | LineSignal::Interrupted => watch.pending_complete = None,
         LineSignal::Completed => watch.pending_complete = Some(Instant::now()),
     }
 }
@@ -1072,6 +1088,9 @@ fn ingest_session_lines(watch: &mut Watch) -> LineSignal {
     let mut last = LineSignal::None;
     for_each_complete_line(&mut BufReader::new(file), &mut watch.offset, |line| {
         let next = classify_session_line(&watch.agent, line);
+        if next == LineSignal::Interrupted {
+            watch.interrupts = watch.interrupts.saturating_add(1);
+        }
         if next != LineSignal::None {
             last = next;
         }
@@ -1103,7 +1122,7 @@ fn classify_codex(value: &Value) -> LineSignal {
             // The user pressed Esc, or sent a new prompt over the running
             // turn. They are at the keyboard: nothing finished, and a sound
             // for their own keystroke is pure noise.
-            Some("interrupted") | Some("replaced") => LineSignal::Working,
+            Some("interrupted") | Some("replaced") => LineSignal::Interrupted,
             // Aborted for any other reason (an error, a refused turn) still
             // hands the prompt back and is worth surfacing.
             _ => LineSignal::Completed,
@@ -1253,6 +1272,7 @@ mod tests {
             offset,
             strong: true,
             pending_complete: None,
+            interrupts: 0,
         }
     }
 
@@ -1333,7 +1353,7 @@ mod tests {
                 "codex",
                 br#"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#,
             ),
-            LineSignal::Working
+            LineSignal::Interrupted
         );
         assert_eq!(
             classify_session_line(
@@ -1385,6 +1405,7 @@ mod tests {
             offset: 0,
             strong: false,
             pending_complete: None,
+            interrupts: 0,
         };
         assert!(discovery_roots(&claude, home)
             .iter()
@@ -1494,6 +1515,7 @@ mod tests {
                 offset,
                 strong: true,
                 pending_complete: None,
+                interrupts: 0,
             };
             assert_eq!(
                 ingest_session_lines(&mut watch),
@@ -1533,6 +1555,7 @@ mod tests {
             offset,
             strong: true,
             pending_complete: None,
+            interrupts: 0,
         };
         assert_eq!(ingest_session_lines(&mut watch), LineSignal::None);
         assert_eq!(watch.offset, offset);

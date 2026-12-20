@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   completionLabel, completionTargets, deliverDueMessageQueues, deliverTriggeredSends, matchesRepeatDestination,
-  matchesScheduleDestination, scheduleDestination, triggerScheduledSends, validRepeat, type ScheduledSend,
+  matchesScheduleDestination, nextDeliverableAt, scheduleDestination, schedulePaused, triggerScheduledSends, validRepeat, type ScheduledSend,
 } from "./scheduledSend";
 
 describe("independent scheduled messages", () => {
@@ -35,6 +35,18 @@ describe("independent scheduled messages", () => {
     expect(remaining.get("blocked")).toHaveLength(2);
     expect(remaining.has("ready")).toBe(false);
     expect(deliverDueMessageQueues(remaining, 5000, () => true).size).toBe(0);
+  });
+
+  test("an overdue live-draft message with nothing to send leaves the queue and unblocks later ones", () => {
+    const queues = new Map([["pane", [{ id: "draft", at: 1000 }, { id: "custom", at: 2000, text: "Next" }]]]);
+    const sent: string[] = [];
+    const remaining = deliverDueMessageQueues(queues, 5000, (_, send) => {
+      if (send.text === undefined) return "discard";
+      sent.push(send.text);
+      return true;
+    });
+    expect(sent).toEqual(["Next"]);
+    expect(remaining.has("pane")).toBe(false);
   });
 });
 
@@ -127,6 +139,13 @@ describe("completion schedules", () => {
     expect(pending.size).toBe(0);
   });
 
+  test("a triggered draft schedule with nothing to send is removed instead of retrying forever", () => {
+    const pending = triggerScheduledSends(new Map<string, ScheduledSend>([["first", send]]), "target");
+    const retry = deliverTriggeredSends(pending, false, () => "discard", id => pending.delete(id));
+    expect(retry).toBeFalse();
+    expect(pending.size).toBe(0);
+  });
+
   test("a paused trigger sleeps until its original conversation returns, then runs once", () => {
     const original = { agent: "codex", sessionId: "original" };
     const trigger = { ...send, triggered: true, destination: scheduleDestination(original) };
@@ -175,5 +194,24 @@ describe("completion schedules", () => {
     expect(matchesScheduleDestination(shell, null, "claude")).toBeFalse();
     expect(matchesScheduleDestination({ at: 10, text: "No surviving destination" }, null)).toBeFalse();
     expect(matchesScheduleDestination({ at: 10 }, null)).toBeTrue();
+  });
+});
+
+describe("paused schedules", () => {
+  const original = { agent: "claude", sessionId: "one" };
+  const other = { agent: "claude", sessionId: "two" };
+  const destination = { kind: "agent" as const, ...original };
+
+  test("a message for another conversation is not the next one to send", () => {
+    const messages = [{ at: 1000, text: "Paused", destination }, { at: 2000, text: "Here", destination: { kind: "agent" as const, ...other } }];
+    expect(schedulePaused(messages[0], other)).toBeTrue();
+    expect(nextDeliverableAt(messages, other)).toBe(2000);
+    expect(nextDeliverableAt(messages, original)).toBe(1000);
+  });
+
+  test("an unknown recipient is never treated as paused", () => {
+    expect(schedulePaused({ at: 1000, text: "Hi", destination }, null)).toBeFalse();
+    expect(nextDeliverableAt([{ at: 1000, text: "Hi", destination }], undefined)).toBe(1000);
+    expect(nextDeliverableAt(undefined, original)).toBeNull();
   });
 });

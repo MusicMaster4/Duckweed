@@ -227,6 +227,24 @@ export function mobileInboxMembership(thread: {
   return thread.unread || thread.reviewed;
 }
 
+/**
+ * The desktop sidebar's Inbox countdown for one thread. `until` is null while
+ * the thread is still open on the desktop, which keeps the pie full.
+ */
+export function mobileInboxReview(thread: {
+  inbox: boolean;
+  status: MobileTerminalSnapshot["status"];
+  backgroundWait: boolean;
+  unread: boolean;
+  reviewUntil: number | undefined;
+  spanMs: number;
+}): MobileTerminalSnapshot["inboxReview"] {
+  const { reviewUntil } = thread;
+  if (!thread.inbox || thread.unread || thread.status !== "idle" || thread.backgroundWait) return undefined;
+  if (reviewUntil === undefined || !(thread.spanMs > 0) || Number.isNaN(reviewUntil)) return undefined;
+  return { until: Number.isFinite(reviewUntil) ? reviewUntil : null, spanMs: thread.spanMs };
+}
+
 const mobileActivityCache = new WeakMap<
   readonly AgentItem[],
   Map<number, MobileAgentActivitySnapshot[]>

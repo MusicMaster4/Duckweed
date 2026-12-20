@@ -321,7 +321,8 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:orientation="horizontal" />
             </HorizontalScrollView>
-            <FrameLayout
+            <dev.slop.duckweed.companion.SwipeFilterLayout
+                android:id="@+id/conversations_swipe"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_marginTop="@dimen/space_lg"
@@ -364,7 +365,7 @@
                         android:paddingStart="20dp" android:paddingEnd="20dp" android:text="Connect desktop"
                         android:textAllCaps="false" android:textColor="@color/duckweed_text" android:textSize="13sp" />
                 </LinearLayout>
-            </FrameLayout>
+            </dev.slop.duckweed.companion.SwipeFilterLayout>
         </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 

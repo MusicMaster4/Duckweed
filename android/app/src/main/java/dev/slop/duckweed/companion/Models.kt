@@ -132,6 +132,10 @@ data class RemoteTerminal(
     val backgroundWait: Boolean = false,
     // Unread because the user marked it by hand on the desktop.
     val markedUnread: Boolean = false,
+    // Inbox countdown: wall clock deadline in ms, or null while the desktop has the thread open.
+    val inboxReviewUntil: Long? = null,
+    // Length of the desktop Inbox review window. Zero means no countdown.
+    val inboxReviewSpanMs: Long = 0,
 ) {
     val isWorking: Boolean get() = status == "working" || status == "waiting"
 }

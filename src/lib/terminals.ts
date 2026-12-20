@@ -808,6 +808,24 @@ function ensureAgentListener(): void {
     if (!session.agent || session.agent !== event.payload.agent) return;
     markAgentComplete(session);
   });
+  // Esc (or a prompt typed over a running turn) ends that turn without a
+  // completion. Release its credit, or the pane would look busy forever and
+  // schedules waiting on it would never fire.
+  void listen<AgentCompletionPayload>("agent:interrupted", (event) => {
+    const session = sessions.get(event.payload.id);
+    if (!session || !session.agent || session.agent !== event.payload.agent) return;
+    releaseInterruptedAgentTurn(session);
+  });
+}
+
+function releaseInterruptedAgentTurn(session: Session): void {
+  if (!session.agentTurns.shift()) return;
+  if (session.agentTurns.length > 0) {
+    const now = Date.now();
+    session.agentTurns[0] = { ...session.agentTurns[0], startedAt: now };
+    session.processStartedAt = now;
+  }
+  notifySession(session.id);
 }
 
 /**

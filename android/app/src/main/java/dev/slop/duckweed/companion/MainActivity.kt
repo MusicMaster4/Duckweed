@@ -172,6 +172,8 @@ class MainActivity : AppCompatActivity() {
     private val outgoingMessages = mutableMapOf<String, CompletionRecord>()
     private val retrying = mutableSetOf<String>()
     @Volatile private var rejectedCommands: Map<Pair<String, String>, String> = emptyMap()
+    // Drafts cleared by a schedule, keyed by pair and command id, restored if the desktop refuses it.
+    private val scheduledDrafts = LinkedHashMap<Pair<String, String>, Pair<String, ConversationDraft>>()
     private lateinit var draftStore: DraftStore
     private var draftLoading = false
     private var draftGeneration = 0L
@@ -356,6 +358,9 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) = refreshRemoteState()
     }
 
+    // The Settings screen shows a download in progress and waits for it.
+    private var updateDownloadRunning = false
+
     private val downloadFinished = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
@@ -461,7 +466,20 @@ class MainActivity : AppCompatActivity() {
         responsesRefresh = findViewById(R.id.responses_page)
         projectsRefresh = findViewById(R.id.projects_page)
         conversationsRefresh = findViewById(R.id.conversations_page)
-        conversationsRefresh.setOnChildScrollUpCallback { _, _ -> findViewById<RecyclerView>(R.id.conversations_list).canScrollVertically(-1) }
+        val conversationsSwipe = findViewById<SwipeFilterLayout>(R.id.conversations_swipe)
+        conversationsRefresh.setOnChildScrollUpCallback { _, _ ->
+            conversationsSwipe.isDragging || findViewById<RecyclerView>(R.id.conversations_list).canScrollVertically(-1)
+        }
+        // Swipe left for the next filter tab and right for the previous one.
+        conversationsSwipe.canSwipe = { direction -> adjacentFilter(direction) != null }
+        conversationsSwipe.onSwipe = { direction ->
+            val next = adjacentFilter(direction)
+            if (next != null) {
+                conversationsSwipe.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                selectFilter(next)
+            }
+            next != null
+        }
         conversationsRefresh.setOnRefreshListener { requestRemoteRefresh() }
 
         findViewById<RecyclerView>(R.id.message_list).apply {
@@ -659,6 +677,10 @@ class MainActivity : AppCompatActivity() {
             )
             receiverRegistered = true
         }
+        // The completion broadcast is missed while the app is in the background.
+        // Only re-check a download this screen still shows as running, so
+        // returning from the installer does not open it again.
+        if (updateDownloadRunning) resumePendingUpdate()
     }
 
     override fun onStop() {
@@ -981,6 +1003,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun adjacentFilter(direction: Int): ConversationFilter? =
+        ConversationFilter.values().getOrNull(conversationFilter.ordinal + direction)
+
     private fun selectFilter(filter: ConversationFilter) {
         conversationFilter = filter
         getPreferences(MODE_PRIVATE).edit().putString(FILTER_KEY, filter.name).apply()
@@ -1038,10 +1063,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumePendingUpdate() {
         val id = appUpdater.pendingDownloadId() ?: return
+        updateDownloadRunning = false
         when (appUpdater.downloadState(id)) {
             AppUpdater.DownloadState.COMPLETE -> finishDownloadedUpdate(id)
-            AppUpdater.DownloadState.RUNNING ->
+            AppUpdater.DownloadState.RUNNING -> {
+                updateDownloadRunning = true
                 setUpdateBusy(true, "Downloading the selected update. Android will notify you when it is ready...")
+            }
             AppUpdater.DownloadState.FAILED,
             AppUpdater.DownloadState.MISSING,
             -> {
@@ -1282,12 +1310,14 @@ class MainActivity : AppCompatActivity() {
         runCatching { appUpdater.enqueue(manifest) }
             .onSuccess {
                 updateAvailable = null
+                updateDownloadRunning = true
                 setUpdateBusy(true, "Downloading ${manifest.versionName}. Android will notify you when it is ready...")
             }
             .onFailure { showUpdateError(it.message ?: "Could not start the update download.") }
     }
 
     private fun finishDownloadedUpdate(id: Long) {
+        updateDownloadRunning = false
         setUpdateBusy(true, "Verifying the downloaded APK...")
         executor.execute {
             runCatching { appUpdater.verifyDownload(id) }
@@ -1646,6 +1676,7 @@ class MainActivity : AppCompatActivity() {
         }.toMap()
         rejectedCommands = errors
         if (errors.isEmpty()) return
+        for (key in errors.keys) restoreScheduledDraft(key)
         for ((key, reason) in errors) {
             val (pairId, id) = key
             val outgoing = outgoingMessages[id] ?: continue
@@ -1713,7 +1744,7 @@ class MainActivity : AppCompatActivity() {
         showFilterCount(filterButtons, ConversationFilter.RUNNING, targets.count { WorkspaceFilter.running(it.terminal) })
         val visibleTargets = targets.filter { WorkspaceFilter.conversation(it, conversationQuery, conversationFilter) }
         visibleInbox = if (conversationFilter == ConversationFilter.INBOX) visibleTargets else emptyList()
-        conversationsAdapter.submitTargets(visibleTargets)
+        conversationsAdapter.submitTargets(visibleTargets, inboxTimers = conversationFilter == ConversationFilter.INBOX)
         conversationsEmpty.visibility = if (visibleTargets.isEmpty()) View.VISIBLE else View.GONE
         updateEmptyStates(rows.isEmpty(), targets.isEmpty())
 
@@ -3001,6 +3032,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun removePendingAction(id: String) {
         pendingMobileActions = pendingMobileActions.filterNot { it.id == id }
+        // A network failure can arrive after the Activity is destroyed, when its
+        // storage executor is already shut down. Still clear the saved action,
+        // or the next screen shows it as in progress for minutes.
+        if (isFinishing || isDestroyed) {
+            DraftStore.io.execute { pendingActionStore.remove(id) }
+            return
+        }
         storageExecutor.execute { pendingActionStore.remove(id) }
         refreshWorkspaces()
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
@@ -3078,6 +3116,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 runOnUiThread {
                     removePendingAction(action.id)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     findViewById<TextView>(R.id.conversation_status).text =
                         error.message ?: "Could not send this decision."
                     renderApproval(target)
@@ -3136,6 +3175,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 runOnUiThread {
                     removePendingAction(action.id)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     questionSubmitting = false
                     findViewById<TextView>(R.id.conversation_status).text =
                         error.message ?: "Could not send this answer."
@@ -3321,6 +3361,7 @@ class MainActivity : AppCompatActivity() {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
+                    if (action == "schedule") clearScheduledDraft(target, command.id, ConversationDraft(text.orEmpty(), attachment))
                     if (!quiet) Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
@@ -3330,6 +3371,47 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    /**
+     * The scheduled text now lives on the desktop. Leaving it in the composer
+     * invites sending it a second time, so clear it, but keep a copy in case
+     * the desktop refuses the schedule.
+     */
+    private fun clearScheduledDraft(target: ConversationTarget, commandId: String, draft: ConversationDraft) {
+        scheduledDrafts[target.pairId to commandId] = target.terminal.id to draft
+        while (scheduledDrafts.size > 16) scheduledDrafts.remove(scheduledDrafts.keys.first())
+        val current = selectedTarget
+        if (current?.pairId == target.pairId && current.terminal.id == target.terminal.id &&
+            conversationInput.text.toString() == draft.text && selectedDraftAttachment == draft.attachment) {
+            conversationInput.removeCallbacks(draftPersistRunnable)
+            selectedDraftAttachment = null
+            conversationInput.text.clear()
+            renderDraftAttachment()
+        }
+        DraftStore.io.execute {
+            if (draftStore.load(target.pairId, target.terminal.id) == draft) draftStore.clear(target.pairId, target.terminal.id)
+        }
+    }
+
+    private fun restoreScheduledDraft(key: Pair<String, String>) {
+        val (terminalId, draft) = scheduledDrafts.remove(key) ?: return
+        val pairId = key.first
+        val current = selectedTarget
+        if (current?.pairId == pairId && current.terminal.id == terminalId) {
+            if (conversationInput.text.isEmpty() && selectedDraftAttachment == null) {
+                selectedDraftAttachment = draft.attachment
+                conversationInput.setText(draft.text)
+                conversationInput.setSelection(conversationInput.text.length)
+                renderDraftAttachment()
+                writeCurrentDraft()
+            }
+            return
+        }
+        DraftStore.io.execute {
+            val saved = draftStore.load(pairId, terminalId)
+            if (saved.text.isBlank() && saved.attachment == null) draftStore.save(pairId, terminalId, draft)
         }
     }
 
@@ -3677,7 +3759,12 @@ class MainActivity : AppCompatActivity() {
         if (!target.desktopOnline) { showDesktopOffline(); return }
         AlertDialog.Builder(this)
             .setTitle("Close thread?")
-            .setMessage("Close ${target.terminal.title} in ${target.projectName} on the desktop?")
+            // The desktop does not ask again for phone closes, so warn here.
+            .setMessage(listOfNotNull(
+                "Close ${target.terminal.title} in ${target.projectName} on the desktop?",
+                "It is pinned.".takeIf { target.terminal.pinned },
+                "Anything still running in it stops.".takeIf { WorkspaceFilter.running(target.terminal) },
+            ).joinToString(" "))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Close") { _, _ ->
                 val credentials = SecretStore.load(this, target.pairId) ?: return@setPositiveButton

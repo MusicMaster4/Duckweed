@@ -122,6 +122,8 @@ export interface MobileTerminalSnapshot {
   pinned?: boolean;
   /** Desktop Inbox membership, including its grace period after reading. */
   inbox?: boolean;
+  /** Inbox countdown in desktop ms. `until` is null while the desktop has the thread open. */
+  inboxReview?: { until: number | null; spanMs: number };
   /** The reply is ready but the agent is still waiting on a background process. */
   backgroundWait?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */

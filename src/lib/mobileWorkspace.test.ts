@@ -5,6 +5,7 @@ import {
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
   mobileInboxMembership,
+  mobileInboxReview,
   mobileTerminalStatus,
   mobileUsageLimits,
   mobileSlashCommands,
@@ -533,5 +534,25 @@ describe("mobile inbox membership", () => {
     for (const sample of samples) {
       expect(utf8ByteLength(sample)).toBe(encoder.encode(sample).byteLength);
     }
+  });
+});
+
+describe("mobile Inbox countdown", () => {
+  const read = { inbox: true, status: "idle" as const, backgroundWait: false, unread: false, reviewUntil: 5_000, spanMs: 60_000 };
+
+  test("sends the desktop deadline for a read Inbox thread", () => {
+    expect(mobileInboxReview(read)).toEqual({ until: 5_000, spanMs: 60_000 });
+  });
+
+  test("keeps the pie full while the desktop still has the thread open", () => {
+    expect(mobileInboxReview({ ...read, reviewUntil: Infinity })).toEqual({ until: null, spanMs: 60_000 });
+  });
+
+  test("has no countdown for unread, busy, background-wait or non-Inbox threads", () => {
+    expect(mobileInboxReview({ ...read, unread: true })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, status: "waiting" })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, backgroundWait: true })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, inbox: false })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, reviewUntil: undefined })).toBeUndefined();
   });
 });

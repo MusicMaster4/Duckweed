@@ -18,13 +18,14 @@ class TerminalAdapter(
 ) : RecyclerView.Adapter<TerminalAdapter.Holder>() {
     // Include group edges in the diff. Filtering, closing or adding a thread
     // can change a neighbour's header and corners without changing its data.
-    private data class Row(val target: ConversationTarget, val first: Boolean, val last: Boolean)
+    private data class Row(val target: ConversationTarget, val first: Boolean, val last: Boolean, val timer: Boolean)
     private val differ = AsyncListDiffer(this, object : DiffUtil.ItemCallback<Row>() {
         override fun areItemsTheSame(old: Row, new: Row) =
             old.target.pairId == new.target.pairId && old.target.terminal.id == new.target.terminal.id
         override fun areContentsTheSame(old: Row, new: Row) = old == new
     })
     private var submitted: List<ConversationTarget> = emptyList()
+    private var inboxTimers = false
 
     fun submit(next: ProjectRow?, unreadKeys: Set<Pair<String, String>> = emptySet()) {
         submitTargets(next?.let { row ->
@@ -32,13 +33,16 @@ class TerminalAdapter(
         }.orEmpty())
     }
 
-    fun submitTargets(next: List<ConversationTarget>) {
-        if (next == submitted) return
+    /** [inboxTimers] shows the Inbox countdown pie, like the desktop sidebar does in its Inbox view. */
+    fun submitTargets(next: List<ConversationTarget>, inboxTimers: Boolean = this.inboxTimers) {
+        if (next == submitted && inboxTimers == this.inboxTimers) return
         submitted = next
+        this.inboxTimers = inboxTimers
         differ.submitList(next.mapIndexed { index, target ->
             fun sameProject(other: ConversationTarget?) = other != null &&
                 target.pairId == other.pairId && target.projectId == other.projectId
-            Row(target, !sameProject(next.getOrNull(index - 1)), !sameProject(next.getOrNull(index + 1)))
+            Row(target, !sameProject(next.getOrNull(index - 1)), !sameProject(next.getOrNull(index + 1)),
+                inboxTimers && WorkspaceFilter.inboxCountdown(target))
         })
     }
 
@@ -57,7 +61,7 @@ class TerminalAdapter(
     override fun getItemCount(): Int = differ.currentList.size
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        val (target, first, last) = differ.currentList[position]
+        val (target, first, last, timer) = differ.currentList[position]
         val terminal = target.terminal
         val pending = terminal.pendingAction
         val view = holder.itemView
@@ -118,6 +122,9 @@ class TerminalAdapter(
             needsAction || backgroundWait -> R.color.duckweed_attention
             else -> R.color.duckweed_text_dim
         }))
+        val countdown = timer && target.desktopOnline && pending == null
+        holder.timer.visibility = if (countdown) View.VISIBLE else View.GONE
+        if (countdown) holder.timer.bind(terminal.inboxReviewUntil, terminal.inboxReviewSpanMs, accent)
         val waitIcon = backgroundWait && terminal.status != "error" && !needsAction
         holder.status.setCompoundDrawablesRelativeWithIntrinsicBounds(
             if (waitIcon) R.drawable.ic_background_wait else 0, 0, 0, 0,
@@ -130,7 +137,8 @@ class TerminalAdapter(
         view.contentDescription = listOfNotNull(
             "Unread".takeIf { target.unread }, "Pinned".takeIf { terminal.pinned }, holder.title.text,
             target.projectName, holder.context.text,
-            if (waitIcon) "Waiting for background work" else holder.status.text, preview,
+            if (waitIcon) "Waiting for background work" else holder.status.text,
+            holder.timer.contentDescription?.toString()?.takeIf { countdown }, preview,
         ).filter { it.isNotBlank() }.joinToString(", ")
     }
 
@@ -140,6 +148,7 @@ class TerminalAdapter(
         val status: TextView = view.findViewById(R.id.terminal_status)
         val title: ThreadTitleView = view.findViewById(R.id.terminal_title)
         val preview: TextView = view.findViewById(R.id.terminal_model)
+        val timer: InboxTimerView = view.findViewById(R.id.terminal_inbox_timer)
     }
 
     private companion object {

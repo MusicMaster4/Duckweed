@@ -3,7 +3,7 @@ import * as agents from "../lib/agents/session";
 import { agentHasUnfinishedWork, hasRuntimeWork } from "../lib/agents/activity";
 import { processesList, systemMemoryStatus } from "../lib/ipc";
 import { leaves } from "../lib/layout";
-import type { ScheduledSend, TimedSend } from "../lib/scheduledSend";
+import { nextDeliverableAt, schedulePaused, type ScheduledSend, type TimedSend } from "../lib/scheduledSend";
 import * as terminals from "../lib/terminals";
 import {
   IMMINENT_SCHEDULE_MS,
@@ -124,9 +124,11 @@ export function useThreadSleep({
           Boolean(session.sideConversation?.turns.some((turn) => turn.status === "asking")) ||
           hasRuntimeWork(session);
 
-        const nextTimed = timed.get(termId)?.[0]?.at ?? null;
+        // A message paused for another conversation will not send soon.
+        const nextTimed = nextDeliverableAt(timed.get(termId), session);
+        const triggered = scheduled.get(termId);
         const hasImminentSchedule =
-          scheduled.get(termId)?.triggered === true ||
+          (triggered?.triggered === true && !schedulePaused(triggered, session)) ||
           (nextTimed !== null && nextTimed <= now + IMMINENT_SCHEDULE_MS);
 
         const sessionActivity = agents.lastActivityAt(termId) ?? 0;
