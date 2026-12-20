@@ -57,7 +57,7 @@ export function AgentImageAttachments({
    * draft images that were already attached.
    */
   const knownIdsRef = useRef<Set<string> | null>(null);
-  const open = images.find((image) => image.id === openId) ?? null;
+  const open = images.find((image) => image.id === openId && image.dataUrl) ?? null;
 
   const applyPreviewSize = useCallback((img: HTMLImageElement) => {
     if (!img.naturalWidth || !img.naturalHeight) return;
@@ -199,18 +199,31 @@ export function AgentImageAttachments({
                 }
               }}
             >
-              <button
-                type="button"
-                className="agent-image-preview"
-                onClick={() => {
-                  setContextMenu(null);
-                  setOpenId(image.id);
-                }}
-                title={`View ${image.name}`}
-                aria-label={`View ${image.name} full size`}
-              >
-                <img src={image.thumbnailDataUrl ?? image.dataUrl} alt={image.name} />
-              </button>
+              {image.dataUrl ? (
+                <button
+                  type="button"
+                  className="agent-image-preview"
+                  onClick={() => {
+                    setContextMenu(null);
+                    setOpenId(image.id);
+                  }}
+                  title={`View ${image.name}`}
+                  aria-label={`View ${image.name} full size`}
+                >
+                  <img src={image.thumbnailDataUrl ?? image.dataUrl} alt={image.name} />
+                </button>
+              ) : (
+                // Synced transcripts can carry only the image metadata.
+                <div className="agent-image-preview is-unavailable" role="img"
+                  aria-label={`Image attached: ${image.name}`} title={image.name}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                    <circle cx="6" cy="6.5" r="1.2" />
+                    <path d="m2.5 12 3.5-3.5 2.5 2.5 2-2 3 3" />
+                  </svg>
+                  <span>{image.name}</span>
+                </div>
+              )}
               {onRemove && (
                 <button
                   type="button"

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { saveStatistics, statistics } from "../lib/statistics";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import {
@@ -29,7 +30,11 @@ export function appCanCountUsage(
   state: DailyUsageState,
   windowFocused: boolean,
 ): boolean {
-  if (!state.enabled || isDailyLimitReached(state)) return false;
+  return state.enabled && focusedAndUnlocked(state, windowFocused);
+}
+
+function focusedAndUnlocked(state: DailyUsageState, windowFocused: boolean) {
+  if (isDailyLimitReached(state)) return false;
   if (typeof document !== "undefined" && document.visibilityState !== "visible") {
     return false;
   }
@@ -59,9 +64,11 @@ export function useDailyUsage(): DailyUsageController {
   );
   const sampleRef = useRef({
     at: Date.now(),
-    active: appCanCountUsage(state, windowFocusedRef.current),
+    active: focusedAndUnlocked(state, windowFocusedRef.current),
   });
   const lastPersistedAtRef = useRef(Date.now());
+  const lastSaved = useRef(state);
+  const lastStatisticsSave = useRef(Date.now());
 
   const commit = useCallback((next: DailyUsageState, persist: boolean) => {
     const previous = stateRef.current;
@@ -76,7 +83,10 @@ export function useDailyUsage(): DailyUsageController {
     }
     if (persist) {
       lastPersistedAtRef.current = Date.now();
-      saveDailyUsage(next);
+      if (lastSaved.current !== next) {
+        saveDailyUsage(next);
+        lastSaved.current = next;
+      }
     }
   }, []);
 
@@ -85,6 +95,9 @@ export function useDailyUsage(): DailyUsageController {
       const nowMs = Date.now();
       const previousSample = sampleRef.current;
       let next = rollDailyUsage(stateRef.current, new Date(nowMs));
+      // Share the focus clock even when Wellbeing is disabled. Statistics
+      // live outside React, so this never repaints the workspace each second.
+      if (previousSample.active) statistics().focus(previousSample.at, nowMs);
       if (previousSample.active && next.day === stateRef.current.day) {
         const elapsed = Math.min(
           MAX_FOCUSED_SAMPLE_MS,
@@ -94,10 +107,14 @@ export function useDailyUsage(): DailyUsageController {
       }
       sampleRef.current = {
         at: nowMs,
-        active: appCanCountUsage(next, windowFocusedRef.current),
+        active: focusedAndUnlocked(next, windowFocusedRef.current),
       };
       const shouldPersist =
         forcePersist || nowMs - lastPersistedAtRef.current >= PERSIST_INTERVAL_MS;
+      if (forcePersist || nowMs - lastStatisticsSave.current >= 60_000) {
+        saveStatistics();
+        lastStatisticsSave.current = nowMs;
+      }
       commit(next, shouldPersist);
     },
     [commit],
@@ -130,7 +147,7 @@ export function useDailyUsage(): DailyUsageController {
         };
         sampleRef.current = {
           at: Date.now(),
-          active: appCanCountUsage(next, windowFocusedRef.current),
+          active: focusedAndUnlocked(next, windowFocusedRef.current),
         };
         commit(next, false);
       } catch {
@@ -188,7 +205,7 @@ export function useDailyUsage(): DailyUsageController {
       const next = { ...stateRef.current, enabled };
       sampleRef.current = {
         at: Date.now(),
-        active: appCanCountUsage(next, windowFocusedRef.current),
+        active: focusedAndUnlocked(next, windowFocusedRef.current),
       };
       commit(next, true);
     },
@@ -204,7 +221,7 @@ export function useDailyUsage(): DailyUsageController {
       };
       sampleRef.current = {
         at: Date.now(),
-        active: appCanCountUsage(next, windowFocusedRef.current),
+        active: focusedAndUnlocked(next, windowFocusedRef.current),
       };
       commit(next, true);
     },

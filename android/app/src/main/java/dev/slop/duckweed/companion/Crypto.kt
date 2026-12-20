@@ -198,6 +198,7 @@ object Crypto {
                 val mode = terminal.optString("mode").takeIf {
                     it == "terminal" || it == "conversation"
                 } ?: if (terminalOutput != null || agent == null) "terminal" else "conversation"
+                val inboxReview = terminal.optJSONObject("inboxReview")
                 RemoteTerminal(
                     id = terminal.optString("id"),
                     title = terminal.optString("title", "Terminal"),
@@ -251,6 +252,10 @@ object Crypto {
                     historyError = terminal.optString("historyError").takeIf { it.isNotBlank() && it != "null" },
                     historyRequestId = terminal.optString("historyRequestId").takeIf { it.isNotBlank() && it != "null" },
                     scheduled = terminal.optJSONObject("scheduled")?.toString(),
+                    inboxReviewUntil = inboxReview?.let { review ->
+                        if (review.isNull("until")) null else review.optLong("until").takeIf { it > 0 }
+                    },
+                    inboxReviewSpanMs = inboxReview?.optLong("spanMs")?.takeIf { it > 0 } ?: 0,
                 )
             }
             RemoteProject(

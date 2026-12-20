@@ -26,18 +26,21 @@ mod project_catalog;
 mod project_describe;
 mod project_embeddings;
 mod pty;
+mod recovery_store;
 mod shell_integration;
 mod shells;
 mod sound;
 mod terminal_shell_integration;
-mod usage;
+mod ui_watch;
 mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
+#[cfg(not(debug_assertions))]
+use tauri::Emitter;
+use tauri::{ipc::Channel, AppHandle, Manager, State};
 
 use agent_activity::AgentActivityManager;
 use agent_proc::{
@@ -53,7 +56,6 @@ use project::ProjectInfo;
 use pty::{PtyManager, SpawnResult};
 use shells::ShellInfo;
 use sound::SoundPlayer;
-use usage::{pricing, Query, Snapshot, UsageState};
 use watch::ProjectWatchManager;
 
 #[derive(Default)]
@@ -70,7 +72,6 @@ struct WorkspaceSlot(std::sync::OnceLock<(u32, Option<std::fs::File>)>);
 struct FullscreenRestore(Mutex<bool>);
 
 const COMMAND_HISTORY_KEY: &str = "duckweed:command-history:v1";
-#[cfg(any(windows, test))]
 const CRASH_RECOVERY_LOG_MAX_BYTES: u64 = 512 * 1024;
 
 #[cfg(any(windows, test))]
@@ -95,13 +96,15 @@ struct CrashRecoveryRecord {
     recovery_action: String,
 }
 
-#[cfg(any(windows, test))]
+/// One JSON line per WebView failure, UI stall or agent transport incident.
 fn append_crash_recovery_record(
     path: &Path,
-    record: &CrashRecoveryRecord,
+    record: &impl serde::Serialize,
 ) -> Result<(), String> {
     use std::io::Write;
 
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let parent = path.parent().ok_or("crash log path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let line = serde_json::to_string(record).map_err(|error| error.to_string())?;
@@ -167,7 +170,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
-    "duckweed:usage:v1",
+    "duckweed:statistics:v1",
     // Ghost-text unlearning table — must match frontend DURABLE_KEYS or restore
     // aborts when seeding WebView feedback into app-data and never reaches history.
     "duckweed:suggest-feedback:v1",
@@ -261,10 +264,11 @@ const STATE_KEY: &str = "duckweed:state:v1";
 /// whole snapshot: a second window (or a dev build next to the installed app)
 /// sharing them would replace the other's threads and scheduled messages with
 /// its own stale copy.
-const WORKSPACE_KEYS: [&str; 4] = [
+const WORKSPACE_KEYS: [&str; 5] = [
     STATE_KEY,
     RECOVERY_KEY,
     "duckweed:inbox:v1",
+    "duckweed:statistics:v1",
     // Checklists are filed under tab ids and pruned to the open tabs.
     "duckweed:checklist:v1",
 ];
@@ -349,31 +353,18 @@ fn load_settings_for(settings: &Path, slot: u32) -> HashMap<String, String> {
     loaded
 }
 
-/// The recovery snapshot holds whole transcripts and is checkpointed while
-/// agents stream. Kept inside the shared settings file, every save of any small
-/// setting had to parse, re-escape, back up and rewrite that snapshot too.
-fn recovery_path(settings: &Path) -> PathBuf {
-    settings.with_file_name("workspace-recovery.json")
-}
-
-fn read_recovery(path: &Path) -> Option<String> {
-    let read = |candidate: &Path| {
-        std::fs::read_to_string(candidate)
-            .ok()
-            .filter(|raw| serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok())
-    };
-    read(path).or_else(|| read(&path.with_extension("json.bak")))
-}
-
 fn write_settings_map(path: &Path, settings: &HashMap<String, String>) -> Result<(), String> {
     let raw = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
     write_settings_file(path, &raw)
 }
 
-/// Every durable setting, with the recovery snapshot read from its own file.
+/// Every durable setting, with the recovery snapshot read from its own store.
+/// It holds whole transcripts and is checkpointed while agents stream. Kept
+/// inside the shared settings file, every save of any small setting had to
+/// parse, re-escape, back up and rewrite that snapshot too.
 fn load_settings_at(path: &Path) -> HashMap<String, String> {
     let mut settings = read_settings(path);
-    if let Some(recovery) = read_recovery(&recovery_path(path)) {
+    if let Some(recovery) = recovery_store::load(path) {
         settings.insert(RECOVERY_KEY.into(), recovery);
     }
     settings
@@ -381,9 +372,8 @@ fn load_settings_at(path: &Path) -> HashMap<String, String> {
 
 /// Store one validated setting. Callers hold the settings lock.
 fn save_setting_at(path: &Path, key: String, value: String, replace: bool) -> Result<(), String> {
-    let recovery = recovery_path(path);
     if key == RECOVERY_KEY {
-        write_settings_file(&recovery, value.as_bytes())?;
+        recovery_store::save_snapshot(path, &value)?;
         // One-time move out of the shared file written by earlier versions.
         let mut settings = read_settings(path);
         if settings.remove(RECOVERY_KEY).is_some() {
@@ -394,8 +384,8 @@ fn save_setting_at(path: &Path, key: String, value: String, replace: bool) -> Re
 
     let mut settings = read_settings(path);
     if let Some(legacy) = settings.remove(RECOVERY_KEY) {
-        if read_recovery(&recovery).is_none() {
-            write_settings_file(&recovery, legacy.as_bytes())?;
+        if recovery_store::load(path).is_none() {
+            recovery_store::save_snapshot(path, &legacy)?;
         }
     }
     // History accumulates across windows, builds and updates; everything else
@@ -453,6 +443,31 @@ async fn settings_save(
         let _guard = state.0.lock().map_err(|error| error.to_string())?;
         let path = settings_path_for(&settings_path(&app)?, workspace_slot(&app), &key);
         save_setting_at(&path, key, value, replace.unwrap_or(false))?;
+        if let Some(manager) = app.try_state::<AgentProcManager>() {
+            for (id, instance_id, sequence) in cursors { manager.checkpoint_saved(&id, &instance_id, sequence); }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Store the panes of the recovery snapshot that changed since the last save.
+///
+/// `panes` lists every pane id in order. `changed` carries the JSON of the
+/// ones that differ, so a checkpoint costs what changed rather than the size
+/// of every transcript in the workspace.
+#[tauri::command]
+async fn recovery_save(
+    app: AppHandle,
+    saved_at: u64,
+    panes: Vec<String>,
+    changed: HashMap<String, String>,
+) -> Result<(), String> {
+    blocking(move || {
+        let state = app.state::<DurableSettings>();
+        let _guard = state.0.lock().map_err(|error| error.to_string())?;
+        let path = settings_path_for(&settings_path(&app)?, workspace_slot(&app), RECOVERY_KEY);
+        let cursors = recovery_store::save(&path, saved_at, &panes, &changed)?;
         if let Some(manager) = app.try_state::<AgentProcManager>() {
             for (id, instance_id, sequence) in cursors { manager.checkpoint_saved(&id, &instance_id, sequence); }
         }
@@ -921,40 +936,92 @@ async fn agent_proc_start(
     blocking(move || agent_proc::start(&manager, on_frame, id, options)).await
 }
 
+// Every agent command below runs off the UI thread. They all take locks that
+// the stdout readers and stdin writers also hold, and a synchronous command
+// waits on the thread that pumps the window: one stalled agent would freeze
+// every pane, all frame delivery and the replies to every other command.
+
 /// Rebind a surviving local agent after the WebView document was replaced.
 #[tauri::command]
-fn agent_proc_attach(
+async fn agent_proc_attach(
     manager: State<'_, AgentProcManager>,
     id: String,
     instance_id: String,
     sequence: u64,
     on_frame: Channel<AgentFrame>,
 ) -> Result<bool, String> {
-    manager.attach(&id, &instance_id, sequence, on_frame)
+    let manager = manager.inner().clone();
+    blocking(move || manager.attach(&id, &instance_id, sequence, on_frame)).await
 }
 
 /// Newest frame sequence produced for a live agent's renderer.
 #[tauri::command]
-fn agent_proc_sequence(manager: State<'_, AgentProcManager>, id: String, instance_id: String) -> Option<u64> {
-    manager.sequence(&id, &instance_id)
+async fn agent_proc_sequence(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+    instance_id: String,
+) -> Result<Option<u64>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.sequence(&id, &instance_id))).await
+}
+
+/// Accept only transport metadata. Error strings and protocol payloads may
+/// contain prompts, paths or credentials and must never enter the crash log.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentIncident {
+    event: String,
+    provider: String,
+    session_id: Option<String>,
+    sequence: u64,
+    ticket: Option<u64>,
+    elapsed_ms: Option<u64>,
+    probe: Option<u32>,
+}
+
+#[tauri::command]
+async fn agent_proc_incident(app: AppHandle, id: String, incident: AgentIncident) -> Result<(), String> {
+    blocking(move || {
+        let path = app.path().app_log_dir().map_err(|error| error.to_string())?.join("crash-recovery.log");
+        let agents = app.state::<AgentProcManager>().diagnostics(Some(&id));
+        let mut record = serde_json::to_value(incident).map_err(|error| error.to_string())?;
+        record["timestamp"] = chrono::Utc::now().to_rfc3339().into();
+        record["appVersion"] = app.package_info().version.to_string().into();
+        record["termId"] = id.into();
+        record["agents"] = agents;
+        append_crash_recovery_record(&path, &record)
+    }).await
 }
 
 /// Whether the agent process behind a pane is still running.
 #[tauri::command]
-fn agent_proc_health(manager: State<'_, AgentProcManager>, id: String) -> Option<agent_proc::AgentHealth> {
-    manager.health(&id)
+async fn agent_proc_health(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+) -> Result<Option<agent_proc::AgentHealth>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.health(&id))).await
 }
 
 /// Terminal ids with a currently live native agent process.
 #[tauri::command]
-fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Vec<String> {
-    manager.live_ids()
+async fn agent_proc_live_ids(manager: State<'_, AgentProcManager>) -> Result<Vec<String>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(manager.live_ids())).await
 }
 
 /// Global unattended permission policy, independent of window focus or visibility.
 #[tauri::command]
-fn agent_automatic_approval(manager: State<'_, AgentProcManager>, setting: serde_json::Value) {
-    manager.set_automatic_approval(&setting);
+async fn agent_automatic_approval(
+    manager: State<'_, AgentProcManager>,
+    setting: serde_json::Value,
+) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        manager.set_automatic_approval(&setting);
+        Ok(())
+    })
+    .await
 }
 
 /// One protocol message to the agent's stdin.
@@ -963,9 +1030,10 @@ async fn agent_proc_send(
     manager: State<'_, AgentProcManager>,
     id: String,
     line: String,
+    ticket: Option<u64>,
 ) -> Result<(), String> {
     let manager = manager.inner().clone();
-    blocking(move || manager.send(&id, &line)).await
+    blocking(move || manager.send(&id, &line, ticket)).await
 }
 
 /// Signal end-of-input without killing the agent.
@@ -976,8 +1044,17 @@ async fn agent_proc_close_stdin(manager: State<'_, AgentProcManager>, id: String
 }
 
 #[tauri::command]
-fn agent_proc_set_runtime_roots(manager: State<'_, AgentProcManager>, id: String, pids: Vec<u32>) {
-    manager.set_runtime_roots(&id, pids);
+async fn agent_proc_set_runtime_roots(
+    manager: State<'_, AgentProcManager>,
+    id: String,
+    pids: Vec<u32>,
+) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        manager.set_runtime_roots(&id, pids);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -993,51 +1070,25 @@ async fn agent_codex_interrupt(manager: State<'_, AgentProcManager>, id: String)
 }
 
 #[tauri::command]
-fn agent_proc_stop(
+async fn agent_proc_stop(
     manager: State<'_, AgentProcManager>,
     id: String,
     preserve_codex_work: Option<bool>,
 ) -> Result<(), String> {
-    manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))
+    let manager = manager.inner().clone();
+    blocking(move || manager.stop_detached(&id, preserve_codex_work.unwrap_or(false))).await
 }
 
 fn home_path() -> PathBuf {
     PathBuf::from(home_dir())
 }
 
-/// Where the usage index and the user's price overrides live.
-fn usage_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("duckweed"));
-    (
-        base.join("usage-index.json"),
-        base.join("usage-pricing.json"),
-    )
-}
-
-/// Token and cost totals across every installed coding agent.
-///
-/// The first call builds the index and can take a while — it reads every
-/// transcript on disk — so progress arrives on the `usage:progress` event.
-/// Later calls only re-read files that changed.
+/// The page's answer to a ping from the interface watch. Reaching this at
+/// all is the signal: the page ran a task and its IPC still works.
 #[tauri::command]
-async fn usage_scan(
-    app: AppHandle,
-    state: State<'_, UsageState>,
-    query: Query,
-) -> Result<Snapshot, String> {
-    let (index_path, pricing_path) = usage_paths(&app);
-    let state = state.inner().clone();
-    blocking(move || {
-        let overrides = pricing::load_overrides(&pricing_path);
-        let emit = |done: u32, total: u32| {
-            let _ = app.emit("usage:progress", (done, total));
-        };
-        usage::scan(&home_path(), &index_path, &overrides, &state, &query, &emit)
-    })
-    .await
+async fn renderer_pulse(heap_mb: Option<u64>) -> Result<(), String> {
+    ui_watch::pulse(heap_mb);
+    Ok(())
 }
 
 /// Reveal the initially hidden window only after React has painted its shell.
@@ -1476,7 +1527,7 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
             let Ok(core) = webview.controller().CoreWebView2() else { return };
             let handler = ProcessFailedEventHandler::create(Box::new(
                 move |sender, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
-                    if let (Some(sender), Some(args)) = (sender, args) {
+                    if let (Some(_), Some(args)) = (sender, args) {
                         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
                         if args.ProcessFailedKind(&mut kind).is_err() {
                             kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
@@ -1550,12 +1601,21 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                         // conversation reset. Reload only after WebView2 says
                         // the renderer actually exited.
                         if renderer_exited {
-                            // Release stale renderer connections without pausing
-                            // provider-owned turns, goals or background terminals.
-                            if let Some(manager) = app.try_state::<AgentProcManager>() {
-                                manager.recover_renderer();
-                            }
-                            let _ = sender.Reload();
+                            // The next page needs time to load before its
+                            // silence can count against it.
+                            ui_watch::renderer_restarted();
+                            // A delivery in progress may itself be waiting on this
+                            // WebView2 callback. Release the UI thread before taking
+                            // any channel locks, and reload only once ids are free.
+                            let app = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Some(manager) = app.try_state::<AgentProcManager>() {
+                                    manager.recover_renderer();
+                                }
+                                if let Some(window) = app.get_webview_window("main") {
+                                    let _ = window.reload();
+                                }
+                            });
                         }
                     }
                     Ok(())
@@ -1654,7 +1714,6 @@ fn main() {
         .manage(agent_processes.clone())
         .manage(PortManager::default())
         .manage(ProjectWatchManager::default())
-        .manage(UsageState::default())
         .manage(DurableSettings::default())
         .manage(WorkspaceSlot::default())
         .manage(DiscordPresence::start(agent_processes))
@@ -1674,6 +1733,7 @@ fn main() {
             pty::start_busy_monitor(app.handle().clone())?;
             agent_activity::start_monitor(app.handle().clone())?;
             watch::start_monitor(app.handle().clone())?;
+            ui_watch::start(app.handle().clone())?;
             mobile_push::start_presence_monitor(app.handle().clone())?;
             // Heal context-menu entries left pointing at a development binary.
             shell_integration::repair_enabled_verbs();
@@ -1684,7 +1744,8 @@ fn main() {
             shell_integration::refresh_icons_if_needed(&app.package_info().version.to_string());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             list_shells,
             home_dir,
             experiments_dir,
@@ -1697,7 +1758,6 @@ fn main() {
             openrouter::openrouter_key_present,
             openrouter::openrouter_complete,
             project_embeddings::project_embed,
-            usage::project_usage,
             list_dir,
             workspace_paths,
             project_search,
@@ -1741,6 +1801,7 @@ fn main() {
             agent_proc_attach,
             agent_proc_sequence,
             agent_proc_health,
+            agent_proc_incident,
             agent_proc_live_ids,
             agent_proc_send,
             agent_automatic_approval,
@@ -1750,6 +1811,7 @@ fn main() {
             agent_proc_stop,
             agent_codex_interrupt,
             frontend_ready,
+            renderer_pulse,
             toggle_window_fullscreen,
             sync_webview_bounds,
             open_url,
@@ -1764,9 +1826,9 @@ fn main() {
             shell_integration_status,
             shell_integration_set,
             watch_project,
-            usage_scan,
             settings_load,
             settings_save,
+            recovery_save,
             workspace_slot_get,
             mobile_push::mobile_status,
             mobile_push::mobile_pair_start,
@@ -1782,7 +1844,12 @@ fn main() {
             mobile_push::mobile_poll_commands,
             mobile_push::mobile_ack_command,
             mobile_push::mobile_send_test,
-        ])
+            ]);
+            move |invoke: tauri::ipc::Invoke| {
+                let command = invoke.message.command().to_owned();
+                ui_watch::during(&command, || handler(invoke))
+            }
+        })
         .on_window_event(|window, event| {
             // Make sure we never leave orphaned shells behind.
             if let tauri::WindowEvent::Destroyed = event {
@@ -1871,21 +1938,28 @@ mod tests {
         ]);
         write_settings_map(&path, &legacy).unwrap();
 
-        save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
+        save_setting_at(&path, "duckweed:wellbeing:v1".into(), "{}".into(), false).unwrap();
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
-        assert_eq!(load_settings_at(&path)[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{}}}"#);
+        assert_eq!(recovery(&load_settings_at(&path)), serde_json::json!({"a":{}}));
 
         save_setting_at(&path, RECOVERY_KEY.into(), r#"{"version":1,"panes":{}}"#.into(), false).unwrap();
         let loaded = load_settings_at(&path);
-        assert_eq!(loaded[RECOVERY_KEY], r#"{"version":1,"panes":{}}"#);
+        assert_eq!(recovery(&loaded), serde_json::json!({}));
         assert_eq!(loaded["duckweed:state:v1"], r#"{"tabs":1}"#);
-        assert_eq!(loaded["duckweed:usage:v1"], "{}");
+        assert_eq!(loaded["duckweed:wellbeing:v1"], "{}");
         assert!(!read_settings(&path).contains_key(RECOVERY_KEY));
 
-        // A damaged snapshot falls back to its previous copy.
-        std::fs::write(recovery_path(&path), "damaged").unwrap();
-        assert_eq!(load_settings_at(&path)[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{}}}"#);
+        // The single file of earlier versions is still read when it is all there is.
+        std::fs::remove_dir_all(directory.join("workspace-recovery")).unwrap();
+        std::fs::write(directory.join("workspace-recovery.json"), "damaged").unwrap();
+        std::fs::write(directory.join("workspace-recovery.json.bak"), r#"{"version":1,"panes":{"a":{}}}"#).unwrap();
+        assert_eq!(recovery(&load_settings_at(&path)), serde_json::json!({"a":{}}));
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The panes of the recovery snapshot in a loaded settings map.
+    fn recovery(settings: &HashMap<String, String>) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&settings[RECOVERY_KEY]).unwrap()["panes"].take()
     }
 
     fn scratch_dir(label: &str) -> PathBuf {
@@ -1901,7 +1975,7 @@ mod tests {
         let state = r#"{"version":1,"fontSize":16,"tabs":[{"id":"a"}],"activeTabIndex":0}"#;
         save_setting_at(&path, STATE_KEY.into(), state.into(), false).unwrap();
         save_setting_at(&path, RECOVERY_KEY.into(), r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#.into(), false).unwrap();
-        save_setting_at(&path, "duckweed:usage:v1".into(), "{}".into(), false).unwrap();
+        save_setting_at(&path, "duckweed:wellbeing:v1".into(), "{}".into(), false).unwrap();
 
         // The second window starts with preferences, not the first window's threads.
         let second = load_settings_for(&path, 1);
@@ -1909,23 +1983,23 @@ mod tests {
         let seeded: serde_json::Value = serde_json::from_str(&second[STATE_KEY]).unwrap();
         assert_eq!(seeded["fontSize"], 16);
         assert_eq!(seeded["tabs"], serde_json::json!([]));
-        assert_eq!(second["duckweed:usage:v1"], "{}");
+        assert_eq!(second["duckweed:wellbeing:v1"], "{}");
 
         // Its workspace saves land in its own slot; shared preferences do not.
         for (key, value) in [
             (STATE_KEY, r#"{"version":1,"tabs":[{"id":"b"}]}"#),
             (RECOVERY_KEY, r#"{"version":1,"panes":{"b":{}}}"#),
-            ("duckweed:usage:v1", r#"{"shared":true}"#),
+            ("duckweed:wellbeing:v1", r#"{"shared":true}"#),
         ] {
             save_setting_at(&settings_path_for(&path, 1, key), key.into(), value.into(), false).unwrap();
         }
         let first = load_settings_for(&path, 0);
         assert_eq!(first[STATE_KEY], state);
-        assert_eq!(first[RECOVERY_KEY], r#"{"version":1,"panes":{"a":{"timedMessages":[1]}}}"#);
-        assert_eq!(first["duckweed:usage:v1"], r#"{"shared":true}"#);
+        assert_eq!(recovery(&first), serde_json::json!({"a":{"timedMessages":[1]}}));
+        assert_eq!(first["duckweed:wellbeing:v1"], r#"{"shared":true}"#);
         let second = load_settings_for(&path, 1);
         assert_eq!(second[STATE_KEY], r#"{"version":1,"tabs":[{"id":"b"}]}"#);
-        assert_eq!(second[RECOVERY_KEY], r#"{"version":1,"panes":{"b":{}}}"#);
+        assert_eq!(recovery(&second), serde_json::json!({"b":{}}));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

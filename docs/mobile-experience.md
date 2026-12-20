@@ -1,6 +1,6 @@
 # Mobile experience
 
-The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Pinned projects and threads appear first within their lists. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
+The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Like the desktop, pinned projects come first, then the most recently used project, and inside each project pinned threads come first, then the newest thread. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
 
 ## Shared agent interface
 
@@ -8,7 +8,7 @@ Android bundles the desktop React timeline for Codex, Claude, Grok, Cursor, and 
 
 The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials or a JavaScript native bridge. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
 
-Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately. A desktop rejection replaces a relay acknowledgement with the reason and a retry action. The retry dialog shows the original text and checks the current destination. An agent prompt cannot be retried as shell input. When an older record lacks a mode, the dialog explicitly identifies the current destination before sending. A failed schedule leaves the draft intact.
+Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately. A desktop rejection replaces a relay acknowledgement with the reason and a retry action. The retry dialog shows the original text and checks the current destination. An agent prompt cannot be retried as shell input. When an older record lacks a mode, the dialog explicitly identifies the current destination before sending. A schedule clears the composer once the relay accepts it, and a failed schedule restores the draft.
 
 ## Agent controls
 
@@ -16,15 +16,15 @@ Incoming updates preserve scroll position. Jump to latest follows new content ag
 - Stop interrupts the current agent turn.
 - Conversation actions include history, resume, a new conversation, and closing the terminal. History availability follows the desktop provider; Cursor currently has no saved-session browser.
 - History responses carry their request ID so an earlier response cannot populate a newer request.
-- Scheduling supports 5, 15, or 30 minutes, a custom date and time, or completion of another working agent on the same desktop. Confirmed schedules appear above the composer and can be cancelled.
+- Scheduling supports 5, 15, or 30 minutes, a custom date and time, or completion of another working agent on the same desktop. Confirmed schedules appear above the composer and can be cancelled. A schedule that sends the desktop draft is removed if the draft is empty when its time comes.
 - Scheduling uses the desktop draft and delivery mechanism. Duckweed must remain open on desktop for delivery, including when its window is minimized.
 - The slash-command picker continues to search names and descriptions, preserve its rows during updates, and offer real model and effort choices.
 
 ## Finding work
 
-Search by thread, project, path, branch, agent or model. Swipe the filter bar to reach Needs you and Unread alongside All, Running, Inbox and Scheduled. Unread titles are red. Active titles shimmer when device animations are enabled.
+Search by thread, project, path, branch, agent or model. Swipe the filter bar to reach Needs you and Unread alongside All, Running, Inbox and Scheduled. Swipe the thread list left or right to move to the next or previous filter. Unread titles are red. Active titles shimmer when device animations are enabled.
 
-Inbox includes unread results, approvals, errors and recently reviewed threads within the desktop grace period. A completion in the visible thread stays unread until you tap Mark read or explicitly open that thread again. Automatic navigation does not mark it read. Replying from Inbox advances to another pending thread, then a reviewed one, without jumping to new arrivals while sending. Navigation is skipped if you switch threads or start a new draft during delivery.
+Inbox includes unread results, approvals, errors and recently reviewed threads within the desktop grace period. In the Inbox filter, a reviewed thread shows the desktop countdown pie, which drains until the thread leaves the Inbox. A completion in the visible thread stays unread until you tap Mark read or explicitly open that thread again. Automatic navigation does not mark it read. Replying from Inbox advances to another pending thread, then a reviewed one, without jumping to new arrivals while sending. Navigation is skipped if you switch threads or start a new draft during delivery.
 
 Open Projects to browse synced folders. Choose a project, then New thread to start a terminal, Claude Code, Codex, Antigravity or a custom command. A missing folder is muted and cannot start a thread. Availability, recent folders and review grace require an updated desktop.
 

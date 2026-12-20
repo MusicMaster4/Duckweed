@@ -17,6 +17,7 @@ object MobileImageTools {
     private const val MAX_SOURCE_BYTES = 12 * 1024 * 1024
     private const val MAX_PAYLOAD_BYTES = 115 * 1024
     private const val MAX_EDGE = 1_440
+    private const val THUMBNAIL_EDGE = 400
     private val allowedMimes = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 
     fun read(context: Context, uri: Uri): MobileImageAttachment {
@@ -41,11 +42,47 @@ object MobileImageTools {
             mimeType = mimeType,
             dataUrl = "data:$mimeType;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}",
             size = bytes.size,
+            thumbnailDataUrl = runCatching { thumbnail(bytes) }.getOrNull(),
         )
     }
 
+    /** Keep a small copy so the chat can still show an image after delivery. */
+    fun withThumbnail(attachment: MobileImageAttachment): MobileImageAttachment {
+        if (attachment.thumbnailDataUrl != null) return attachment
+        val encoded = attachment.dataUrl?.substringAfter("base64,", "")?.takeIf { it.isNotBlank() } ?: return attachment
+        val thumbnail = runCatching { thumbnail(Base64.decode(encoded, Base64.DEFAULT)) }.getOrNull()
+        return if (thumbnail == null) attachment else attachment.copy(thumbnailDataUrl = thumbnail)
+    }
+
+    /** The original while it is kept, otherwise the local thumbnail. */
+    fun displayDataUrl(attachment: MobileImageAttachment): String? =
+        attachment.dataUrl?.takeIf { it.isNotBlank() } ?: attachment.thumbnailDataUrl
+
+    private fun thumbnail(source: ByteArray): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= THUMBNAIL_EDGE) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(
+            source,
+            0,
+            source.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        val scaled = scaleToEdge(decoded, THUMBNAIL_EDGE)
+        if (scaled !== decoded) decoded.recycle()
+        val flattened = flattenTransparency(scaled)
+        if (flattened !== scaled) scaled.recycle()
+        val output = ByteArrayOutputStream()
+        flattened.compress(Bitmap.CompressFormat.JPEG, 72, output)
+        flattened.recycle()
+        return "data:image/jpeg;base64,${Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)}"
+    }
+
     fun decodePreview(attachment: MobileImageAttachment): Bitmap? {
-        val encoded = attachment.dataUrl?.substringAfter("base64,", "") ?: return null
+        val encoded = (attachment.thumbnailDataUrl ?: displayDataUrl(attachment))
+            ?.substringAfter("base64,", "") ?: return null
         if (encoded.isBlank()) return null
         return runCatching {
             val bytes = Base64.decode(encoded, Base64.DEFAULT)

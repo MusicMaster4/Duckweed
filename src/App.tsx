@@ -52,7 +52,8 @@ import { parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./lib/ag
 import { ThreadIcon } from "./components/ThreadIcon";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
-import { continuationFrom, continuationPrompt, flattenThreads, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import { continuationFrom, continuationPrompt, flattenThreads, mobileThreadOrder, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import { tabActivity } from "./lib/threadActivity";
 import "./threads.css";
 import { ChangesPanel } from "./components/ChangesPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
@@ -79,7 +80,6 @@ import * as checklist from "./lib/checklist";
 import * as powerWatch from "./lib/powerWatch";
 import type { BusyEntry } from "./lib/powerWatch";
 import { agentHasUnfinishedWork, waitingForBackgroundWork } from "./lib/agents/activity";
-import { hasActiveSubagents } from "./lib/agents/subagents";
 import { AGENTS, AGENT_IDS, agentPresentation } from "./lib/agents/catalog";
 import { warmClaudeSettings } from "./lib/agents/claudeSettings";
 import * as agentSessions from "./lib/agents/session";
@@ -154,7 +154,7 @@ import { flushDurableStorage } from "./lib/durableStorage";
 import { workspaceRecovery } from "./lib/workspaceRecovery";
 import {
   completionLabel, completionTargets, deliverDueMessageQueues, deliverTriggeredSends,
-  matchesRepeatDestination, matchesScheduleDestination,
+  matchesRepeatDestination, nextDeliverableAt, schedulePaused, matchesScheduleDestination,
   scheduleDestination, triggerScheduledSends, validRepeat,
 } from "./lib/scheduledSend";
 import {
@@ -169,19 +169,17 @@ import {
   MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES,
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
+  mobileRecentMessages,
   mobileInboxMembership,
+  mobileInboxReview,
   mobileTerminalStatus,
-  mobileUsageLimits,
   truncateUtf8,
   truncateUtf8Tail,
   utf8ByteLength,
 } from "./lib/mobileWorkspace";
 import * as terminals from "./lib/terminals";
-import {
-  cachedUsage,
-  loadSettings as loadUsageSettings,
-  prefetchUsage,
-} from "./lib/usage";
+import { useStatistics } from "./hooks/useStatistics";
+import { saveStatistics } from "./lib/statistics";
 import type {
   EditorReveal,
   ProjectInfo,
@@ -227,6 +225,14 @@ function isAgentWorking(termId: string): boolean {
   const agent = agentSessions.get(termId);
   return agent ? agentHasUnfinishedWork(agent.status, agent.items) : terminals.hasPendingAgentTurn(termId);
 }
+
+/** An agent waiting on a background process has not finished yet either. */
+function isAgentBusy(termId: string): boolean {
+  return isAgentWorking(termId) || waitingForBackgroundWork(agentSessions.get(termId));
+}
+
+// A finished background process often wakes the agent for a follow-up turn.
+const BACKGROUND_SETTLE_MS = 2500;
 
 function hasSendablePayload(text: string, images: readonly AgentImageAttachment[]): boolean {
   return text.trim().length > 0 || images.length > 0;
@@ -393,6 +399,7 @@ export default function App() {
   const backgroundExitRequestedRef = useRef(false);
 
   const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
+  useStatistics(tabs);
   const [activeTabId, setActiveTabId] = useState(initial.activeTabId);
   const [recents, setRecents] = useState<string[]>(initial.recents);
   const [shells, setShells] = useState<ShellInfo[]>([]);
@@ -510,7 +517,7 @@ export default function App() {
     () => new Set(),
   );
   const [highlightedAgentTermId, setHighlightedAgentTermId] = useState<string | null>(null);
-  const [openAgentCount, setOpenAgentCount] = useState(0);
+
   const [scheduledSends, setScheduledSends] = useState<Map<string, ScheduledSend>>(
     () => {
       const terms = new Set(initial.tabs.flatMap(tab => leaves(tab.root).map(node => node.term)));
@@ -572,6 +579,12 @@ export default function App() {
   scheduledSendsRef.current = scheduledSends;
   const timedSendsRef = useRef(timedSends);
   timedSendsRef.current = timedSends;
+  // Working agents as of the last activity sync, kept across effect re-runs.
+  const lastWorkingAgents = useRef<ReadonlySet<string>>(new Set());
+  const backgroundSettleTimers = useRef(new Set<number>());
+  useEffect(() => () => {
+    backgroundSettleTimers.current.forEach(timer => window.clearTimeout(timer));
+  }, []);
   /** Dirty flag for the lifted file editor (file switches confirm through this). */
   const editorDirtyRef = useRef(false);
   const processState = useRef(new Map<string, InboxProcess>());
@@ -624,7 +637,9 @@ export default function App() {
   const pinnedKeys = useMemo(() => new Set(projectPins.map(projectKey)), [projectPins]);
   const openPaths = useMemo(() => tabs.flatMap(tab => tab.project ? [tab.project.path] : []), [tabs]);
   const openKeys = useMemo(() => new Set(openPaths.map(projectKey)), [openPaths]);
-  const orderedTabs = useMemo(() => navigationOrder(tabs, projectPins), [tabs, projectPins]);
+  const orderedTabs = useMemo(() => navigationOrder(tabs, projectPins, tabActivity), [tabs, projectPins]);
+  // Recency changes without a tabs update, so navigation reads it on demand.
+  const recentTabs = useCallback(() => navigationOrder(tabsRef.current, projectPins, tabActivity), [projectPins]);
   // Include pinned and restored folders from older workspaces, too.
   const projectPaths = useMemo(() => uniqueProjectPaths(
     [...projectPins, ...recents, ...openPaths],
@@ -659,8 +674,8 @@ export default function App() {
       available: status && status !== "available" ? false : undefined,
     };
   }, [appearance.name, appearance.saved, colors, pinnedKeys, catalog.entries]);
-  const mobileView = useRef({ mobileInfo, projectPaths, reviews, backgroundWaitInInbox });
-  mobileView.current = { mobileInfo, projectPaths, reviews, backgroundWaitInInbox };
+  const mobileView = useRef({ mobileInfo, projectPaths, projectPins, reviews, backgroundWaitInInbox, inboxReviewMinutes });
+  mobileView.current = { mobileInfo, projectPaths, projectPins, reviews, backgroundWaitInInbox, inboxReviewMinutes };
   const toggleProjectPin = useCallback((path: string) => {
     const key = projectKey(path);
     setProjectPins(prev => prev.some(item => projectKey(item) === key)
@@ -790,10 +805,12 @@ export default function App() {
   }, [dismiss, updateUnread]);
 
   const acknowledgeTermFromMobile = useCallback((termId: string, completionSeq: number | null) => {
-    const meta = terminals.getMeta(termId);
+    // A suspended thread has no live terminal but is still open in a tab, and
+    // its read must still land. Only a closed thread has nothing to read.
+    const open = tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === termId));
     // A delayed receipt for an older notification must not clear a newer
     // completion that arrived before the desktop drained the relay queue.
-    if (!meta || !shouldAcknowledgeMobileCompletion(mobileCompletionSeqs.current.get(termId) ?? 0, completionSeq)) return;
+    if (!open || !shouldAcknowledgeMobileCompletion(mobileCompletionSeqs.current.get(termId) ?? 0, completionSeq)) return;
     const unread = unreadTermIdsRef.current;
     if (!unread.has(termId)) return;
     const clearsLastBackgroundBadge = unread.size === 1 && completionFlashesRef.current.size === 0;
@@ -1019,7 +1036,7 @@ export default function App() {
     const saved = !meta ? workspaceRecovery.get(termId) : undefined;
     if (dailyLockedRef.current || (!meta && !saved) || meta?.exited || (meta?.agentUi && !agent)) return false;
     if (payload && (!agent || !hasSendablePayload(payload.text, payload.images))) return false;
-    if (!selection.length || selection.some(target => target.termId === termId || (!payload && !isAgentWorking(target.termId)))) return false;
+    if (!selection.length || selection.some(target => target.termId === termId || (!payload && !isAgentBusy(target.termId)))) return false;
     const targets = selection.map(target => ({
       targetTermId: target.termId, targetLabel: `${target.label} · ${target.detail}`,
     }));
@@ -1134,7 +1151,8 @@ export default function App() {
       const now = Date.now();
       if (!dailyLockedRef.current) {
         for (const [termId, messages] of previous) {
-          if (messages[0] && messages[0].at <= now + 30_000 &&
+          const due = nextDeliverableAt(messages, agentSessions.get(termId) ?? agentSessions.hibernatedState(termId));
+          if (due !== null && due <= now + 30_000 &&
               (!terminals.getMeta(termId) || agentSessions.isHibernated(termId)) &&
               workspaceRecovery.get(termId)) {
             wakeTerm(termId);
@@ -1157,7 +1175,9 @@ export default function App() {
           ? continuationPrompt(agentSessions.getDraft(termId), agent.continuation)
           : terminals.getDraft(termId));
         const images = send.text !== undefined ? send.images ?? [] : agent ? agentSessions.getDraftImages(termId) : [];
-        return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", send.text !== undefined);
+        // Past its time with nothing in the composer: drop it instead of waiting forever.
+        if (!hasSendablePayload(text, images)) return "discard";
+        return sendDraftNow(termId, text, images, "default", send.text !== undefined);
       });
       if ([...previous].some(([id, messages]) => next.get(id) !== messages)) {
         for (const termId of previous.keys()) {
@@ -1167,7 +1187,13 @@ export default function App() {
         setTimedSends(next);
         agentSessions.flushRecovery();
       }
-      const nextAt = Math.min(...[...timedSendsRef.current.values()].flatMap((messages) => messages.map(send => send.at)));
+      // Overdue messages paused for another conversation only need a slow
+      // check: they wait for that conversation to come back.
+      const pending = [...timedSendsRef.current].flatMap(([termId, messages]) => {
+        const agent = agentSessions.get(termId) ?? agentSessions.hibernatedState(termId);
+        return messages.map(send => schedulePaused(send, agent) ? Math.max(send.at, Date.now() + 30_000) : send.at);
+      });
+      const nextAt = Math.min(...pending);
       window.clearTimeout(timer);
       if (Number.isFinite(nextAt)) {
         timer = window.setTimeout(checkDue, nextAt <= Date.now() ? 1_000 : Math.min(nextAt - Date.now(), 30_000));
@@ -1187,7 +1213,7 @@ export default function App() {
 
   const completeScheduledSendsForTarget = useCallback(
     (targetTermId: string) => {
-      if (isAgentWorking(targetTermId)) return;
+      if (isAgentBusy(targetTermId)) return;
 
       const previous = scheduledSendsRef.current;
       const next = triggerScheduledSends(previous, targetTermId);
@@ -1229,7 +1255,8 @@ export default function App() {
           ? continuationPrompt(agentSessions.getDraft(termId), liveAgent.continuation)
           : terminals.getDraft(termId));
         const images = send.payload?.images ?? (liveAgent ? agentSessions.getDraftImages(termId) : []);
-        return hasSendablePayload(text, images) && sendDraftNow(termId, text, images, "default", !!send.payload);
+        if (!hasSendablePayload(text, images)) return "discard";
+        return sendDraftNow(termId, text, images, "default", !!send.payload);
       }, cancelSchedule);
       if (pending !== scheduledSendsRef.current) agentSessions.flushRecovery();
       if (waiting) wake();
@@ -1371,8 +1398,6 @@ export default function App() {
     let publishQueued = false;
     let urgentPublishQueued = false;
     let publishDelay = 140;
-    const usageDays = loadUsageSettings().days;
-    let usageLimits = mobileUsageLimits(cachedUsage(usageDays)?.quotas ?? []);
     let hasPairedDevice = mobileHasPairedRef.current;
 
     const publish = (urgent = false) => {
@@ -1395,9 +1420,10 @@ export default function App() {
       }>();
 
       const snapshot = {
-        usageLimits,
         rejectedCommands: rejectedCommands.current.length ? rejectedCommands.current : undefined,
-        projects: mobileProjects(tabsRef.current.map((tab) => ({
+        // Same order as the desktop sidebar: pinned projects, then the most
+        // recently used project first, and its newest thread first.
+        projects: mobileProjects(mobileThreadOrder(tabsRef.current, mobileView.current.projectPins, tabActivity).map((tab) => ({
           id: mobileProjectId(tab),
           path: tab.project?.path ?? "",
           branch: tab.project?.branch ?? null,
@@ -1417,46 +1443,15 @@ export default function App() {
               busy: meta?.busy ?? false,
               pendingAgentTurn: terminals.hasPendingAgentTurn(node.term),
               structuredStatus: session?.authenticationRequired ? "waiting" :
-                session?.status === "idle" && hasActiveSubagents(session.items)
-                  ? "working"
-                  : (session?.status ?? null),
+                agentSessions.listedStatus(node.term) ?? session?.status ?? null,
             });
             const rawAgent = meta?.agent
               ? meta.agent.charAt(0).toUpperCase() + meta.agent.slice(1)
               : null;
-            const conversationSource: Array<{
-              id: string;
-              sentAt: number;
-              role: "user" | "assistant";
-              rawText: string;
-              streaming?: boolean;
-            }> = [];
-            for (const item of session?.items ?? []) {
-              if (item.kind === "user") {
-                conversationSource.push({
-                  id: item.id,
-                  sentAt: item.at,
-                  role: "user",
-                  rawText: item.text,
-                });
-              } else if (item.kind === "assistant") {
-                conversationSource.push({
-                  id: item.id,
-                  sentAt: item.at,
-                  role: "assistant",
-                  rawText: item.text,
-                  streaming: item.streaming,
-                });
-              }
-            }
-            // Unfocused structured panes only need a compact preview + latest
-            // assistant completion for unread/list cards; full history lives in `experience`.
+            // Only project the messages that can fit in the phone preview.
             const maxConversationText = isFocused || !session ? 4_000 : 600;
-            const recentConversation = isFocused || !session
-              ? conversationSource.slice(-6)
-              : conversationSource.slice(-2);
-            const conversation = recentConversation.map((item) => {
-              const rawText = item.rawText.trim();
+            const conversation = mobileRecentMessages(session?.items ?? [], isFocused ? 6 : 2).map((item) => {
+              const rawText = item.text.trim();
               const text = truncateUtf8(
                 rawText,
                 Math.min(maxConversationText, remainingConversationBytes),
@@ -1467,10 +1462,10 @@ export default function App() {
               );
               return {
                 id: item.id,
-                sentAt: item.sentAt,
-                role: item.role,
+                sentAt: item.at,
+                role: item.kind,
                 text,
-                streaming: item.streaming || undefined,
+                streaming: item.kind === "assistant" && item.streaming || undefined,
               };
             }).filter((item) => item.text.length > 0);
             const experienceBudget = isFocused
@@ -1484,17 +1479,24 @@ export default function App() {
               focusedExperienceByTerm.set(node.term, { session, experience });
             }
             const shellLabel = meta?.shellLabel || savedPane?.shell || "Terminal";
+            const unreadOnDesktop = unreadTermIdsRef.current.has(node.term);
+            const inbox = mobileInboxMembership({
+              status,
+              backgroundWait,
+              unread: unreadOnDesktop,
+              reviewed: mobileView.current.reviews.has(node.term),
+              backgroundWaitInInbox: mobileView.current.backgroundWaitInInbox,
+            });
+            const reviewUntil = mobileView.current.reviews.get(node.term);
             return [{
               id: node.term,
               title: threadTitle(tab, session?.items.find(item => item.kind === "user")?.text,
                 session?.label ?? rawAgent, meta?.shellLabel || savedPane?.shell || undefined),
               pinned: !!tab.pinned,
-              inbox: mobileInboxMembership({
-                status,
-                backgroundWait,
-                unread: unreadTermIdsRef.current.has(node.term),
-                reviewed: mobileView.current.reviews.has(node.term),
-                backgroundWaitInInbox: mobileView.current.backgroundWaitInInbox,
+              inbox,
+              inboxReview: mobileInboxReview({
+                inbox, status, backgroundWait, unread: unreadOnDesktop, reviewUntil,
+                spanMs: mobileView.current.inboxReviewMinutes * 60_000,
               }),
               backgroundWait: backgroundWait || undefined,
               shell: shellLabel,
@@ -1507,7 +1509,7 @@ export default function App() {
               terminalOutput: !session && meta
                 ? truncateUtf8Tail(terminals.dumpBufferPlainForMobile(node.term), isFocused ? 16_000 : 4_000)
                 : undefined,
-              unreadOnDesktop: unreadTermIdsRef.current.has(node.term),
+              unreadOnDesktop,
               markedUnread: markedUnread.current.has(node.term) || undefined,
               completionSeq: mobileCompletionSeqs.current.get(node.term) ?? 0,
               readCompletionSeq: readCompletionSeqsRef.current.get(node.term) ?? null,
@@ -1636,17 +1638,8 @@ export default function App() {
       if (timer) return;
       timer = window.setTimeout(publish, delay);
     };
-    const refreshUsageLimits = (maxAgeMs = 60_000) => {
-      void prefetchUsage(usageDays, maxAgeMs).then((snapshot) => {
-        if (stopped) return;
-        usageLimits = mobileUsageLimits(snapshot.quotas);
-        schedule();
-      }).catch((error) => {
-        if (!stopped) console.error("mobile usage limits sync", error);
-      });
-    };
     const offAgents = agentSessions.subscribeAll(() => {
-      schedule(120);
+      schedule(250);
     });
     const offTerminals = termIds.map((termId) => terminals.subscribeSession(termId, () => {
       schedule(140);
@@ -1663,28 +1656,14 @@ export default function App() {
       mobileWorkspaceSnapshotRef.current = "";
       mobileHasPairedRef.current = true;
       hasPairedDevice = true;
-      refreshUsageLimits();
-      publish(true);
-    };
-    const workspaceRefreshed = () => {
-      mobileWorkspaceSnapshotRef.current = "";
-      mobileHasPairedRef.current = true;
-      hasPairedDevice = true;
-      publish(true);
-    };
-    const refreshed = () => {
-      mobileWorkspaceSnapshotRef.current = "";
-      mobileHasPairedRef.current = true;
-      hasPairedDevice = true;
-      refreshUsageLimits(0);
       publish(true);
     };
     const retry = () => schedule(1_000);
     const read = () => publish(true);
     window.addEventListener("duckweed:mobile-read", read);
     window.addEventListener("duckweed:mobile-paired", paired);
-    window.addEventListener("duckweed:mobile-refresh", refreshed);
-    window.addEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
+    window.addEventListener("duckweed:mobile-refresh", paired);
+    window.addEventListener("duckweed:mobile-workspace-refresh", paired);
     window.addEventListener("duckweed:mobile-sync-retry", retry);
     // Turn completion is a data synchronization boundary. Send the settled
     // state directly from the protocol event, even when browser timers and
@@ -1713,29 +1692,22 @@ export default function App() {
         mobileWorkspaceSnapshotRef.current = "";
       }
     });
-    // Keep phone meters on the same live provider reading as the desktop Usage
-    // panel, not the snapshot from when the pairing was first opened.
-    const usagePoll = window.setInterval(() => {
-      if (hasPairedDevice) refreshUsageLimits(0);
-    }, 60_000);
     void mobileStatus().then((status) => {
       if (stopped || status.devices.length === 0) return;
       mobileHasPairedRef.current = true;
       mobileAllGzipRef.current = status.devices.every((device) => Boolean(device.supportsGzip));
       hasPairedDevice = true;
-      refreshUsageLimits();
       schedule(50);
     }).catch((error) => {
-      if (!stopped) console.error("mobile usage limits status", error);
+      if (!stopped) console.error("mobile pairing status", error);
     });
     if (hasPairedDevice) publish(true);
     return () => {
       stopped = true;
       if (timer) window.clearTimeout(timer);
-      window.clearInterval(usagePoll);
       window.removeEventListener("duckweed:mobile-paired", paired);
-      window.removeEventListener("duckweed:mobile-refresh", refreshed);
-      window.removeEventListener("duckweed:mobile-workspace-refresh", workspaceRefreshed);
+      window.removeEventListener("duckweed:mobile-refresh", paired);
+      window.removeEventListener("duckweed:mobile-workspace-refresh", paired);
       window.removeEventListener("duckweed:mobile-sync-retry", retry);
       window.removeEventListener("duckweed:mobile-read", read);
       offTurnEnds();
@@ -1749,7 +1721,7 @@ export default function App() {
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, backgroundWaitInInbox]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, backgroundWaitInInbox, inboxReviewMinutes]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1818,6 +1790,20 @@ export default function App() {
                   if (session) wakeTerm(command.terminalId);
                   reject("The agent is waking up. Reopen the picker in a moment and try again.");
                 }
+                if ((command.action === "new_chat" || command.action === "resume") && session && liveSession?.status !== "idle") {
+                  if (!liveSession) {
+                    wakeTerm(command.terminalId);
+                    reject("The agent is waking up. Try again in a moment.");
+                  } else {
+                    reject("The agent is busy. Try again when the current turn finishes.");
+                  }
+                }
+                // Shells and raw CLI threads have no agent session but can still hold schedules.
+                if (command.action === "cancel_schedule" &&
+                    tabsRef.current.some(tab => leaves(tab.root).some(node => node.term === command.terminalId))) {
+                  cancelSchedule(command.terminalId);
+                  cancelTimedSend(command.terminalId);
+                }
                 if (session) {
                   const action = command.action;
                   if (action === "interrupt" && liveSession) agentSessions.interrupt(command.terminalId);
@@ -1849,9 +1835,6 @@ export default function App() {
                     }
                   } else if (action === "close_side") {
                     agentSessions.dismissSideQuestion(command.terminalId);
-                  } else if (action === "cancel_schedule") {
-                    cancelSchedule(command.terminalId);
-                    cancelTimedSend(command.terminalId);
                   } else if (action === "schedule" && (command.text?.trim() || command.images.length > 0)) {
                     const timed = command.scheduledAt && command.scheduledAt > Date.now() && command.scheduledAt < Date.now() + 31 * 86_400_000;
                     const triggered = command.targetTerminalId && command.targetTerminalId !== command.terminalId && terminals.getMeta(command.targetTerminalId);
@@ -2007,15 +1990,56 @@ export default function App() {
   // Structured sessions announce their status directly; raw terminal agents
   // use the turn credits maintained by the terminal registry.
   useEffect(() => {
+    let previousWaits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+    let previousWorking = lastWorkingAgents.current;
+    // Settles outlive this effect: opening or closing another thread within
+    // the settle window re-runs it and must not drop a pending release.
+    const settles = backgroundSettleTimers.current;
     const syncWorkingAgents = () => {
-      const openCount = termIds.filter((termId) => {
-        const meta = terminals.getMeta(termId);
-        return agentSessions.isActive(termId) || meta?.agent != null || meta?.agentUi != null;
-      }).length;
       const waits = new Set(termIds.filter(id => waitingForBackgroundWork(agentSessions.get(id))));
+      // A wait can end without a new turn, so the agent never reports another
+      // completion. Release sends scheduled on it once it stays idle.
+      for (const id of previousWaits) {
+        if (waits.has(id)) continue;
+        const seq = terminals.getMeta(id)?.completionSeq;
+        const timer = window.setTimeout(() => {
+          settles.delete(timer);
+          completeScheduledSendsForTarget(id);
+          // A quiet wait under Running skipped its unread mark. If the work
+          // ended without a new turn reporting its own completion, the
+          // thread is finished now and joins the Inbox like any other reply.
+          if (!mobileView.current.backgroundWaitInInbox && agentSessions.get(id)?.status === "idle" &&
+            terminals.getMeta(id)?.completionSeq === seq && !unreadTermIdsRef.current.has(id)) {
+            dismiss(id);
+            markedUnread.current.delete(id);
+            updateUnread(new Set(unreadTermIdsRef.current).add(id));
+          }
+        }, BACKGROUND_SETTLE_MS);
+        settles.add(timer);
+      }
+      previousWaits = waits;
       setBackgroundWaits(prev =>
         prev.size === waits.size && [...prev].every(id => waits.has(id)) ? prev : waits);
-      const next = new Set(termIds.filter(isAgentWorking));
+      const next = new Set(termIds.filter(id => {
+        const status = agentSessions.listedStatus(id);
+        return status ? agentHasUnfinishedWork(status) : terminals.hasPendingAgentTurn(id);
+      }));
+      // A stopped, crashed or exited agent goes idle without reporting a turn
+      // end. Sends scheduled after it would otherwise wait forever, so release
+      // them once it stays idle. A real completion has already released them.
+      for (const id of previousWorking) {
+        if (next.has(id) || waits.has(id)) continue;
+        const waiting = [...scheduledSendsRef.current.values()].some(send =>
+          !send.triggered && completionTargets(send).some(target => target.targetTermId === id));
+        if (!waiting) continue;
+        const timer = window.setTimeout(() => {
+          settles.delete(timer);
+          completeScheduledSendsForTarget(id);
+        }, BACKGROUND_SETTLE_MS);
+        settles.add(timer);
+      }
+      previousWorking = next;
+      lastWorkingAgents.current = next;
       setWorkingAgentTermIds((previous) => {
         if (
           previous.size === next.size &&
@@ -2025,17 +2049,24 @@ export default function App() {
         }
         return next;
       });
-      setOpenAgentCount((previous) => (previous === openCount ? previous : openCount));
     };
 
     syncWorkingAgents();
-    const unsubscribeAgents = agentSessions.subscribeAll(syncWorkingAgents);
-    const unsubscribeTerms = termIds.map((termId) =>
-      terminals.subscribeSession(termId, syncWorkingAgents),
-    );
+    // Most notifications are streaming text. Check just the pane that
+    // changed before reconciling scheduled sends and workspace-wide sets.
+    const subscriptions = termIds.flatMap(id => {
+      const checkActivity = () => {
+        const status = agentSessions.listedStatus(id);
+        const working = status ? agentHasUnfinishedWork(status) : terminals.hasPendingAgentTurn(id);
+        if (working !== previousWorking.has(id) ||
+            waitingForBackgroundWork(agentSessions.get(id)) !== previousWaits.has(id)) {
+          syncWorkingAgents();
+        }
+      };
+      return [agentSessions.subscribe(id, checkActivity), terminals.subscribeSession(id, checkActivity)];
+    });
     return () => {
-      unsubscribeAgents();
-      for (const unsubscribe of unsubscribeTerms) unsubscribe();
+      for (const unsubscribe of subscriptions) unsubscribe();
     };
     // Tab metadata changes must not rebuild activity subscriptions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2151,6 +2182,9 @@ export default function App() {
       // coalesces simultaneous finishes, so several agents returning together
       // do not stack copies of the effect.
       if (completionCue !== null) playCompletionSound(completionCue, sessionExited ? -12 : 0);
+      // Still running in the background: no flash, no unread mark, and so no
+      // red taskbar badge. The real completion arrives when the work ends.
+      if (quietBackgroundWait) return;
       if (!sessionExited && isFocusedTerm(termId) && completionHighlightsRef.current) {
         flashCompletion(termId, "focused");
       }
@@ -2250,7 +2284,11 @@ export default function App() {
       const panes = leaves(tab.root);
       panes.forEach(({ term }) => {
         if (activeIds.has(term)) return;
-        const scheduled = scheduledSendsRef.current.has(term) || (timedSendsRef.current.get(term)?.length ?? 0) > 0;
+        // A schedule paused for another conversation cannot send, so it must not hold off sleep.
+        const agentState = agentSessions.get(term) ?? agentSessions.hibernatedState(term);
+        const completion = scheduledSendsRef.current.get(term);
+        const scheduled = (!!completion && !schedulePaused(completion, agentState)) ||
+          nextDeliverableAt(timedSendsRef.current.get(term), agentState) !== null;
         const preparing = agentSessions.isPreparingPrompt(term);
         if (!scheduled && !preparing) return;
 
@@ -2456,7 +2494,7 @@ export default function App() {
     setTabs(remaining);
     const active = activeTabIdRef.current;
     if (!ids.has(active)) return;
-    const order = inboxNavigation(navigationOrder(latest, projectPins), inboxOrder.current);
+    const order = inboxNavigation(navigationOrder(latest, projectPins, tabActivity), inboxOrder.current);
     const index = order.findIndex(tab => tab.id === active);
     const next = order.slice(index + 1).find(tab => !ids.has(tab.id))
       ?? order.slice(0, index).reverse().find(tab => !ids.has(tab.id));
@@ -2498,13 +2536,15 @@ export default function App() {
   const projects = { appearance, pinned: pinnedKeys, open: openKeys, togglePin: toggleProjectPin, close: closeProject };
 
   const closeTab = useCallback(
-    async (tabId: string) => {
+    // `confirmed`: the phone already asked. Nobody may be at the desktop to
+    // answer a second dialog, and the close would silently never happen.
+    async (tabId: string, confirmed = false) => {
       const prev = tabsRef.current;
       const tab = prev.find((t) => t.id === tabId);
       if (!tab) return;
 
       // Pinned tabs always ask first — they are sticky by design.
-      if (tab.pinned) {
+      if (tab.pinned && !confirmed) {
         const ok = await confirmCloseRunning({
           title: "Close pinned thread?",
           message: `“${tab.title}” is pinned. Close it anyway?`,
@@ -2514,7 +2554,7 @@ export default function App() {
       }
 
       const termsToCheck = leaves(tab.root).map(n => n.term);
-      if (await terminals.anyHasCloseBlockingWork(termsToCheck)) {
+      if (!confirmed && await terminals.anyHasCloseBlockingWork(termsToCheck)) {
         const agent = terminals.runningAgentLabel(termsToCheck);
         const ok = await confirmCloseRunning({
           title: "Close thread?",
@@ -2610,12 +2650,6 @@ export default function App() {
   const openSettings = useCallback(() => {
     navigationVersion.current++;
     terminals.clearAllBlockSelections();
-    // Warm Usage only when Settings is actually entered. The frontend cache
-    // coalesces repeated clicks and keeps quick reopenings from touching disk
-    // or provider endpoints again; leaving Settings open starts no polling.
-    void prefetchUsage(loadUsageSettings().days, 60_000).catch(() => {
-      // The Usage panel owns the visible retry/error state.
-    });
     setSettingsActive(true);
   }, []);
 
@@ -2624,17 +2658,17 @@ export default function App() {
   }, []);
 
   const selectTabIndex = useCallback((index: number) => {
-    const tab = inboxNavigation(orderedTabs, inboxOrder.current)[index];
+    const tab = inboxNavigation(recentTabs(), inboxOrder.current)[index];
     if (tab) selectTab(tab.id);
-  }, [inboxOrder, selectTab, orderedTabs]);
+  }, [inboxOrder, selectTab, recentTabs]);
 
   const cycleTab = useCallback((step: 1 | -1) => {
-    const visible = inboxNavigation(orderedTabs, inboxOrder.current);
+    const visible = inboxNavigation(recentTabs(), inboxOrder.current);
     if (!visible.length) return;
     const index = visible.findIndex(tab => tab.id === activeTabIdRef.current);
     const start = index < 0 && step === -1 ? 0 : index;
     selectTab(visible[(start + step + visible.length) % visible.length].id);
-  }, [inboxOrder, selectTab, orderedTabs]);
+  }, [inboxOrder, selectTab, recentTabs]);
 
   // ------------------------------------------------------------- project
 
@@ -3280,8 +3314,9 @@ export default function App() {
           saved,
           activeTerm: homeRef.current || settingsActiveRef.current ? null : activeTermRef.current,
           hasLiveNativeProcess: liveNativeIds.has(termId),
-          hasTriggeredSchedule: scheduledSendsRef.current.get(termId)?.triggered === true,
-          nextTimedAt: timedSendsRef.current.get(termId)?.[0]?.at ?? null,
+          hasTriggeredSchedule: scheduledSendsRef.current.get(termId)?.triggered === true &&
+            !schedulePaused(scheduledSendsRef.current.get(termId)!, agentSessions.hibernatedState(termId)),
+          nextTimedAt: nextDeliverableAt(timedSendsRef.current.get(termId), agentSessions.hibernatedState(termId)),
           now,
         });
         if (mustWake) {
@@ -3362,6 +3397,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
+        saveStatistics();
         saveWorkspaceRef.current();
         agentSessions.flushRecovery();
         await flushDurableStorage();
@@ -4071,7 +4107,7 @@ export default function App() {
 
     // Shortcut numbers reflect the visible Inbox at palette opening, but
     // the palette can still locate a thread outside the current filter.
-    const shortcuts = new Map(inboxNavigation(orderedTabs, inboxOrder.current)
+    const shortcuts = new Map(inboxNavigation(recentTabs(), inboxOrder.current)
       .slice(0, 9).map((tab, i) => [tab.id, "Ctrl+" + (i + 1)]));
     orderedTabs.forEach((t) => {
       actions.push({
@@ -4102,6 +4138,7 @@ export default function App() {
     shells,
     tabs,
     orderedTabs,
+    recentTabs,
     inboxOrder,
     paletteOpen,
     toggleCustomAgentUi,
@@ -4120,7 +4157,7 @@ export default function App() {
 
   const agentTargets = useMemo<AgentTarget[]>(() => {
     return tabs.flatMap(tab => leaves(tab.root).flatMap(node => {
-      if (!workingAgentTermIds.has(node.term)) return [];
+      if (!workingAgentTermIds.has(node.term) && !backgroundWaits.has(node.term)) return [];
       const session = agentSessions.get(node.term);
       const meta = terminals.getMeta(node.term);
       const rawLabel = session?.label ?? meta?.agent ?? "Agent";
@@ -4133,7 +4170,7 @@ export default function App() {
         },
       ];
     }));
-  }, [tabs, workingAgentTermIds]);
+  }, [tabs, workingAgentTermIds, backgroundWaits]);
   const browseActiveProject = useCallback(() => {
     const tab = currentTab();
     if (tab) void openProject(homeRef.current ? { newTab: true } : { tabId: tab.id });
@@ -4168,7 +4205,7 @@ export default function App() {
     const close = (event: Event) => {
       const terminalId = (event as CustomEvent<{ terminalId: string }>).detail.terminalId;
       const owner = tabsRef.current.find((tab) => leaves(tab.root).some((node) => node.term === terminalId));
-      if (owner) void closeTab(owner.id);
+      if (owner) void closeTab(owner.id, true);
     };
     window.addEventListener("duckweed:mobile-close-terminal", close);
     return () => {
@@ -4293,7 +4330,7 @@ export default function App() {
                 wellbeingEnabled={dailyUsage.state.enabled}
                 dailyLimitMinutes={dailyUsage.state.limitMinutes}
                 dailyUsedMs={dailyUsage.state.usedMs}
-                openAgentCount={openAgentCount}
+                tabs={tabs}
                 customAgentUi={customAgentUi}
                 agentFollowupMode={agentFollowupMode}
                 advanceAfterSend={advanceAfterSend}

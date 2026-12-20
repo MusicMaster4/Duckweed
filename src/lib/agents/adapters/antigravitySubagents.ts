@@ -2,6 +2,7 @@ import { oneLine, type AdapterContext, type AntigravitySubagentUpdate } from "..
 
 interface TrackedCall {
   lastSeenAt: number;
+  awaitingRevival?: boolean;
   snapshot?: AntigravitySubagentUpdate;
 }
 
@@ -76,6 +77,11 @@ export function createAntigravitySubagentTracker() {
         }
         continue;
       }
+      // ACP can announce send_message before its delivery is committed to SQLite.
+      // Keep polling through the old restart notice until the result catches up.
+      if (call.awaitingRevival && update.interruptedByRestart &&
+          now - call.lastSeenAt < MISSING_STATUS_GRACE_MS) continue;
+      call.awaitingRevival = false;
       call.lastSeenAt = now;
       if (update.threadId) callIdByThreadId.set(update.threadId, callId);
       const previous = call.snapshot;
@@ -85,7 +91,7 @@ export function createAntigravitySubagentTracker() {
       const terminal = update.status === "done" || update.status === "error";
       if (terminal) calls.delete(callId);
       const activity = update.status === "error"
-        ? "Delegated work stopped"
+        ? update.interruptedByRestart ? "Stopped by Antigravity server restart" : "Delegated work stopped"
         : update.status === "done"
           ? "Delegated work completed"
           : update.status === "pending"
@@ -124,7 +130,7 @@ export function createAntigravitySubagentTracker() {
     },
     retrack(callId: string, ctx: AdapterContext) {
       if (disposed || !ctx.readAntigravitySubagents) return;
-      calls.set(callId, { lastSeenAt: Date.now() });
+      calls.set(callId, { lastSeenAt: Date.now(), awaitingRevival: true });
       if (timer !== undefined && !timerImmediate) {
         clearTimeout(timer);
         timer = undefined;

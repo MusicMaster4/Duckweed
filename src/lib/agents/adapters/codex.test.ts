@@ -527,6 +527,33 @@ describe("codex adapter", () => {
     expect(h.state().effort).toBe("medium");
   });
 
+  test("learns the CLIProxy provider from thread/resume and offers Persistent on Astra 6.3", async () => {
+    const h = harness();
+    await h.handshake({ model: "gpt-6.3-astra" });
+    const astra = { data: [{
+      id: "gpt-6.3-astra", defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["medium", "ultra"].map(reasoningEffort => ({ reasoningEffort })),
+    }] };
+    const lists = () => h.sent.filter(message => message.method === "model/list");
+    h.feed({ id: lists()[0].id, result: astra });
+    await Promise.resolve();
+    expect(h.state().models[0].efforts).toEqual(["medium", "ultra"]);
+
+    const resumed = h.adapter.resume?.("thread_old", h.ctx);
+    const call = h.sent.find(message => message.method === "thread/resume")!;
+    h.feed({ id: call.id, result: {
+      thread: { id: "thread_old", status: { type: "idle" }, turns: [] },
+      model: "gpt-6.3-astra", modelProvider: "cliproxy",
+    } });
+    for (let step = 0; step < 6; step++) await Promise.resolve();
+    expect(lists()).toHaveLength(2);
+    h.feed({ id: lists()[1].id, result: astra });
+    await Promise.resolve();
+    expect(h.state().models[0].efforts).toEqual(["medium", "ultra", "persistent"]);
+    await resumed;
+    await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+  });
+
   test("respects other providers and clears an unsupported saved Persistent choice", async () => {
     const h = harness({ effort: "persistent" });
     await h.handshake({ modelProvider: "custom-server", model: "gpt-6.3-astra" });
@@ -4881,6 +4908,37 @@ describe("codex adapter", () => {
     h.feed({ jsonrpc: "2.0", id: steer.id, result: {} });
     await Promise.resolve();
     expect(await steered).toBe(true);
+  });
+
+  test.each(["idle", "notLoaded", "systemError"])("a %s server thread wins over an unfinished rollout", async (type) => {
+    const h = harness();
+    await h.handshake();
+    const resumed = h.adapter.resume?.("stale-rollout", h.ctx);
+    const call = h.sent.find(message => message.method === "thread/resume") as { id: number };
+    h.feed({ id: call.id, result: { thread: {
+      id: "stale-rollout", status: { type }, activeTurnId: "old",
+      turns: [{ id: "old", status: "inProgress", items: [] }],
+    } } });
+    expect(await resumed).toBe(true);
+    expect(h.state().status).toBe("idle");
+    h.adapter.interrupt(h.ctx);
+    expect(h.sent.some(message => message.method === "turn/interrupt")).toBe(false);
+  });
+
+  test("a finished latest turn supersedes an older in-progress row in paginated history", async () => {
+    const h = harness();
+    await h.handshake();
+    const resumed = h.adapter.resume?.("paged", h.ctx);
+    const call = h.sent.find(message => message.method === "thread/resume") as { id: number };
+    h.feed({ id: call.id, result: {
+      thread: { id: "paged", status: { type: "active" } },
+      initialTurnsPage: { data: [
+        { id: "new", status: "completed", items: [] },
+        { id: "old", status: "inProgress", items: [] },
+      ] },
+    } });
+    expect(await resumed).toBe(true);
+    expect(h.state().status).toBe("idle");
   });
 
   test("ignores a stale active thread status when every stored turn is finished", async () => {

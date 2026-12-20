@@ -191,7 +191,10 @@ function itemTextSize(item: AgentItem): number {
   );
 }
 
+const boundedChildItemsCache = new WeakSet<AgentItem[]>();
+
 function boundChildItems(items: AgentItem[]): AgentItem[] {
+  if (boundedChildItemsCache.has(items)) return items;
   let start = items.length;
   let text = 0;
   while (start > 0 && items.length - start < MAX_CHILD_ITEMS) {
@@ -200,7 +203,9 @@ function boundChildItems(items: AgentItem[]): AgentItem[] {
     text += size;
     start -= 1;
   }
-  return start === 0 ? items : items.slice(start);
+  const result = start === 0 ? items : items.slice(start);
+  boundedChildItemsCache.add(result);
+  return result;
 }
 
 export function clampEnd(text: string, limit: number): string {
@@ -379,10 +384,14 @@ function mergeSubagentMeta(
   if (!current && !patch && !nestedItem) return undefined;
   const baseItems = patch?.items ?? current?.items ?? [];
   if (!nestedItem) {
+    if (!baseItems.length) {
+      return { ...current, ...patch };
+    }
+    const items = patch?.items ? boundChildItems(baseItems) : baseItems;
     return {
       ...current,
       ...patch,
-      ...(baseItems.length ? { items: boundChildItems(baseItems) } : {}),
+      items,
     };
   }
 

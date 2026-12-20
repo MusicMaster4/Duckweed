@@ -3,6 +3,7 @@ import { FOLLOW_UPS, type Thread } from "../lib/threads";
 import { REPEAT_MINUTES, type TimedSend } from "../lib/scheduledSend";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadIcon } from "./ThreadIcon";
+import { useBackdropDismiss } from "../lib/dialogBackdrop";
 
 interface Props {
   projectName: (path: string) => string;
@@ -27,6 +28,7 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
   const [minutes, setMinutes] = useState(0);
   const [count, setCount] = useState(3);
   const [error, setError] = useState("");
+  const backdrop = useBackdropDismiss(onClose);
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -52,7 +54,7 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
 
   return (
     <dialog className="thread-dialog" ref={dialog} aria-labelledby="followup-heading"
-      onCancel={e => { e.preventDefault(); onClose(); }}>
+      onCancel={e => { e.preventDefault(); onClose(); }} {...backdrop}>
       <div className="thread-dialog-head">
         <h2 id="followup-heading">Follow up across threads</h2>
         <button className="thread-btn" aria-label="Close" onClick={onClose}><ThreadIcon name="close" /></button>

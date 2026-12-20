@@ -172,6 +172,8 @@ class MainActivity : AppCompatActivity() {
     private val outgoingMessages = mutableMapOf<String, CompletionRecord>()
     private val retrying = mutableSetOf<String>()
     @Volatile private var rejectedCommands: Map<Pair<String, String>, String> = emptyMap()
+    // Drafts cleared by a schedule, keyed by pair and command id, restored if the desktop refuses it.
+    private val scheduledDrafts = LinkedHashMap<Pair<String, String>, Pair<String, ConversationDraft>>()
     private lateinit var draftStore: DraftStore
     private var draftLoading = false
     private var draftGeneration = 0L
@@ -201,6 +203,8 @@ class MainActivity : AppCompatActivity() {
     private var questionSendButton: Button? = null
     private var questionSubmitting = false
     private var selectedDraftAttachment: MobileImageAttachment? = null
+    /** Thread whose picked image is still being read and compressed. */
+    private var preparingImageFor: Pair<String, String>? = null
     private val deliveryChecks = mutableSetOf<String>()
     private val draftPersistRunnable = Runnable { writeCurrentDraft() }
     private var refreshRequestedAt = 0L
@@ -297,13 +301,25 @@ class MainActivity : AppCompatActivity() {
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@registerForActivityResult
+        val target = selectedTarget ?: return@registerForActivityResult
+        val key = target.pairId to target.terminal.id
+        preparingImageFor = key
         conversationAttach.isEnabled = false
         findViewById<TextView>(R.id.conversation_status).text = "Preparing image..."
+        updateComposerActions()
         executor.execute {
             runCatching { MobileImageTools.read(this, uri) }
                 .onSuccess { attachment ->
                     runOnUiThread {
+                        if (preparingImageFor == key) preparingImageFor = null
                         conversationAttach.isEnabled = true
+                        val current = selectedTarget
+                        if (current?.pairId != key.first || current.terminal.id != key.second) {
+                            // Never move an image into a different thread.
+                            showNotice("The image was not attached because you switched threads.", 5_000L)
+                            updateComposerActions()
+                            return@runOnUiThread
+                        }
                         selectedDraftAttachment = attachment
                         persistCurrentDraft()
                         renderDraftAttachment()
@@ -313,7 +329,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 .onFailure { error ->
                     runOnUiThread {
+                        if (preparingImageFor == key) preparingImageFor = null
                         conversationAttach.isEnabled = true
+                        updateComposerActions()
                         Toast.makeText(
                             this,
                             error.message ?: "Could not attach this image.",
@@ -339,6 +357,9 @@ class MainActivity : AppCompatActivity() {
     private val messagesChanged = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) = refreshRemoteState()
     }
+
+    // The Settings screen shows a download in progress and waits for it.
+    private var updateDownloadRunning = false
 
     private val downloadFinished = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -445,7 +466,20 @@ class MainActivity : AppCompatActivity() {
         responsesRefresh = findViewById(R.id.responses_page)
         projectsRefresh = findViewById(R.id.projects_page)
         conversationsRefresh = findViewById(R.id.conversations_page)
-        conversationsRefresh.setOnChildScrollUpCallback { _, _ -> findViewById<RecyclerView>(R.id.conversations_list).canScrollVertically(-1) }
+        val conversationsSwipe = findViewById<SwipeFilterLayout>(R.id.conversations_swipe)
+        conversationsRefresh.setOnChildScrollUpCallback { _, _ ->
+            conversationsSwipe.isDragging || findViewById<RecyclerView>(R.id.conversations_list).canScrollVertically(-1)
+        }
+        // Swipe left for the next filter tab and right for the previous one.
+        conversationsSwipe.canSwipe = { direction -> adjacentFilter(direction) != null }
+        conversationsSwipe.onSwipe = { direction ->
+            val next = adjacentFilter(direction)
+            if (next != null) {
+                conversationsSwipe.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                selectFilter(next)
+            }
+            next != null
+        }
         conversationsRefresh.setOnRefreshListener { requestRemoteRefresh() }
 
         findViewById<RecyclerView>(R.id.message_list).apply {
@@ -643,6 +677,10 @@ class MainActivity : AppCompatActivity() {
             )
             receiverRegistered = true
         }
+        // The completion broadcast is missed while the app is in the background.
+        // Only re-check a download this screen still shows as running, so
+        // returning from the installer does not open it again.
+        if (updateDownloadRunning) resumePendingUpdate()
     }
 
     override fun onStop() {
@@ -965,6 +1003,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun adjacentFilter(direction: Int): ConversationFilter? =
+        ConversationFilter.values().getOrNull(conversationFilter.ordinal + direction)
+
     private fun selectFilter(filter: ConversationFilter) {
         conversationFilter = filter
         getPreferences(MODE_PRIVATE).edit().putString(FILTER_KEY, filter.name).apply()
@@ -1022,10 +1063,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumePendingUpdate() {
         val id = appUpdater.pendingDownloadId() ?: return
+        updateDownloadRunning = false
         when (appUpdater.downloadState(id)) {
             AppUpdater.DownloadState.COMPLETE -> finishDownloadedUpdate(id)
-            AppUpdater.DownloadState.RUNNING ->
+            AppUpdater.DownloadState.RUNNING -> {
+                updateDownloadRunning = true
                 setUpdateBusy(true, "Downloading the selected update. Android will notify you when it is ready...")
+            }
             AppUpdater.DownloadState.FAILED,
             AppUpdater.DownloadState.MISSING,
             -> {
@@ -1266,12 +1310,14 @@ class MainActivity : AppCompatActivity() {
         runCatching { appUpdater.enqueue(manifest) }
             .onSuccess {
                 updateAvailable = null
+                updateDownloadRunning = true
                 setUpdateBusy(true, "Downloading ${manifest.versionName}. Android will notify you when it is ready...")
             }
             .onFailure { showUpdateError(it.message ?: "Could not start the update download.") }
     }
 
     private fun finishDownloadedUpdate(id: Long) {
+        updateDownloadRunning = false
         setUpdateBusy(true, "Verifying the downloaded APK...")
         executor.execute {
             runCatching { appUpdater.verifyDownload(id) }
@@ -1630,6 +1676,7 @@ class MainActivity : AppCompatActivity() {
         }.toMap()
         rejectedCommands = errors
         if (errors.isEmpty()) return
+        for (key in errors.keys) restoreScheduledDraft(key)
         for ((key, reason) in errors) {
             val (pairId, id) = key
             val outgoing = outgoingMessages[id] ?: continue
@@ -1697,7 +1744,7 @@ class MainActivity : AppCompatActivity() {
         showFilterCount(filterButtons, ConversationFilter.RUNNING, targets.count { WorkspaceFilter.running(it.terminal) })
         val visibleTargets = targets.filter { WorkspaceFilter.conversation(it, conversationQuery, conversationFilter) }
         visibleInbox = if (conversationFilter == ConversationFilter.INBOX) visibleTargets else emptyList()
-        conversationsAdapter.submitTargets(visibleTargets)
+        conversationsAdapter.submitTargets(visibleTargets, inboxTimers = conversationFilter == ConversationFilter.INBOX)
         conversationsEmpty.visibility = if (visibleTargets.isEmpty()) View.VISIBLE else View.GONE
         updateEmptyStates(rows.isEmpty(), targets.isEmpty())
 
@@ -2140,9 +2187,15 @@ class MainActivity : AppCompatActivity() {
             val key = "$terminalKey:$sessionId:$epoch"
             val outgoingJson = JSONArray().apply {
                 stored.filter { it.kind == "user" && it.deliveryState in listOf("sending", "sent", "received", "failed") }.forEach { message ->
-                    put(JSONObject().put("id", message.id).put("at", message.sentAt).put("text", message.response.orEmpty()).put("state", message.deliveryState))
+                    put(JSONObject().put("id", message.id).put("at", message.sentAt).put("text", message.response.orEmpty())
+                        .put("state", message.deliveryState).put("images", experienceImagesJson(message.attachments)))
                 }
             }.toString()
+            // Desktop snapshots carry image ids only. Hand the page the copies
+            // this phone kept so sent images stay visible after delivery.
+            val localImagesJson = experienceImagesJson(
+                stored.filter { it.kind == "user" }.flatMap { it.attachments }.takeLast(MAX_LOCAL_CHAT_IMAGES),
+            ).toString()
             val historyItemsJson = experienceStore.peekItemsJson(target.pairId, target.terminal.id, target.terminal.experienceEpoch)
                 ?: cachedExperienceHistoryJson?.takeIf {
                     cachedExperienceHistoryKey?.let { k -> k.first == target.pairId && k.second == target.terminal.id } == true
@@ -2154,6 +2207,7 @@ class MainActivity : AppCompatActivity() {
                 experienceJson = target.terminal.experience!!,
                 online = desktopOnline,
                 outgoingJson = outgoingJson,
+                localImagesJson = localImagesJson,
                 historyItemsJson = historyItemsJson,
             )
             conversationLatest.visibility = View.GONE
@@ -2190,6 +2244,19 @@ class MainActivity : AppCompatActivity() {
                     awaitWorkspaceConfirmation = !terminalMode,
                 )
             }
+    }
+
+    private fun experienceImagesJson(attachments: List<MobileImageAttachment>): JSONArray = JSONArray().apply {
+        attachments.forEach { attachment ->
+            val source = MobileImageTools.displayDataUrl(attachment) ?: return@forEach
+            put(JSONObject()
+                .put("id", attachment.id)
+                .put("name", attachment.name)
+                .put("mimeType", attachment.mimeType)
+                .put("dataUrl", source)
+                .put("thumbnailDataUrl", attachment.thumbnailDataUrl ?: source)
+                .put("size", attachment.size))
+        }
     }
 
     private fun optimisticAgentSpec(command: String): Triple<String, String, String>? {
@@ -2284,11 +2351,11 @@ class MainActivity : AppCompatActivity() {
             )
         }.toMutableList()
         val matchedCreateActionIds = creatingByTerminal.values.mapTo(mutableSetOf()) { it.id }
-        createActions
+        // The desktop lists threads newest first, so a thread still opening goes on top.
+        val opening = createActions
             .filterNot { it.id in matchedCreateActionIds }
-            .forEach { action ->
-                terminals += optimisticTerminalForCreate(project, action, action.label.orEmpty())
-            }
+            .map { action -> optimisticTerminalForCreate(project, action, action.label.orEmpty()) }
+        terminals.addAll(0, opening.asReversed())
         return project.copy(terminals = terminals)
     }
 
@@ -2302,7 +2369,9 @@ class MainActivity : AppCompatActivity() {
         }
         lastUsageLimitsSignature = signature
         usageLimitsContent.removeAllViews()
-        usageLimitsEmpty.visibility = if (quotas.isEmpty()) View.VISIBLE else View.GONE
+        // Only legacy desktops still send provider limits.
+        findViewById<View>(R.id.legacy_usage_limits).visibility = if (quotas.isEmpty()) View.GONE else View.VISIBLE
+        usageLimitsEmpty.visibility = View.GONE
         if (quotas.isEmpty()) return
         quotas.forEachIndexed { quotaIndex, quota ->
             val card = LinearLayout(this).apply {
@@ -2965,6 +3034,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun removePendingAction(id: String) {
         pendingMobileActions = pendingMobileActions.filterNot { it.id == id }
+        // A network failure can arrive after the Activity is destroyed, when its
+        // storage executor is already shut down. Still clear the saved action,
+        // or the next screen shows it as in progress for minutes.
+        if (isFinishing || isDestroyed) {
+            DraftStore.io.execute { pendingActionStore.remove(id) }
+            return
+        }
         storageExecutor.execute { pendingActionStore.remove(id) }
         refreshWorkspaces()
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
@@ -3042,6 +3118,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 runOnUiThread {
                     removePendingAction(action.id)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     findViewById<TextView>(R.id.conversation_status).text =
                         error.message ?: "Could not send this decision."
                     renderApproval(target)
@@ -3100,6 +3177,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 runOnUiThread {
                     removePendingAction(action.id)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     questionSubmitting = false
                     findViewById<TextView>(R.id.conversation_status).text =
                         error.message ?: "Could not send this answer."
@@ -3285,6 +3363,7 @@ class MainActivity : AppCompatActivity() {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
+                    if (action == "schedule") clearScheduledDraft(target, command.id, ConversationDraft(text.orEmpty(), attachment))
                     if (!quiet) Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
@@ -3294,6 +3373,47 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    /**
+     * The scheduled text now lives on the desktop. Leaving it in the composer
+     * invites sending it a second time, so clear it, but keep a copy in case
+     * the desktop refuses the schedule.
+     */
+    private fun clearScheduledDraft(target: ConversationTarget, commandId: String, draft: ConversationDraft) {
+        scheduledDrafts[target.pairId to commandId] = target.terminal.id to draft
+        while (scheduledDrafts.size > 16) scheduledDrafts.remove(scheduledDrafts.keys.first())
+        val current = selectedTarget
+        if (current?.pairId == target.pairId && current.terminal.id == target.terminal.id &&
+            conversationInput.text.toString() == draft.text && selectedDraftAttachment == draft.attachment) {
+            conversationInput.removeCallbacks(draftPersistRunnable)
+            selectedDraftAttachment = null
+            conversationInput.text.clear()
+            renderDraftAttachment()
+        }
+        DraftStore.io.execute {
+            if (draftStore.load(target.pairId, target.terminal.id) == draft) draftStore.clear(target.pairId, target.terminal.id)
+        }
+    }
+
+    private fun restoreScheduledDraft(key: Pair<String, String>) {
+        val (terminalId, draft) = scheduledDrafts.remove(key) ?: return
+        val pairId = key.first
+        val current = selectedTarget
+        if (current?.pairId == pairId && current.terminal.id == terminalId) {
+            if (conversationInput.text.isEmpty() && selectedDraftAttachment == null) {
+                selectedDraftAttachment = draft.attachment
+                conversationInput.setText(draft.text)
+                conversationInput.setSelection(conversationInput.text.length)
+                renderDraftAttachment()
+                writeCurrentDraft()
+            }
+            return
+        }
+        DraftStore.io.execute {
+            val saved = draftStore.load(pairId, terminalId)
+            if (saved.text.isBlank() && saved.attachment == null) draftStore.save(pairId, terminalId, draft)
         }
     }
 
@@ -3641,7 +3761,12 @@ class MainActivity : AppCompatActivity() {
         if (!target.desktopOnline) { showDesktopOffline(); return }
         AlertDialog.Builder(this)
             .setTitle("Close thread?")
-            .setMessage("Close ${target.terminal.title} in ${target.projectName} on the desktop?")
+            // The desktop does not ask again for phone closes, so warn here.
+            .setMessage(listOfNotNull(
+                "Close ${target.terminal.title} in ${target.projectName} on the desktop?",
+                "It is pinned.".takeIf { target.terminal.pinned },
+                "Anything still running in it stops.".takeIf { WorkspaceFilter.running(target.terminal) },
+            ).joinToString(" "))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Close") { _, _ ->
                 val credentials = SecretStore.load(this, target.pairId) ?: return@setPositiveButton
@@ -3760,6 +3885,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendConversationMessage() {
         val target = selectedTarget ?: return
+        if (isPreparingImage(target)) {
+            // Sending now would deliver the text without the picked image.
+            showNotice("Wait for the image to finish preparing.", 3_000L)
+            return
+        }
         val text = conversationInput.text.toString().trim().take(32_000)
         val attachments = listOfNotNull(selectedDraftAttachment)
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -4059,9 +4189,13 @@ class MainActivity : AppCompatActivity() {
             target.terminal.status != "exited" &&
             target.terminal.permission == null &&
             isDesktopOnline(target.pairId) &&
+            !isPreparingImage(target) &&
             (conversationInput.text.isNotBlank() || selectedDraftAttachment != null)
         conversationSend.alpha = if (conversationSend.isEnabled) 1f else 0.38f
     }
+
+    private fun isPreparingImage(target: ConversationTarget): Boolean =
+        preparingImageFor == (target.pairId to target.terminal.id)
 
     private fun openIntentResponse() {
         if (isAppLockEnabled() && !appUnlocked) return
@@ -4165,6 +4299,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PAGE_HISTORY = "page-history"
         private const val CONNECTION_FRESH_MS = 75_000L
         private const val PENDING_ALPHA = 0.48f
+        private const val MAX_LOCAL_CHAT_IMAGES = 16
         private const val APP_LOCK_PREFERENCES = "app-lock"
         private const val APP_LOCK_ENABLED = "enabled"
         private val APP_LOCK_AUTHENTICATORS =

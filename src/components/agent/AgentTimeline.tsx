@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { AgentMarkdownWorkspace } from "./AgentMarkdownAssets";
 import type { AgentSessionState } from "../../lib/agents/types";
 import { AntigravityExperience } from "./official/AntigravityExperience";
@@ -20,11 +21,11 @@ interface AgentTimelineProps extends ExperienceProps {
  * use the loading and trace mechanisms measured from their live sites.
  * Cursor and OpenCode use their separate, purpose-built work surfaces.
  */
-export function AgentTimeline(props: AgentTimelineProps) {
+export const AgentTimeline = memo(function AgentTimeline(props: AgentTimelineProps) {
   return <AgentMarkdownWorkspace.Provider value={props.cwd}>
     <ProviderTimeline {...props} />
   </AgentMarkdownWorkspace.Provider>;
-}
+});
 
 function ProviderTimeline(props: AgentTimelineProps) {
   switch (props.agent) {

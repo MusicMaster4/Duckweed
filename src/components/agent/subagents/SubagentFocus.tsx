@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 
 import {
   subagentElapsedLabel,
@@ -18,7 +18,7 @@ function nestedVariant(agent: AgentId): OfficialVariant | "cursor" | "opencode" 
   return agent === "codex" ? "chatgpt" : agent;
 }
 
-function NestedSubagentItem({
+const NestedSubagentItem = memo(function NestedSubagentItem({
   agent,
   item,
 }: {
@@ -57,9 +57,9 @@ function NestedSubagentItem({
     case "user":
       return <p className="agent-sub-nested-user">{item.text}</p>;
   }
-}
+});
 
-export function SubagentFocus({
+export const SubagentFocus = memo(function SubagentFocus({
   agent,
   parentLabel,
   parentWorking,
@@ -200,4 +200,4 @@ export function SubagentFocus({
       )}
     </div>
   );
-}
+});

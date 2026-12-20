@@ -117,6 +117,26 @@ export function matchesScheduleDestination(
   return target?.kind === "agent" && matchesConversation(target, session);
 }
 
+/**
+ * The schedule belongs to a conversation the pane no longer shows, so it
+ * waits for that conversation instead of sending soon. Without a known agent
+ * state the answer is no: the recipient may still come back on restore.
+ */
+export function schedulePaused(
+  send: ScheduledSend | TimedSend,
+  agent: Conversation | null | undefined,
+): boolean {
+  return !!agent && !matchesScheduleDestination(send, agent);
+}
+
+/** The first timed message that can still go to the pane's current recipient. */
+export function nextDeliverableAt(
+  messages: readonly TimedSend[] | undefined,
+  agent: Conversation | null | undefined,
+): number | null {
+  return messages?.find(send => !schedulePaused(send, agent))?.at ?? null;
+}
+
 /** Only a real completion can arm new messages, even when another draft retries. */
 export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetTermId: string) {
   let next = sends;
@@ -131,10 +151,16 @@ export function triggerScheduledSends(sends: Map<string, ScheduledSend>, targetT
   return next;
 }
 
+/**
+ * `true` sent, `false` retry later, `"paused"` wait for the original recipient,
+ * `"discard"` nothing left to send, so the entry leaves the schedule.
+ */
+export type DeliveryResult = boolean | "paused" | "discard";
+
 export function deliverTriggeredSends(
   sends: ReadonlyMap<string, ScheduledSend>,
   locked: boolean,
-  deliver: (termId: string, send: ScheduledSend) => boolean | "paused",
+  deliver: (termId: string, send: ScheduledSend) => DeliveryResult,
   delivered: (termId: string) => void,
 ): boolean {
   if (locked) return false;
@@ -142,7 +168,7 @@ export function deliverTriggeredSends(
   for (const [termId, send] of sends) {
     if (!send.triggered) continue;
     const result = deliver(termId, send);
-    if (result === true) delivered(termId);
+    if (result === true || result === "discard") delivered(termId);
     // A different conversation can only become eligible on a session change.
     else if (result !== "paused") retry = true;
   }
@@ -155,7 +181,7 @@ export type SubmitDelivery = "default" | "alternate";
 export function deliverDueMessageQueues(
   queues: ReadonlyMap<string, TimedSend[]>,
   now: number,
-  deliver: (termId: string, send: TimedSend) => boolean | "paused",
+  deliver: (termId: string, send: TimedSend) => DeliveryResult,
 ): Map<string, TimedSend[]> {
   const remaining = new Map(queues);
   for (const [termId, messages] of queues) {
@@ -165,6 +191,12 @@ export function deliverDueMessageQueues(
     let blocked = false;
     for (const send of ordered) {
       const result = !blocked && send.at <= now ? deliver(termId, send) : false;
+      if (result === "discard") {
+        // A live-draft message whose draft is empty when it comes due has
+        // nothing to send. Keeping it would block this terminal forever.
+        changed = true;
+        continue;
+      }
       if (result !== true) {
         // A repeat tied to another conversation cannot block the current one.
         if (result !== "paused") blocked = true;

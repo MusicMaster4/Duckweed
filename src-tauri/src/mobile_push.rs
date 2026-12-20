@@ -193,6 +193,9 @@ pub struct WorkspaceTerminal {
     /// The reply is ready but the agent still waits on a background process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_wait: bool,
+    /// Inbox countdown `{ until, spanMs }` in desktop ms; `until` is null while open on desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_review: Option<serde_json::Value>,
     #[serde(default)]
     pub completion_seq: u64,
     #[serde(default)]

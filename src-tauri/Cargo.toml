@@ -19,7 +19,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 aes-gcm = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
@@ -48,12 +48,9 @@ rodio = { version = "0.22", default-features = false, features = [
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Discord Rich Presence is sent directly to the locally running Discord client.
 discord-rich-presence = "1.1"
-# Provider-reported quota snapshots use the same official OAuth endpoints as
-# their CLIs. Blocking mode is safe here because usage scans already run on a
-# dedicated blocking worker.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-# OpenCode moved usage off per-message JSON files into a local SQLite DB.
+# Local session discovery and subagent tracking.
 # 0.40 pulls libsqlite3-sys that needs unstable cfg_select; 0.32 is solid.
 rusqlite = { version = "0.32", features = ["bundled"] }
 

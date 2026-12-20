@@ -116,7 +116,12 @@
   border-bottom: 1px solid var(--border);
 }
 .thread-filters button {
-  padding: 8px 4px;
+  /* Five tabs share the narrowest sidebar, so keep side padding tight and
+     let a label shorten before the row can overflow. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 8px 2px;
   border-bottom: 2px solid transparent;
   color: var(--text-faint);
   font-weight: 500;
@@ -126,6 +131,7 @@
 .thread-filters button:hover { color: var(--text); }
 .thread-filters button[aria-pressed=true] { color: var(--text); border-color: var(--accent); }
 .thread-filters i { font-style: normal; margin-left: 3px; color: var(--accent); font-size: 11px; }
+.thread-filters i[data-background-wait] { color: var(--amber); }
 .thread-list { min-height: 0; flex: 1; overflow-y: auto; padding: 4px 8px 18px; }
 .thread-group { min-height: 28px; margin: 11px 1px 3px; gap: 1px; }
 .thread-group-toggle {
@@ -341,6 +347,10 @@
   border-radius: 12px;
   background: var(--composer-bg);
   padding: 8px;
+}
+.thread-view .agent-composer.is-fast {
+  /* Match the luminance of the default composer background. */
+  background: #281e33;
 }
 .thread-view .agent-composer-input, .thread-view .agent-composer-mirror { border: 0; }
 .thread-view .agent-composer-row { padding: 6px 1px 9px 9px; }

@@ -1,4 +1,4 @@
-import type { AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
+import type { AgentImageAttachment, AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
 import { truncateUtf8, utf8ByteLength } from "./mobileWorkspace";
 
 export type MobileAgentExperience = Pick<AgentSessionState,
@@ -15,8 +15,22 @@ export type MobileAgentExperience = Pick<AgentSessionState,
   startIndex?: number;
 };
 
+/**
+ * Image data URLs are too large for the phone snapshot. Keep each image's
+ * identity so the phone can show the copy it sent, or a placeholder.
+ */
+function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAttachment[] {
+  return (images ?? []).slice(0, 8).map(image => ({
+    id: image.id,
+    name: truncateUtf8(image.name, 120),
+    mimeType: image.mimeType,
+    dataUrl: "",
+    size: image.size,
+  }));
+}
+
 function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMedia = false): AgentItem {
-  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: [] };
+  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: imageMetadata(item.images) };
   if (item.kind === "assistant" || item.kind === "thinking") return { ...item, text: truncateUtf8(item.text, textBudget) };
   if (item.kind !== "tool") return { ...item };
   const outputBudget = compactMedia ? Math.min(512, textBudget) : Math.min(4_000, textBudget);
@@ -77,12 +91,48 @@ export function mobileSideConversation(
   return { id: conversation.id, command: conversation.command, turns };
 }
 
+const compactItemCache = new WeakMap<
+  AgentItem,
+  Map<string, { item: AgentItem; bytes: number }>
+>();
+
+function measuredCompactItem(
+  item: AgentItem,
+  textBudget: number,
+  compactMedia: boolean,
+): { item: AgentItem; bytes: number } {
+  const key = `${textBudget}:${compactMedia ? 1 : 0}`;
+  let byKey = compactItemCache.get(item);
+  const cached = byKey?.get(key);
+  if (cached) return cached;
+  const compact = compactItem(item, 0, textBudget, compactMedia);
+  const measured = { item: compact, bytes: utf8ByteLength(JSON.stringify(compact)) + 1 };
+  if (!byKey) {
+    byKey = new Map();
+    compactItemCache.set(item, byKey);
+  }
+  byKey.set(key, measured);
+  return measured;
+}
+
+const experienceCache = new WeakMap<AgentSessionState, Map<string, MobileAgentExperience>>();
+
 /** Budget entire encoded items, preserving IDs and provider-specific structure. */
 export function mobileAgentExperience(
   session: AgentSessionState,
   focused = false,
   budgetOverride?: number,
 ): MobileAgentExperience {
+  const totalBudget = budgetOverride ?? (focused ? 125_000 : 10_000);
+  const cacheKey = `${focused ? 1 : 0}:${totalBudget}`;
+  const cachedByKey = experienceCache.get(session);
+  const cached = cachedByKey?.get(cacheKey);
+  if (cached) {
+    // Return a shallow copy so `fitMobileWorkspaceSnapshot` can trim `items`
+    // in place without mutating the cached projection.
+    return { ...cached, items: cached.items.slice() };
+  }
+
   const { termId, agent, program, label, mark, accent, status, workStartedAt, lastWorkedForMs, cwd,
     model, effort, nextModel, nextEffort, sessionId, goal, usage, started, loadingHistory, error, serviceTier } = session;
   const totalItems = session.items.length;
@@ -98,7 +148,6 @@ export function mobileAgentExperience(
     totalItems,
     startIndex: totalItems,
   };
-  const totalBudget = budgetOverride ?? (focused ? 125_000 : 10_000);
   let remaining = totalBudget - utf8ByteLength(JSON.stringify(result));
   const windowLimit = focused ? 600 : 24;
   const windowStart = Math.max(0, totalItems - windowLimit);
@@ -108,8 +157,7 @@ export function mobileAgentExperience(
     const item = session.items[index];
     let textBudget = focused ? 24_000 : 6_000;
     const olderTool = item.kind === "tool" && result.items.length >= 12;
-    let compact = compactItem(item, 0, textBudget, olderTool);
-    let bytes = utf8ByteLength(JSON.stringify(compact)) + 1;
+    let { item: compact, bytes } = measuredCompactItem(item, textBudget, olderTool);
     // A large tool/subagent must not hide the newest live state or stop earlier
     // user/assistant turns from fitting inside the focused snapshot.
     if (bytes > remaining) {
@@ -130,12 +178,25 @@ export function mobileAgentExperience(
     remaining -= bytes;
   }
   result.startIndex = earliestIndex;
-  const plan = [...session.items].reverse().find(item => item.kind === "plan");
-  if (plan && !result.items.some(item => item.id === plan.id)) {
-    const compact = compactItem(plan);
-    if (utf8ByteLength(JSON.stringify(compact)) < remaining) result.items.unshift(compact);
+  let plan: AgentItem | undefined;
+  for (let index = totalItems - 1; index >= 0; index -= 1) {
+    if (session.items[index].kind === "plan") {
+      plan = session.items[index];
+      break;
+    }
   }
-  return result;
+  if (plan && !result.items.some(item => item.id === plan.id)) {
+    const { item: compact, bytes } = measuredCompactItem(plan, 24_000, false);
+    if (bytes - 1 < remaining) result.items.unshift(compact);
+  }
+
+  let map = cachedByKey;
+  if (!map) {
+    map = new Map();
+    experienceCache.set(session, map);
+  }
+  map.set(cacheKey, result);
+  return { ...result, items: result.items.slice() };
 }
 
 /** Compact all earlier items not yet in the live workspace tail for background full-history sync. */

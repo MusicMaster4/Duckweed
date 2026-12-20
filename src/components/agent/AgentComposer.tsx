@@ -1,7 +1,7 @@
 import { continuationPrompt } from "../../lib/threads";
 import { ThreadIcon } from "../ThreadIcon";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDepartureFrame } from "../../hooks/useDepartureFrame";
 
 import {
@@ -202,7 +202,7 @@ function buildMenu(value: string, session: AgentSessionState): Menu | null {
   return rows.length ? { kind: "commands", rows } : null;
 }
 
-export function AgentComposer({
+export const AgentComposer = memo(function AgentComposer({
   session,
   active,
   inputRef,
@@ -238,6 +238,7 @@ export function AgentComposer({
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [fileDragging, setFileDragging] = useState(false);
 
+  const fastMode = session.serviceTier === "priority";
   const working = session.status === "working";
   const loadingHistory = session.loadingHistory === true;
   const ended = session.status === "exited" || session.status === "error";
@@ -961,7 +962,7 @@ export function AgentComposer({
       data-tour="composer"
       className={[
         "agent-composer",
-        session.serviceTier === "priority" ? "is-fast" : "",
+        fastMode ? "is-fast" : "",
         fileDragging ? "is-file-drag" : "",
       ]
         .filter(Boolean)
@@ -1126,6 +1127,7 @@ export function AgentComposer({
                       : `Message ${session.label}…`
             }
             aria-label={subagentCopy ? subagentCopy.ariaLabel : `Message ${session.label}`}
+            aria-description={fastMode ? "Fast Mode enabled" : undefined}
             disabled={Boolean(subagentCopy?.disabled)}
             onChange={(event) => {
               // Typing after a Ctrl+C clear discards that one-shot undo.
@@ -1191,4 +1193,4 @@ export function AgentComposer({
       </div>
     </div>
   );
-}
+});

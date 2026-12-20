@@ -174,7 +174,10 @@ class WorkspaceStore(private val context: Context) {
                         .put("history", terminal.history?.let { JSONArray(it) })
                         .put("historyError", terminal.historyError)
                         .put("historyRequestId", terminal.historyRequestId)
-                        .put("scheduled", terminal.scheduled?.let { JSONObject(it) }),
+                        .put("scheduled", terminal.scheduled?.let { JSONObject(it) })
+                        .put("inboxReview", terminal.inboxReviewSpanMs.takeIf { it > 0 }?.let {
+                            JSONObject().put("until", terminal.inboxReviewUntil ?: JSONObject.NULL).put("spanMs", it)
+                        }),
                 )
             }
             projects.put(

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectCatalog, ProjectEntry } from "../lib/projectCatalog";
 import { projectKey } from "../lib/threads";
 import { ProjectHome } from "./ProjectHome";
-import { ProjectPreview, ProjectUsageBreakdown } from "./ProjectPreview";
+import { ProjectPreview } from "./ProjectPreview";
 
 const path = "D:\\code\\lake";
 const key = projectKey(path);
@@ -87,42 +87,4 @@ test("disabled indexing still permits folder checks and hides manual indexing", 
   expect(html).not.toContain("Refresh description");
   expect(html).not.toContain("0 files");
   expect(preview({ status: "missing" }, false)).toContain("Check folder");
-});
-
-test("historical usage distinguishes unreported tokens from a measured total", () => {
-  const html = renderToStaticMarkup(<ProjectUsageBreakdown usage={{
-    threads: 4, tokens: 2400, projects: 6, rank: 2,
-    agents: [
-      { agent: "antigravity", threads: 3, tokens: 0 },
-      { agent: "codex", threads: 1, tokens: 2400 },
-    ],
-  }} />);
-  expect(html).toContain("2 agents · 4 threads");
-  expect(html).toContain("Antigravity");
-  expect(html).toContain("Unavailable");
-  expect(html).toContain("Codex");
-  expect(html).toContain("2.4K recorded tokens");
-  expect(html).toContain("#2 of 6 projects by tokens");
-});
-
-test("history preserves the Claudex wrapper and falls back to unknown provider names", () => {
-  const html = renderToStaticMarkup(<ProjectUsageBreakdown usage={{
-    threads: 2, tokens: 0, projects: 2, rank: null,
-    agents: [
-      { agent: "claudex", threads: 1, tokens: 0 },
-      { agent: "other", threads: 1, tokens: 0 },
-    ],
-  }} />);
-  expect(html).toContain("Claudex");
-  expect(html).toContain("is-claudex");
-  expect(html).toContain("other");
-  expect(html).not.toContain("by tokens");
-});
-
-test("empty history does not invent numbers or ranks", () => {
-  const html = renderToStaticMarkup(<ProjectUsageBreakdown usage={{
-    threads: 0, tokens: 0, projects: 6, rank: null, agents: [],
-  }} />);
-  expect(html).toContain("No local agent history");
-  expect(html).not.toContain("by tokens");
 });

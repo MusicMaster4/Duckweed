@@ -8,6 +8,7 @@ import { ThreadIcon } from "../../ThreadIcon";
 import { AgentNetwork, agentTone } from "./AgentNetwork";
 import { SubagentFocus } from "./SubagentFocus";
 import "./SubagentMap.css";
+import { useBackdropDismiss } from "../../../lib/dialogBackdrop";
 
 export interface MapThread {
   session: AgentSessionState;
@@ -145,6 +146,7 @@ export function SubagentMap({ thread, initialCall, projectName = folderName, ins
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const title = thread ? thread.title || thread.session.label : undefined;
+  const backdrop = useBackdropDismiss(onClose);
   useLayoutEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -154,7 +156,7 @@ export function SubagentMap({ thread, initialCall, projectName = folderName, ins
   }, []);
   return createPortal(<dialog className="subagent-map" ref={dialog} aria-label="Agent map"
     style={{ "--map-project": thread?.color ?? "var(--accent)", "--agent-accent": thread?.session.accent } as CSSProperties}
-    data-offline={!!offline} onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    data-offline={!!offline} onCancel={onClose} {...backdrop}>
     <header>
       <ThreadIcon name="network" /><h2>Agent map</h2>
       {title && <span className="map-thread" title={title}>{title}</span>}

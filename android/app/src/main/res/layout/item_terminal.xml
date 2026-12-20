@@ -63,6 +63,14 @@
             android:fontFamily="sans-serif-medium"
             android:textColor="@color/duckweed_text_dim"
             android:textSize="12sp" />
+
+        <dev.slop.duckweed.companion.InboxTimerView
+            android:id="@+id/terminal_inbox_timer"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:layout_marginStart="6dp"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView

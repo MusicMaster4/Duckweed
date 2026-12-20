@@ -5,8 +5,9 @@ import {
   MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
   mobileAgentActivity,
   mobileInboxMembership,
+  mobileInboxReview,
   mobileTerminalStatus,
-  mobileUsageLimits,
+  mobileRecentMessages,
   mobileSlashCommands,
   truncateUtf8,
   truncateUtf8Tail,
@@ -141,6 +142,31 @@ describe("mobile workspace payload bounds", () => {
     expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(
       MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
     );
+  });
+
+  test("fits many escaped messages in a single workspace pass, including the final array entry", () => {
+    const projects: MobileWorkspaceSnapshot["projects"] = [{
+      id: "p", name: "Project", path: "/p", branch: null,
+      terminals: Array.from({ length: 94 }, (_, i) => ({
+        id: String(i), title: "Thread", shell: "sh", agent: "Codex", model: null,
+        status: "idle", mode: "conversation", unreadOnDesktop: false,
+        completionSeq: 0, commands: [], activity: [], permission: null, conversation: [],
+      })),
+    }];
+    const last = projects[0].terminals.at(-1)!;
+    last.conversation.push({ id: "keep", sentAt: 2, role: "assistant", text: "Keep this" });
+    const expected = JSON.stringify({ projects });
+    for (const terminal of projects[0].terminals) {
+      terminal.terminalOutput = "scrollback";
+      terminal.conversation.unshift({
+        id: "old", sentAt: 1, role: "user", text: "\\\"\u0000\ud83e\udd86".repeat(200),
+      });
+    }
+    let passes = 0;
+    const snapshot = { projects, toJSON() { passes++; return { projects }; } };
+    fitMobileWorkspaceSnapshot(snapshot, utf8ByteLength(expected));
+    expect(passes).toBe(1);
+    expect(JSON.stringify({ projects })).toBe(expected);
   });
 
   test("trims old terminal scrollback before dropping its newest screen", () => {
@@ -323,68 +349,34 @@ describe("mobile workspace payload bounds", () => {
     expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES);
     expect(bounded.projects[0].terminals[0].activity).toHaveLength(0);
     expect(bounded.projects[0].terminals[1].experience?.items).toHaveLength(10);
-  });
-});
 
-describe("mobile usage limits", () => {
-  test("keeps reported windows and only the fields needed by Settings", () => {
-    const limits = mobileUsageLimits([
-      {
-        agent: "codex",
-        label: "Codex",
-        source: "reported",
-        plan: "pro",
-        message: null,
-        limits: [{
-          id: "weekly",
-          label: "7-day limit",
-          used: 142,
-          limit: null,
-          percent: 142,
-          unit: "percent",
-          resets_at: 1_800_000_000_000,
-          window_ms: 7 * 24 * 60 * 60 * 1000,
-          forecast: {
-            per_hour: 2,
-            basis: "recent",
-            confidence: 0.8,
-            usage_hours_left: 12.5,
-            runs_out_at: null,
-            projected_percent: 88,
-            duty: 0.25,
-          },
-        }],
-      },
-      {
-        agent: "future-agent",
-        label: "Future Agent",
-        source: "unavailable",
-        plan: null,
-        message: "No provider data",
-        limits: [],
-      },
-    ]);
-
-    expect(limits).toEqual([{
-      agent: "codex",
-      label: "Codex",
-      plan: "pro",
-      limits: [{
-        id: "weekly",
-        label: "7-day limit",
-        percent: 100,
-        resetsAt: 1_800_000_000_000,
-        usageHoursLeft: 12.5,
-        perHour: 2,
-        projectedPercent: 88,
-        runsOutAt: null,
-        basis: "recent",
-      }],
-    }]);
+    // Crossing 9 -> 10 costs one byte, so removing only one row cannot fit.
+    const focused = bounded.projects[0].terminals[1];
+    bounded.projects[0].terminals = [focused];
+    const experience = focused.experience!;
+    experience.startIndex = 9;
+    const oneRow = utf8ByteLength(JSON.stringify(experience.items[0])) + 1;
+    const budget = utf8ByteLength(JSON.stringify(bounded)) - oneRow;
+    fitMobileWorkspaceSnapshot(bounded, budget);
+    expect(experience.startIndex).toBe(11);
+    expect(utf8ByteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(budget);
   });
 });
 
 describe("mobile terminal activity", () => {
+  test("stops reading as soon as the preview is complete", () => {
+    const items = [
+      { id: "old", at: 1, kind: "user", text: "ignored" },
+      { id: "a", at: 2, kind: "user", text: "first" },
+      { id: "t", at: 3, kind: "thinking", text: "step", streaming: false },
+      { id: "b", at: 4, kind: "assistant", text: "last", streaming: true },
+    ] as const;
+    Object.defineProperty(items, 0, { get() { throw new Error("read old history"); } });
+    expect(mobileRecentMessages(items, 2).map(item => item.id)).toEqual(["a", "b"]);
+    expect(mobileRecentMessages(items, 0)).toEqual([]);
+    expect(mobileAgentActivity(items, 0)).toEqual([]);
+  });
+
   test("keeps the newest reasoning, plan, and tool progress for the phone", () => {
     const activity = mobileAgentActivity([
       { id: "think", at: 1, kind: "thinking", text: "Inspecting the sync path", streaming: true },
@@ -515,5 +507,43 @@ describe("mobile inbox membership", () => {
     expect(mobileInboxMembership(waiting)).toBeFalse();
     expect(mobileInboxMembership({ ...waiting, backgroundWaitInInbox: true })).toBeTrue();
     expect(mobileInboxMembership({ ...waiting, unread: false, backgroundWaitInInbox: true })).toBeTrue();
+  });
+
+  test("utf8ByteLength matches TextEncoder across ASCII, CJK, emoji, and unpaired surrogates", () => {
+    const encoder = new TextEncoder();
+    const samples = [
+      "",
+      "hello world",
+      "caf\u00e9",
+      "\u4e2d\u6587\u6d4b\u8bd5",
+      "rocket \ud83d\ude80 family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+      "dangling high \ud83d end",
+      "dangling low \ude80 end",
+      "\ud83d",
+      "\ude80",
+    ];
+    for (const sample of samples) {
+      expect(utf8ByteLength(sample)).toBe(encoder.encode(sample).byteLength);
+    }
+  });
+});
+
+describe("mobile Inbox countdown", () => {
+  const read = { inbox: true, status: "idle" as const, backgroundWait: false, unread: false, reviewUntil: 5_000, spanMs: 60_000 };
+
+  test("sends the desktop deadline for a read Inbox thread", () => {
+    expect(mobileInboxReview(read)).toEqual({ until: 5_000, spanMs: 60_000 });
+  });
+
+  test("keeps the pie full while the desktop still has the thread open", () => {
+    expect(mobileInboxReview({ ...read, reviewUntil: Infinity })).toEqual({ until: null, spanMs: 60_000 });
+  });
+
+  test("has no countdown for unread, busy, background-wait or non-Inbox threads", () => {
+    expect(mobileInboxReview({ ...read, unread: true })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, status: "waiting" })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, backgroundWait: true })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, inbox: false })).toBeUndefined();
+    expect(mobileInboxReview({ ...read, reviewUntil: undefined })).toBeUndefined();
   });
 });

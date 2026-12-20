@@ -89,8 +89,12 @@ export interface Thread {
   /** The foreground reply is ready but an owned process is still running. */
   backgroundWait?: boolean;
   at: number;
+  /** Latest message, command or creation time. Orders the sidebar. */
+  activeAt?: number;
   sessionId: string | null;
   draftThreadId?: string;
+  /** Text or images typed into the composer and not sent yet. */
+  draft?: boolean;
   scheduled: readonly TimedSend[];
   after: ScheduledSend | null;
   pending: number;
@@ -99,7 +103,7 @@ export interface Thread {
   sleeping?: boolean;
 }
 
-export type ThreadFilter = "All" | "Running" | "Inbox" | "Scheduled";
+export type ThreadFilter = "All" | "Drafts" | "Running" | "Inbox" | "Scheduled";
 
 function isRunning(status: AgentStatus) {
   return status === "working" || status === "starting";
@@ -120,6 +124,7 @@ export function inFilter(row: Thread, filter: ThreadFilter, backgroundInInbox = 
         (row.unread || !!row.reviewed || (backgroundInInbox && !!row.backgroundWait)));
     case "Running": return isRunning(row.status) || runningInBackground(row, backgroundInInbox);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
+    case "Drafts": return !!row.draft;
     default: return true;
   }
 }
@@ -128,18 +133,50 @@ export function projectKey(path: string) {
   return normalizeProjectPath(path) || path;
 }
 
-// The saved order is chronological, so projects can be interleaved.
-// Keyboard navigation should follow the same grouping as the sidebar.
-export function navigationOrder(tabs: Tab[], pinnedProjects: readonly string[] = []): Tab[] {
-  const groups = new Map<string, Tab[]>([[":pinned", []]]);
-  for (const path of pinnedProjects) groups.set(projectKey(path), []);
-  for (const tab of tabs) {
-    const key = tab.pinned ? ":pinned" : projectKey(tab.project?.path ?? "");
-    const group = groups.get(key) ?? [];
-    group.push(tab);
-    groups.set(key, group);
+/**
+ * Pinned threads come first, then pinned projects in pin order, then the
+ * project whose latest thread is the most recent. Inside a group the most
+ * recent thread leads. Ties keep the input order, so the sort is stable.
+ */
+export function recentFirst<T>(items: readonly T[], group: (item: T) => string, at: (item: T) => number,
+  pinnedProjects: Iterable<string> = []): T[] {
+  const groups = new Map<string, { items: T[]; at: number }>([[":pinned", { items: [], at: 0 }]]);
+  const pins = new Set<string>();
+  for (const path of pinnedProjects) {
+    const key = projectKey(path);
+    pins.add(key);
+    if (!groups.has(key)) groups.set(key, { items: [], at: 0 });
   }
-  return [...groups.values()].flat();
+  for (const item of items) {
+    const key = group(item);
+    const entry = groups.get(key) ?? { items: [], at: 0 };
+    entry.items.push(item);
+    entry.at = Math.max(entry.at, at(item));
+    groups.set(key, entry);
+  }
+  const fixed = (key: string) => key === ":pinned" || pins.has(key);
+  return [...groups].sort(([a, x], [b, y]) => fixed(a) || fixed(b) ? Number(fixed(b)) - Number(fixed(a)) : y.at - x.at)
+    .flatMap(([, entry]) => entry.items.map(item => [item, at(item)] as const)
+      .sort((x, y) => y[1] - x[1]).map(([item]) => item));
+}
+
+// Keyboard navigation follows the same grouping and recency as the sidebar.
+export function navigationOrder(tabs: Tab[], pinnedProjects: readonly string[] = [],
+  activity: (tab: Tab) => number = () => 0): Tab[] {
+  const at = new Map(tabs.map(tab => [tab.id, activity(tab)]));
+  return recentFirst(tabs, tab => tab.pinned ? ":pinned" : projectKey(tab.project?.path ?? ""),
+    tab => at.get(tab.id) ?? 0, pinnedProjects);
+}
+
+/**
+ * Phone order. Like the sidebar, projects and their threads go most recent
+ * first, but a pinned thread stays inside its project: the phone lists it
+ * first there instead of in a separate group.
+ */
+export function mobileThreadOrder(tabs: Tab[], pinnedProjects: readonly string[],
+  activity: (tab: Tab) => number): Tab[] {
+  const at = new Map(tabs.map(tab => [tab.id, activity(tab)]));
+  return recentFirst(tabs, tab => projectKey(tab.project?.path ?? ""), tab => at.get(tab.id) ?? 0, pinnedProjects);
 }
 
 export function threadGroups(rows: Thread[], query: string, filter: ThreadFilter, name?: (path: string) => string,

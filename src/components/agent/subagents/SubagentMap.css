@@ -135,6 +135,7 @@
   border: 2.5px solid transparent;
   border-top-color: currentColor;
   animation: map-work 2.6s linear infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 @keyframes map-work { to { transform: rotate(360deg); } }
 .map-node .agent-provider-icon { width: 29px; height: 29px; }

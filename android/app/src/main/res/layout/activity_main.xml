@@ -321,7 +321,8 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:orientation="horizontal" />
             </HorizontalScrollView>
-            <FrameLayout
+            <dev.slop.duckweed.companion.SwipeFilterLayout
+                android:id="@+id/conversations_swipe"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_marginTop="@dimen/space_lg"
@@ -364,7 +365,7 @@
                         android:paddingStart="20dp" android:paddingEnd="20dp" android:text="Connect desktop"
                         android:textAllCaps="false" android:textColor="@color/duckweed_text" android:textSize="13sp" />
                 </LinearLayout>
-            </FrameLayout>
+            </dev.slop.duckweed.companion.SwipeFilterLayout>
         </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
@@ -710,41 +711,48 @@
                     android:textColor="@color/duckweed_text_faint"
                     android:textSize="12sp" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="28dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="@string/usage_limits_title"
-                    android:textColor="@color/duckweed_text"
-                    android:textSize="24sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/usage_limits_summary"
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="13sp" />
-
                 <LinearLayout
-                    android:id="@+id/usage_limits_content"
+                    android:id="@+id/legacy_usage_limits"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:orientation="vertical" />
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="28dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="@string/usage_limits_title"
+                        android:textColor="@color/duckweed_text"
+                        android:textSize="24sp" />
 
-                <TextView
-                    android:id="@+id/usage_limits_empty"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/message_card"
-                    android:gravity="center"
-                    android:padding="20dp"
-                    android:text="@string/usage_limits_empty"
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="12sp" />
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/usage_limits_summary"
+                        android:textColor="@color/duckweed_text_faint"
+                        android:textSize="13sp" />
+
+                    <LinearLayout
+                        android:id="@+id/usage_limits_content"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/usage_limits_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/message_card"
+                        android:gravity="center"
+                        android:padding="20dp"
+                        android:text="@string/usage_limits_empty"
+                        android:textColor="@color/duckweed_text_faint"
+                        android:textSize="12sp" />
+                </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>

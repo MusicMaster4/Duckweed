@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useAsciiFrame } from "../../hooks/useAsciiFrame";
 
 import type { AgentId } from "../../lib/agents/types";
 import { createCooldownPicker } from "../../lib/cooldownPicker";
@@ -74,23 +74,7 @@ export function AgentAsciiLoader({
   progress?: boolean;
 }) {
   const { paint, origin } = assignmentFor(termId);
-  const [frame, setFrame] = useState(() => paint((performance.now() - origin) / 1000));
-
-  useEffect(() => {
-    setFrame(paint((performance.now() - origin) / 1000));
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    let handle = 0;
-    let last = 0;
-    const tick = (now: number) => {
-      handle = window.requestAnimationFrame(tick);
-      if (now - last < 1000 / FPS) return;
-      last = now;
-      setFrame(paint((now - origin) / 1000));
-    };
-    handle = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(handle);
-  }, [paint, origin]);
+  const frame = useAsciiFrame(paint, origin, FPS);
 
   return (
     <div

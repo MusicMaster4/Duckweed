@@ -118,6 +118,8 @@ interface Session {
   deliveryWatch: ReturnType<typeof setInterval> | null;
   /** Local cursor seen behind the native one on the previous poll. */
   deliveryStalledAt: number | null;
+  deliveryFailures: number;
+  retryDeliveryAt: number;
   reattaching: boolean;
   /** Polls the native registry so a process that died unannounced is noticed. */
   healthWatch: ReturnType<typeof setInterval> | null;
@@ -143,6 +145,8 @@ interface Session {
   protocolWriter: ProtocolWriter;
   /** Reserves the surface while outstanding requests settle before reconnection. */
   reconnecting: boolean;
+  /** Preserve actual activity while Codex reports temporary startup and history states. */
+  recoveryWork?: boolean;
   /** Keep late RPC completion from reviving a terminal transport failure. */
   connectionError: string | null;
   /** Unsent composer content, so a pane remount never loses a draft. */
@@ -267,7 +271,8 @@ function checkpoint(session: Session): void {
   // During attach the visible state is provisional. Keep the saved process
   // state and cursor intact even if the user edits the draft or queues a prompt.
   const attaching = pendingRuntime(session);
-  const activeWork = attaching ? session.recovery?.activeWork : sessionHasActiveWork(session.state);
+  const activeWork = attaching ? session.recovery?.activeWork :
+    session.recoveryWork ?? sessionHasActiveWork(session.state);
   workspaceRecovery.update(session.termId, { agent: {
     ...(session.adapter.checkpoint ? { runtime: attaching ?? {
       instanceId: session.instanceId,
@@ -314,7 +319,12 @@ function checkpoint(session: Session): void {
 export function flushRecovery(): void {
   for (const session of sessions.values()) {
     flushStreamEvents(session);
-    checkpoint(session);
+    // Every notification and sequenced frame queues a checkpoint. Immediate
+    // edits already updated the recovery store. A focus change must not turn
+    // unchanged sessions into dirty panes and serialize all their transcripts.
+    if (recoveryTimers.has(session.termId) || !workspaceRecovery.get(session.termId)?.agent) {
+      checkpoint(session);
+    }
   }
   // Also flush shell drafts and schedules when there are no agent sessions.
   workspaceRecovery.flush();
@@ -322,7 +332,11 @@ export function flushRecovery(): void {
 
 function scheduleCheckpoint(session: Session): void {
   if (!session.disposed && !recoveryTimers.has(session.termId)) {
-    recoveryTimers.set(session.termId, setTimeout(() => checkpoint(session), 250));
+    const delay =
+      sessions.size <= 1 && session.state.items.length <= 50
+        ? 250
+        : Math.min(1_500, 250 + sessions.size * 150 + Math.floor(session.state.items.length / 20) * 100);
+    recoveryTimers.set(session.termId, setTimeout(() => checkpoint(session), delay));
   }
 }
 
@@ -531,10 +545,30 @@ export function get(termId: string): AgentSessionState | null {
   return sessions.get(termId)?.state ?? null;
 }
 
+/** Sidebar and mobile activity exclude automatic startup and transcript replay.
+ * Keep actual session readiness separate so a prompt cannot race the handshake. */
+export function listedStatus(termId: string): AgentSessionState["status"] | null {
+  const session = sessions.get(termId);
+  if (!session) return null;
+  const { status, items } = session.state;
+  if (session.recoveryWork === false && (status === "starting" || status === "working" || status === "idle")) {
+    return "idle";
+  }
+  return status === "idle" && hasActiveSubagents(items) ? "working" : status;
+}
+
 /** True when a pane's agent process is suspended and its state rests in recovery. */
 export function isHibernated(termId: string): boolean {
   return !sessions.has(termId) && Boolean(workspaceRecovery.get(termId)?.agent);
 }
+
+// Recovery replaces AgentRecovery objects on edits. Reusing the projection lets
+// mobile and the sidebar share one model catalog and one compact preview per
+// sleeping thread, without retaining closed threads.
+const suspendedViews = new WeakMap<AgentRecovery, {
+  state: AgentSessionState;
+  catalog: AgentModelChoice[] | undefined;
+}>();
 
 /**
  * Read-only projection of a suspended agent thread from its saved snapshot.
@@ -544,8 +578,11 @@ export function hibernatedState(termId: string): AgentSessionState | null {
   if (sessions.has(termId)) return null;
   const saved = workspaceRecovery.get(termId)?.agent;
   if (!saved) return null;
+  const catalog = cachedModelsByScope.get(preferenceScope(saved.launch));
+  const cached = suspendedViews.get(saved);
+  if (cached && cached.state.termId === termId && cached.catalog === catalog) return cached.state;
   const presentation = agentPresentation(saved.launch.agent, saved.launch.program);
-  return {
+  const state: AgentSessionState = {
     termId,
     agent: saved.launch.agent,
     program: saved.launch.program,
@@ -561,7 +598,7 @@ export function hibernatedState(termId: string): AgentSessionState | null {
     effort: saved.launch.effort,
     serviceTier: saved.serviceTier ?? saved.launch.serviceTier ?? null,
     accessMode: saved.launch.accessMode ?? "default",
-    models: cachedModelsByScope.get(preferenceScope(saved.launch)) ??
+    models: catalog ??
       fallbackModels(saved.launch.agent, saved.launch.program),
     sessionId: saved.sessionId,
     draftThreadId: saved.draftThreadId,
@@ -574,6 +611,8 @@ export function hibernatedState(termId: string): AgentSessionState | null {
     commands: fallbackCommands(saved.launch.agent, saved.launch.program),
     started: saved.items.length > 0,
   };
+  suspendedViews.set(saved, { state, catalog });
+  return state;
 }
 
 // The periodic scan and the pre-suspension scan can finish out of order.
@@ -665,12 +704,20 @@ export function getDraft(termId: string): string {
   return sessions.get(termId)?.draft ?? workspaceRecovery.get(termId)?.agent?.draft ?? "";
 }
 
+/** True when the composer holds unsent text or images. */
+export function hasDraft(termId: string): boolean {
+  return !!getDraft(termId).trim() || getDraftImages(termId).length > 0;
+}
+
 export function setDraft(termId: string, text: string): void {
   const session = sessions.get(termId);
   if (!session || session.draft === text) return;
+  const had = hasDraft(termId);
   session.draft = text;
   session.lastActivityAt = Date.now();
   checkpoint(session);
+  // The sidebar's Drafts filter only cares when a draft starts or ends.
+  if (hasDraft(termId) !== had) notify(session);
 }
 
 export function setContinuation(termId: string, continuation?: AgentSessionState["continuation"]) {
@@ -688,9 +735,11 @@ export function getDraftImages(termId: string): AgentImageAttachment[] {
 export function setDraftImages(termId: string, images: AgentImageAttachment[]): void {
   const session = sessions.get(termId);
   if (!session) return;
+  const had = hasDraft(termId);
   session.draftImages = [...images];
   session.lastActivityAt = Date.now();
   checkpoint(session);
+  if (hasDraft(termId) !== had) notify(session);
 }
 
 /** Max prompts kept for per-pane ↑/↓ history in the agent composer. */
@@ -716,28 +765,57 @@ export function localPromptHistory(termId: string): readonly string[] {
   return sessions.get(termId)?.promptHistory ?? [];
 }
 
-function announce(termId: string): void {
+const dirtyNotifyPanes = new Set<string>();
+let notifyFrameHandle: number | null = null;
+
+function cancelPendingNotifyFrameIfEmpty(): void {
+  if (dirtyNotifyPanes.size === 0 && notifyFrameHandle !== null) {
+    runtimeWindow.cancelAnimationFrame(notifyFrameHandle);
+    notifyFrameHandle = null;
+  }
+}
+
+function clearPendingPaneNotify(session: Session): void {
+  dirtyNotifyPanes.delete(session.termId);
+  session.notifyHandle = null;
+  cancelPendingNotifyFrameIfEmpty();
+}
+
+function announcePane(termId: string): void {
   const listeners = paneListeners.get(termId);
   if (listeners) for (const listener of [...listeners]) listener();
-  for (const listener of globalListeners) listener();
+}
+
+function announce(termId: string): void {
+  announcePane(termId);
+  for (const listener of [...globalListeners]) listener();
 }
 
 function notify(session: Session): void {
   scheduleCheckpoint(session);
-  if (session.notifyHandle !== null) return;
-  session.notifyHandle = runtimeWindow.requestAnimationFrame(() => {
-    session.notifyHandle = null;
-    announce(session.termId);
+  dirtyNotifyPanes.add(session.termId);
+  if (notifyFrameHandle !== null) {
+    session.notifyHandle = notifyFrameHandle;
+    return;
+  }
+  notifyFrameHandle = runtimeWindow.requestAnimationFrame(() => {
+    notifyFrameHandle = null;
+    const panes = [...dirtyNotifyPanes];
+    dirtyNotifyPanes.clear();
+    for (const termId of panes) {
+      const target = sessions.get(termId);
+      if (target) target.notifyHandle = null;
+      announcePane(termId);
+    }
+    for (const listener of [...globalListeners]) listener();
   });
+  session.notifyHandle = notifyFrameHandle;
 }
 
 /** Flush any pending notification immediately — used when a session ends. */
 function notifyNow(session: Session): void {
   scheduleCheckpoint(session);
-  if (session.notifyHandle !== null) {
-    runtimeWindow.cancelAnimationFrame(session.notifyHandle);
-    session.notifyHandle = null;
-  }
+  clearPendingPaneNotify(session);
   announce(session.termId);
 }
 
@@ -755,6 +833,23 @@ function streamEventKey(event: AgentEvent): string | null {
   ) {
     return `tool-output:${event.callId}`;
   }
+  if (
+    event.type === "tool" &&
+    event.status === undefined &&
+    event.name === undefined &&
+    event.tool === undefined &&
+    event.title === undefined &&
+    event.command === undefined &&
+    event.output === undefined &&
+    event.outputDelta === undefined &&
+    event.changes === undefined &&
+    event.subagentItem === undefined &&
+    event.subagentMessage === undefined &&
+    event.subagent !== undefined &&
+    event.subagent.items === undefined
+  ) {
+    return `subagent-meta:${event.callId}`;
+  }
   return null;
 }
 
@@ -764,6 +859,10 @@ function mergeStreamEvent(previous: AgentEvent | undefined, event: AgentEvent): 
   if (event.type === "assistant-delta" || event.type === "thinking-delta") {
     const earlier = previous?.type === event.type ? previous.text : "";
     return { ...event, text: clampEnd(earlier + event.text, MAX_TEXT) };
+  }
+  if (event.type === "tool" && event.subagent !== undefined) {
+    const earlier = previous?.type === "tool" ? previous.subagent : undefined;
+    return { ...event, subagent: { ...earlier, ...event.subagent } };
   }
   if (event.type === "tool") {
     const earlier = previous?.type === "tool" ? previous.outputDelta ?? "" : "";
@@ -1222,6 +1321,10 @@ function emitNow(session: Session, event: AgentEvent): void {
     }
   }
 
+  if (event.type === "resumed" ||
+      (event.type === "status" && (event.status === "error" || event.status === "exited"))) {
+    session.recoveryWork = undefined;
+  }
   const before = session.state.status;
   const beforeHadActiveSubagents = hasActiveSubagents(session.state.items);
   const next = applyEvent(session.state, event);
@@ -1473,6 +1576,23 @@ function explainLowMemory(session: Session): void {
   });
 }
 
+// Log only known event names and numeric delivery metadata, never the frame or error text.
+function recordIncident(
+  session: Session,
+  event: "write_probe" | "write_timeout" | "write_closed" | "write_failed" |
+    "output_stalled" | "output_reattached" | "output_attach_failed" | "process_missing" | "frame_error",
+  details: { ticket?: number; elapsedMs?: number; probe?: number } = {},
+): void {
+  if (!TAURI_RUNTIME || session.disposed) return;
+  void invoke("agent_proc_incident", {
+    id: session.termId,
+    incident: {
+      event, provider: session.state.agent, sessionId: session.state.sessionId,
+      sequence: session.frameSequence, ...details,
+    },
+  }).catch(() => {});
+}
+
 function failConnection(session: Session, message: string, preserveCodexWork = false): void {
   session.queuePaused = true;
   session.connectionError = message;
@@ -1504,6 +1624,7 @@ function reconnect(session: Session): boolean {
   if (attempts.count >= MAX_RECONNECT_ATTEMPTS) return false;
   attempts.count += 1;
   reconnectAttempts.set(session.termId, attempts);
+  session.recoveryWork ??= sessionHasActiveWork(session.state);
   session.reconnecting = true;
   cancelCapacityReply(session);
   // Reject pending start/steer requests while the adapter can still preserve
@@ -1553,6 +1674,7 @@ function reportFrameFailure(session: Session, error: unknown): void {
   if (session.stderr.length > 50) session.stderr.shift();
   if (session.frameFailureReported) return;
   session.frameFailureReported = true;
+  recordIncident(session, "frame_error");
   try {
     emit(session, { type: "notice", tone: "error", text: `Duckweed could not display an agent update: ${detail}` });
   } catch {}
@@ -1633,6 +1755,7 @@ async function verifySessionHealth(session: Session): Promise<void> {
   if (session.healthMisses < HEALTH_MISSES_BEFORE_EXIT) return;
   session.healthMisses = 0;
   try {
+    recordIncident(session, "process_missing");
     // A shared Codex proxy with no registry entry left can only be replaced.
     handleExit(session, health?.code ?? null, health ? health.reconnect : session.state.agent === "codex");
   } catch (error) {
@@ -1666,11 +1789,13 @@ async function verifySessionDelivery(session: Session): Promise<void> {
     stopDeliveryWatch(session);
     return;
   }
-  if (session.reattaching || !session.channel) return;
+  if (session.reattaching || !session.channel || session.connectionError ||
+      Date.now() < session.retryDeliveryAt) return;
   const local = session.frameSequence;
   const remote = await agentProcSequence(session.termId, session.instanceId).catch(() => null);
   if (sessions.get(session.termId) !== session || session.disposed || session.reattaching) return;
   if (remote === null || remote <= local || session.frameSequence !== local) {
+    if (session.frameSequence !== local || remote === local) session.deliveryFailures = 0;
     session.deliveryStalledAt = null;
     return;
   }
@@ -1690,15 +1815,38 @@ async function reattachDelivery(session: Session): Promise<void> {
   if (previous) previous.onmessage = () => {};
   const channel = frameChannel(session);
   session.reattaching = true;
+  if (!session.deliveryFailures) recordIncident(session, "output_stalled");
+  const cursor = session.frameSequence;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (await agentProcAttach(session.termId, session.instanceId, session.frameSequence, channel)) {
+    // The attach reply itself can go missing. Replay on the new channel
+    // proves delivery, otherwise release the watches to check again.
+    const attached = await Promise.race([
+      agentProcAttach(session.termId, session.instanceId, cursor, channel),
+      new Promise<boolean>((resolve, reject) => {
+        deadline = setTimeout(() => {
+          if (session.frameSequence > cursor) resolve(true);
+          else reject(new Error("The channel did not respond. Duckweed will retry automatically."));
+        }, 3 * DELIVERY_CHECK_INTERVAL_MS);
+      }),
+    ]);
+    if (attached) {
       session.channel = channel;
+      session.deliveryFailures = 0;
+      recordIncident(session, "output_reattached");
     } else if (previous && previousHandler) {
       previous.onmessage = previousHandler;
     }
   } catch (error) {
+    channel.onmessage = () => {};
     if (previous && previousHandler) previous.onmessage = previousHandler;
-    stopDeliveryWatch(session);
+    if (session.disposed || sessions.get(session.termId) !== session) return;
+    // A failed channel replacement used to stop both watches forever. Leave
+    // health running and try the delivery cursor again with bounded backoff.
+    session.deliveryFailures++;
+    session.retryDeliveryAt = Date.now() + Math.min(60_000, DELIVERY_CHECK_INTERVAL_MS * 2 ** (session.deliveryFailures - 1));
+    if (session.deliveryFailures > 1) return;
+    recordIncident(session, "output_attach_failed");
     emit(session, {
       type: "notice",
       tone: "error",
@@ -1706,6 +1854,7 @@ async function reattachDelivery(session: Session): Promise<void> {
     });
     notifyNow(session);
   } finally {
+    clearTimeout(deadline);
     session.reattaching = false;
   }
 }
@@ -1713,6 +1862,13 @@ async function reattachDelivery(session: Session): Promise<void> {
 function handleFrame(session: Session, frame: AgentFrame): void {
   if (session.disposed || session.connectionError) return;
   switch (frame.kind) {
+    case "batch": {
+      for (const entry of frame.frames) {
+        if (session.disposed || session.connectionError) break;
+        handleFrame(session, entry);
+      }
+      return;
+    }
     case "sequenced": {
       if (frame.sequence <= session.frameSequence) return;
       session.handlingFrame = true;
@@ -1887,16 +2043,27 @@ export async function start(
     launch.model ??
     (isClaudexProgram(launch.program) ? claudexDefaultModel(launch.wrapperArgs) : null);
 
+  let runtimeRoots: Promise<void> = Promise.resolve();
   const protocolWriter = new ProtocolWriter(
-    (message) => agentProcSend(termId, JSON.stringify(message)),
-    (error) => {
+    (message, ticket) => agentProcSend(termId, JSON.stringify(message), ticket),
+    (error, ticket) => {
       if (session.disposed) return;
       session.queuePaused = true;
+      recordIncident(session, error.code === "duckweed_send_timeout" ? "write_timeout" :
+        error.code === "duckweed_connection_closed" ? "write_closed" : "write_failed", { ticket });
       // A write deadline means delivery is uncertain, not that the daemon's
       // work failed. Replace only the proxy, just as for a closed pipe.
       const recoverable = error.code === "duckweed_connection_closed" || error.code === "duckweed_send_timeout";
       if (recoverable && reconnect(session)) return;
       failConnection(session, error.message, session.state.agent === "codex");
+    },
+    undefined,
+    // Asked only once a write's reply is overdue. An overdue reply used to end
+    // the conversation on its own, which also happened whenever the app itself
+    // stalled while the agent and its subagents were still working.
+    async (ticket, elapsedMs, probe) => {
+      if (probe <= 2 || probe % 6 === 0) recordIncident(session, "write_probe", { ticket, elapsedMs, probe });
+      return ((await agentProcHealth(termId))?.written ?? 0) >= ticket;
     },
   );
   const session: Session = {
@@ -1907,6 +2074,8 @@ export async function start(
     channel: null,
     deliveryWatch: null,
     deliveryStalledAt: null,
+    deliveryFailures: 0,
+    retryDeliveryAt: 0,
     reattaching: false,
     healthWatch: null,
     healthMisses: 0,
@@ -1919,6 +2088,7 @@ export async function start(
     configurationBlocked: recovery?.configurationBlocked === true,
     protocolWriter,
     reconnecting: false,
+    recoveryWork: launch.agent === "codex" && startupResume?.silent ? recovery?.activeWork === true : undefined,
     connectionError: null,
     draft: recovery?.draft ?? options.initialDraft ?? "",
     draftImages: recovery?.images ?? options.images ?? [],
@@ -1997,7 +2167,9 @@ export async function start(
       emit: (event) => emit(session, event),
       reconnect: () => reconnect(session),
       openUrl,
-      runtimeProcesses: (pids) => invoke<void>("agent_proc_set_runtime_roots", { id: termId, pids }),
+      // The native call no longer runs on the UI thread, so keep these in order.
+      runtimeProcesses: (pids) => (runtimeRoots = runtimeRoots.catch(() => {})
+        .then(() => invoke<void>("agent_proc_set_runtime_roots", { id: termId, pids }))),
       syncAccount: (signedIn) => agentCodexAuthSync(termId, signedIn),
       interruptFallback: () => invoke<void>("agent_codex_interrupt", { id: termId }),
       ...(TAURI_RUNTIME && launch.agent === "claude" ? {
@@ -3040,10 +3212,7 @@ export function hibernate(termId: string): boolean {
   session.protocolWriter.close();
   reconnectAttempts.delete(termId);
   sessions.delete(termId);
-  if (session.notifyHandle !== null) {
-    runtimeWindow.cancelAnimationFrame(session.notifyHandle);
-    session.notifyHandle = null;
-  }
+  clearPendingPaneNotify(session);
 
   if (TAURI_RUNTIME) {
     const teardown = Promise.resolve(teardowns.get(termId)).then(async () => {

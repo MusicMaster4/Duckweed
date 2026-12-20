@@ -6,7 +6,7 @@ import { completionLabel, completionTooltip, matchesScheduleDestination, type Ti
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
-import { projectKey, type ProjectColors, inFilter, threadGroups, type Thread, type ThreadFilter } from "../lib/threads";
+import { projectKey, recentFirst, type ProjectColors, inFilter, threadGroups, type Thread, type ThreadFilter } from "../lib/threads";
 import { isSupportedAgent } from "../lib/agents/launch";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadFollowUp, canFollowUp } from "./ThreadFollowUp";
@@ -95,7 +95,15 @@ function reveal(termId: string) {
   bus.emit("term:reveal", { termId });
 }
 
-const filters: ThreadFilter[] = ["All", "Running", "Inbox", "Scheduled"];
+// Split panes of one tab move together, as recent as their newest pane.
+function recentRows(rows: Thread[], pinnedProjects: Iterable<string>) {
+  const tabs = new Map<string, number>();
+  for (const row of rows) tabs.set(row.tab.id, Math.max(tabs.get(row.tab.id) ?? 0, row.activeAt ?? 0));
+  return recentFirst(rows, row => row.tab.pinned ? ":pinned" : projectKey(row.project),
+    row => tabs.get(row.tab.id) ?? 0, pinnedProjects);
+}
+
+const filters: ThreadFilter[] = ["All", "Drafts", "Running", "Inbox", "Scheduled"];
 
 const filterKey = "duckweed:thread-filter";
 
@@ -152,10 +160,18 @@ export function ThreadSidebar(props: Props) {
   const selected = useRef<HTMLButtonElement>(null);
   const previous = useRef<readonly string[]>([]);
   const inbox = inboxRows(previous.current, rows.filter(row => inFilter(row, "Inbox", props.backgroundWaitInInbox)));
-  const running = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox)).length;
-  const counts: Partial<Record<ThreadFilter, number>> = { Running: running, Inbox: inbox.length };
-  const groups = threadGroups(filter === "Inbox" ? inbox : rows, query, filter, appearance.name,
-    props.backgroundWaitInInbox);
+  const runningRows = rows.filter(row => inFilter(row, "Running", props.backgroundWaitInInbox));
+  const drafts = rows.filter(row => inFilter(row, "Drafts")).length;
+  const counts: Partial<Record<ThreadFilter, number>> = { Drafts: drafts, Running: runningRows.length, Inbox: inbox.length };
+  // A count turns amber while one of its threads shows the background-work triangle.
+  const backgroundWaiting: Partial<Record<ThreadFilter, boolean>> = {
+    Running: runningRows.some(row => row.backgroundWait),
+    Inbox: inbox.some(row => row.backgroundWait),
+  };
+  // The Inbox keeps arrival order. Every other view lists the most recent
+  // project first and the most recent thread first inside it.
+  const groups = threadGroups(filter === "Inbox" ? inbox : recentRows(rows, props.projects.pinned), query, filter,
+    appearance.name, props.backgroundWaitInInbox);
   const list = useRef<HTMLDivElement>(null);
   const displayed = filter === "Inbox" ? groups.flatMap(([, group]) => group.map(row => row.term)) : null;
   useInboxMotion(list, displayed, query);
@@ -220,7 +236,7 @@ export function ThreadSidebar(props: Props) {
       <div className="thread-filters" data-tour="thread-filters">
         {filters.map(name => (
           <button key={name} data-thread-filter={name} aria-pressed={filter === name} onClick={() => chooseFilter(name)}>
-            {name}{!!counts[name] && <i>{counts[name]}</i>}
+            {name}{!!counts[name] && <i data-background-wait={backgroundWaiting[name] || undefined}>{counts[name]}</i>}
           </button>
         ))}
       </div>
@@ -351,7 +367,7 @@ export function ThreadSidebar(props: Props) {
         })}
         {!groups.length && <div className="thread-none">
           {query ? "No matching threads." : filter === "Inbox" ? "You’re all caught up." :
-            filter === "Scheduled" ? "No scheduled messages." : filter === "Running" ? "No running threads." : "No open threads."}
+            filter === "Scheduled" ? "No scheduled messages." : filter === "Drafts" ? "No unsent drafts." : filter === "Running" ? "No running threads." : "No open threads."}
           {query && <button onClick={openHistory}>Search history</button>}
         </div>}
       </div>

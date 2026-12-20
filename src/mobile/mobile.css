@@ -18,6 +18,7 @@ body { font-family: system-ui, sans-serif; -webkit-tap-highlight-color: transpar
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }
 
 .mobile-delivery { padding: 8px; color: var(--text-dim); font-size: 12px; }
+.mobile-delivery.is-failed { color: var(--rose); }
 
 /* The /side chat docks under the transcript and keeps its own input. */
 .mobile-side-dock { flex: 0 1 auto; display: flex; max-height: 55%; min-height: 160px; border-top: 1px solid var(--border); background: var(--bg); }

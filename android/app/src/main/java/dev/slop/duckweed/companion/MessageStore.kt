@@ -148,6 +148,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                                 .put("name", attachment.name)
                                 .put("mimeType", attachment.mimeType)
                                 .put("dataUrl", attachment.dataUrl)
+                                .put("thumbnailDataUrl", attachment.thumbnailDataUrl)
                                 .put("size", attachment.size),
                         )
                     }
@@ -445,8 +446,9 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         if (current.rejectedByDesktop || MobileSyncPolicy.nextDeliveryState(current.deliveryState, state) != state) return
         // Relay acceptance cannot confirm that the agent accepted the prompt.
         // Keep encrypted image data available for a rejected message's retry.
+        // After delivery only a small thumbnail stays, so the chat still shows it.
         val attachments = if (state == "delivered") {
-            current.attachments.map { it.copy(dataUrl = null) }
+            current.attachments.map { MobileImageTools.withThumbnail(it).copy(dataUrl = null) }
         } else {
             current.attachments
         }
@@ -662,6 +664,8 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                                 mimeType = mimeType,
                                 dataUrl = if (attachment.isNull("dataUrl")) null else attachment.optString("dataUrl"),
                                 size = attachment.optInt("size"),
+                                thumbnailDataUrl = attachment.optString("thumbnailDataUrl")
+                                    .takeIf { it.startsWith("data:image/") },
                             )
                         },
                         deliveryState = if (json.isNull("deliveryState")) null else json.optString("deliveryState"),

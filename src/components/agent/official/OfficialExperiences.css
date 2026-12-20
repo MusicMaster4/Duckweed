@@ -354,6 +354,7 @@
   vertical-align: -0.12em;
   background: currentColor;
   animation: official-caret 900ms steps(2, jump-none) infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes official-caret {
@@ -473,6 +474,7 @@
   border-radius: inherit;
   background: linear-gradient(90deg, transparent, var(--agent-accent), transparent);
   animation: agent-ascii-sweep 1.4s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes agent-ascii-sweep {
@@ -716,6 +718,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   animation: official-task-arrow 1.4s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes official-task-arrow {
@@ -807,6 +810,7 @@
   border-top-color: currentColor;
   border-radius: 50%;
   animation: official-tool-spin 800ms linear infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes official-tool-spin {
@@ -1193,6 +1197,7 @@ strong.agent-activity-history-summary {
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   animation: official-chatgpt-loading-shimmer 1400ms ease 0s infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .agent-activity-history-status {
@@ -1233,6 +1238,7 @@ strong.agent-activity-history-summary {
   animation-duration: var(--pulse-duration);
   animation-delay: var(--pulse-delay);
   animation-iteration-count: infinite;
+  animation-play-state: var(--agent-motion, running);
   animation-fill-mode: both;
 }
 

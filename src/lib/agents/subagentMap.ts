@@ -73,6 +73,21 @@ export function agentGraph(items: AgentItem[]) {
 
 export type AgentGraph = ReturnType<typeof agentGraph>;
 
+// Columns fit the widest wrapped label; rows leave room for two label lines
+// and a readable curve between a delegator and its delegates.
+const COLUMN = 168;
+const ROW = 176;
+const MARGIN_X = 92;
+const MARGIN_TOP = 52;
+// Leaves room for peer arcs that dip below the last row.
+const MARGIN_BOTTOM = 108;
+/** Control point offset for peer arcs; the arc dips half of it below the chord. */
+const PEER_BEND = 190;
+/** Distance below an agent's center where its delegation lines start, clearing the label. */
+export const LINE_DROP = { lead: 86, agent: 76 };
+
+// Top-down tree: the lead sits at the top, every delegate one row below the
+// agent that started it, so delegation always reads downward like a pyramid.
 export function agentLayout(parents: Map<string, string>) {
   const points = new Map<string, Point>();
   const children = new Map<string, string[]>();
@@ -80,35 +95,19 @@ export function agentLayout(parents: Map<string, string>) {
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent)!.push(id);
   }
-  const n = parents.size;
-  if (n <= 8 && children.size <= 1) {
-    const width = n > 6 ? 640 : 570;
-    const height = n <= 2 ? 220 : n > 5 ? 528 : 456;
-    const cx = width / 2;
-    const cy = height / 2 - 18;
-    points.set("root", { x: n === 1 ? 165 : cx, y: cy });
-    let i = 0;
-    for (const id of parents.keys()) {
-      const angle = (i++ * 2 * Math.PI) / n + (n % 2 ? -Math.PI / 2 : 0);
-      points.set(id, n === 1 ? { x: width - 165, y: cy } : {
-        x: cx + (cx - 90) * Math.cos(angle), y: cy + (cy - 63) * Math.sin(angle),
-      });
-    }
-    return { points, width, height, radial: true };
-  }
 
-  // Give each leaf its own row, then center ancestors over their children.
+  // Give each leaf its own column, then center ancestors over their children.
   // Iterative traversal also works on deeply nested restored transcripts.
   const pending = [{ id: "root", depth: 0 }];
   const branches: string[] = [];
-  let row = 0;
+  let column = 0;
   let maxDepth = 0;
   while (pending.length) {
     const { id, depth } = pending.pop()!;
     maxDepth = Math.max(maxDepth, depth);
     const branch = children.get(id);
-    points.set(id, { x: 102 + depth * (children.size === 1 ? 302 : 215), y: 48 + row * 122 });
-    if (!branch) row++;
+    points.set(id, { x: MARGIN_X + column * COLUMN, y: MARGIN_TOP + depth * ROW });
+    if (!branch) column++;
     else {
       branches.push(id);
       for (let i = branch.length - 1; i >= 0; i--) pending.push({ id: branch[i], depth: depth + 1 });
@@ -116,24 +115,33 @@ export function agentLayout(parents: Map<string, string>) {
   }
   for (const id of branches.reverse()) {
     const branch = children.get(id)!;
-    points.get(id)!.y = (points.get(branch[0])!.y + points.get(branch.at(-1)!)!.y) / 2;
+    points.get(id)!.x = (points.get(branch[0])!.x + points.get(branch.at(-1)!)!.x) / 2;
   }
-  return { points, width: 204 + maxDepth * (children.size === 1 ? 302 : 215), height: row * 122 + 16, radial: false };
+  return {
+    points,
+    width: MARGIN_X * 2 + (column - 1) * COLUMN,
+    height: MARGIN_TOP + maxDepth * ROW + MARGIN_BOTTOM,
+  };
 }
 
-export function linkPath(a: Point, b: Point, radial: boolean, delegation: boolean, root?: Point) {
-  const start = "M" + a.x + "," + a.y;
+export function linkPath(a: Point, b: Point, delegation: boolean, drop = 0) {
   const end = " " + b.x + "," + b.y;
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
   if (!delegation) {
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    // Bend peer traffic away from the lead so it cannot look like a
-    // delegation or disappear under the central icon.
-    const side = radial && root && dx * (root.y - my) - dy * (root.x - mx) > 0 ? -1 : 1;
-    const k = side * Math.min(0.4, 144 / Math.hypot(dx, dy));
-    return start + " Q" + (mx - dy * k) + "," + (my + dx * k) + end;
+    const length = Math.hypot(dx, dy) || 1;
+    // Bend peer traffic downward, below the labels, so it never runs over the
+    // delegation lines that arrive from above.
+    const side = dx < 0 || (dx === 0 && dy > 0) ? -1 : 1;
+    const nx = -dy / length * side;
+    const ny = dx / length * side;
+    return "M" + a.x + "," + a.y + " Q" + (mx + nx * PEER_BEND) + "," + (my + ny * PEER_BEND) + end;
   }
-  return radial ? start + " L" + end : start + " C" + mx + "," + a.y + " " + mx + "," + b.y + end;
+  // Each delegation curves straight from the delegator to its delegate,
+  // leaving below the delegator's label so no wire crosses a name.
+  const top = Math.min(a.y + drop, b.y);
+  const my = (top + b.y) / 2;
+  return "M" + a.x + "," + top + " C" + a.x + "," + my + " " + b.x + "," + my + end;
 }

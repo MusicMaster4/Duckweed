@@ -13,10 +13,7 @@
 .project-preview > header,
 .project-preview > footer,
 .project-description-source,
-.project-facts,
-.project-usage-title,
-.project-token-rank,
-.project-usage th > span {
+.project-facts {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -84,9 +81,7 @@
 }
 
 .project-facts,
-.project-token-rank,
-.project-description-source,
-.project-usage-title {
+.project-description-source {
   flex-wrap: wrap;
   row-gap: 4px;
   color: var(--text-dim);
@@ -124,83 +119,11 @@
   color: var(--text-faint);
 }
 
-.project-preview .project-description-source button,
-.project-preview .project-preview-note button {
+.project-preview .project-description-source button {
   display: inline-flex;
   padding: 3px 5px;
   margin-left: -5px;
   color: var(--accent-strong);
-}
-
-.project-preview .project-preview-note button {
-  margin-left: 4px;
-}
-
-.project-usage {
-  margin-top: 22px;
-}
-
-.project-usage-title,
-.project-token-rank {
-  justify-content: space-between;
-}
-
-.project-usage-title h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 560;
-  color: var(--text);
-}
-
-.project-usage-share {
-  display: flex;
-  gap: 2px;
-  height: 4px;
-  margin: 11px 0 9px;
-  overflow: hidden;
-  border-radius: 2px;
-}
-
-.project-usage-share span {
-  min-width: 2px;
-}
-
-.project-usage table {
-  width: 100%;
-  border-spacing: 0;
-}
-
-.project-usage th,
-.project-usage td {
-  text-align: right;
-  padding: 5px 0 5px 8px;
-  font-weight: 450;
-}
-
-.project-usage tr > :first-child {
-  padding-left: 0;
-  text-align: left;
-}
-
-.project-usage td {
-  font: 12px var(--font-mono);
-}
-
-.project-usage thead,
-.project-usage td span {
-  color: var(--text-faint);
-  font: 12px "Segoe UI Variable Text", sans-serif;
-}
-
-.project-token-rank {
-  margin-top: 10px;
-  padding-top: 11px;
-  border-top: 1px solid var(--border);
-  font-variant-numeric: tabular-nums;
-}
-
-.project-token-rank > span:first-child {
-  color: var(--text);
 }
 
 .project-preview > footer {

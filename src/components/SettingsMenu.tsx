@@ -5,7 +5,7 @@ import { AutomaticApprovalDialog } from "./AutomaticApprovalDialog";
 import { automaticApprovalDeadline, type AutomaticApproval } from "../lib/agents/automaticApproval";
 import { ProjectSettings, type ProjectSettingsProps } from "./ProjectSettings";
 import { AiSettings } from "./AiSettings";
-import { UsagePanel } from "./UsagePanel";
+import { StatisticsPanel } from "./StatisticsPanel";
 import { MobileNotificationsSettings } from "./MobileNotificationsSettings";
 import {
   formatDailyLimit,
@@ -14,7 +14,7 @@ import {
 } from "../lib/dailyUsage";
 import type { ShellIntegrationStatus } from "../lib/ipc";
 import type { InputMode } from "../lib/terminals";
-import type { ShellInfo } from "../lib/types";
+import type { ShellInfo, Tab } from "../lib/types";
 import type { AgentFollowupMode, AgentId } from "../lib/agents/types";
 import { AGENTS, AGENT_IDS } from "../lib/agents/catalog";
 import type { AgentUiPreferences } from "../lib/agents/uiPreferences";
@@ -37,8 +37,7 @@ interface Props {
   wellbeingEnabled: boolean;
   dailyLimitMinutes: number;
   dailyUsedMs: number;
-  /** Recognised agent sessions currently open across all workspace panes. */
-  openAgentCount: number;
+  tabs: Tab[];
   /** Draw Duckweed's own interface for enabled coding-agent CLIs. */
   customAgentUi: AgentUiPreferences;
   agentFollowupMode: AgentFollowupMode;
@@ -167,7 +166,7 @@ type SettingsSection =
   | "AI"
   | "Projects"
   | "Terminal"
-  | "Usage"
+  | "Statistics"
   | "Wellbeing"
   | "About";
 
@@ -182,7 +181,7 @@ const lastSettingsScroll: Record<SettingsSection, number> = {
   AI: 0,
   Projects: 0,
   Terminal: 0,
-  Usage: 0,
+  Statistics: 0,
   Wellbeing: 0,
   About: 0,
 };
@@ -199,7 +198,7 @@ export function SettingsMenu({
   wellbeingEnabled,
   dailyLimitMinutes,
   dailyUsedMs,
-  openAgentCount,
+  tabs,
   customAgentUi,
   agentFollowupMode,
   advanceAfterSend,
@@ -347,11 +346,9 @@ export function SettingsMenu({
   const showAbout =
     (section === "General" || section === "About" || searching) &&
     matches("about updates version stable beta command palette");
-  // The dashboard scans gigabytes of transcripts, so it loads only when asked
-  // for by name — never as part of the General overview or a search sweep.
-  const showUsage = section === "Usage" && !searching;
-  const usageHit =
-    searching && matches("usage statistics cost tokens spend quota limits agents models pricing");
+  const showStatistics = section === "Statistics" && !searching;
+  const statisticsHit =
+    searching && matches("statistics usage activity threads daily models time focus");
   const aiKeyHit = matches(
     "ai artificial intelligence openrouter api key token credential store save remove secret",
   );
@@ -371,7 +368,7 @@ export function SettingsMenu({
         "automatic approvals unattended agents permission requests risk damage destructive",
       ));
   const sections: SettingsSection[] = [
-    "General", "Appearance", "Agents", "AI", "Projects", "Terminal", "Usage", "Wellbeing", "About",
+    "General", "Appearance", "Agents", "AI", "Projects", "Terminal", "Statistics", "Wellbeing", "About",
   ];
   const visibleTitle = searching ? "Search results" : section;
 
@@ -386,7 +383,7 @@ export function SettingsMenu({
 
   // Restore scroll after remount, section switch, or becoming active again.
   // Re-apply across frames while content is still shorter than the saved offset
-  // (async Usage content); never write those clamped values into the store.
+  // (dynamic content); never write those clamped values into the store.
   useLayoutEffect(() => {
     if (!active) return;
     const el = contentRef.current;
@@ -420,7 +417,7 @@ export function SettingsMenu({
       });
 
       attempts += 1;
-      // Content still too short for the real position (e.g. Usage still loading).
+      // Content still too short for the real position (e.g. project data still loading).
       if (target > max + 1 && attempts < 120) {
         raf = window.requestAnimationFrame(apply);
       }
@@ -435,7 +432,7 @@ export function SettingsMenu({
       // next section's content, so scrollTop would belong to the wrong page.
       ignoreScrollRef.current = false;
     };
-  }, [active, section, searching, showUsage]);
+  }, [active, section, searching, showStatistics]);
 
   return (
     <div className="settings-page">
@@ -475,32 +472,32 @@ export function SettingsMenu({
         aria-label="Settings"
         onScroll={() => persistScroll()}
       >
-        <div className={`settings-content-inner${showUsage ? " is-wide" : ""}`}>
+        <div className={`settings-content-inner${showStatistics ? " is-wide" : ""}`}>
           <header className="settings-content-header">
             <h1>{visibleTitle}</h1>
           </header>
 
-          {usageHit && (
+          {statisticsHit && (
             <section className="settings-section">
-              <h2>Usage</h2>
+              <h2>Statistics</h2>
               <button
                 type="button"
                 className="settings-row settings-action"
                 onClick={() => {
                   setQuery("");
-                  setSection("Usage");
+                  setSection("Statistics");
                 }}
               >
                 <span className="settings-copy">
-                  <strong>Usage statistics</strong>
-                  <span>Cost, tokens, models, and quotas across every coding agent</span>
+                  <strong>Thread activity</strong>
+                  <span>Threads opened each day, time in Duckweed, and models</span>
                 </span>
                 <small className="settings-value">Open</small>
               </button>
             </section>
           )}
 
-          {showUsage && <UsagePanel openAgentCount={openAgentCount} />}
+          {showStatistics && <StatisticsPanel tabs={tabs} active={active} />}
 
           {projectsHit && (
             <section className="settings-section">
@@ -1121,11 +1118,11 @@ export function SettingsMenu({
             !showAi &&
             !showTerminal &&
             !showAbout &&
-            !showUsage &&
+            !showStatistics &&
             !showWellbeing &&
             !showProjects &&
             !projectsHit &&
-            !usageHit && (
+            !statisticsHit && (
             <div className="settings-empty">
               <strong>No settings found</strong>
               <span>Try a different search.</span>

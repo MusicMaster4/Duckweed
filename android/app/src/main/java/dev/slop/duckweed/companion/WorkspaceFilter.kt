@@ -46,6 +46,11 @@ object WorkspaceFilter {
     fun canSettle(target: ConversationTarget) = inInbox(target) && !needsAction(target.terminal) &&
         !backgroundWait(target.terminal)
 
+    // A read Inbox thread drains a countdown until it leaves the Inbox. Unread,
+    // waiting, failed and background-wait threads stay until they are handled.
+    fun inboxCountdown(target: ConversationTarget) = inInbox(target) && !target.unread &&
+        target.terminal.status == "idle" && !target.terminal.backgroundWait && target.terminal.inboxReviewSpanMs > 0
+
     // Marked unread by hand on the phone or on the desktop.
     fun markedUnread(target: ConversationTarget) = target.markedUnread || target.terminal.markedUnread
 

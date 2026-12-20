@@ -3,6 +3,7 @@ import { triggerScheduledSends, type ScheduledSend } from "./scheduledSend";
 import {
   createRecoveryStore, parseRecovery, recoverySaveDelay,
   RECOVERY_SAVE_INTERVAL_MS, RECOVERY_SAVE_MAX_INTERVAL_MS,
+  type RecoverySnapshot,
 } from "./workspaceRecovery";
 
 function recoveryHarness() {
@@ -11,7 +12,7 @@ function recoveryHarness() {
   let scheduled = 0;
   const store = createRecoveryStore(
     () => null,
-    (raw) => { writes.push(raw); },
+    (snapshot) => { writes.push(snapshot.raw()); },
     (save) => {
       scheduled++;
       pending.add(save);
@@ -40,7 +41,7 @@ describe("workspace crash recovery", () => {
 
   test("closing one pane removes its recovery and dependent completion schedules", () => {
     let disk: string | null = null;
-    const store = createRecoveryStore(() => disk, (raw) => { disk = raw; });
+    const store = createRecoveryStore(() => disk, (snapshot) => { disk = snapshot.raw(); });
     store.update("a", { draft: "keep", timed: { at: 5000 } });
     store.update("b", { draft: "closed" });
     store.update("a", { scheduled: { targetTermId: "b", targetLabel: "Other agent" } });
@@ -82,7 +83,7 @@ describe("workspace crash recovery", () => {
 
   test("shutdown cleanup cannot erase the last live snapshot", () => {
     let disk: string | null = null;
-    const store = createRecoveryStore(() => disk, (raw) => { disk = raw; });
+    const store = createRecoveryStore(() => disk, (snapshot) => { disk = snapshot.raw(); });
     store.update("a", { draft: "recover me" });
     store.freeze();
     const saved = disk;
@@ -200,10 +201,45 @@ describe("workspace crash recovery", () => {
     expect(recoverySaveDelay(1_000_000_000)).toBe(RECOVERY_SAVE_MAX_INTERVAL_MS);
     // An explicit flush, as on shutdown, never waits for the timer.
     let disk = "";
-    const urgent = createRecoveryStore(() => null, (raw) => { disk = raw; }, () => () => {});
+    const urgent = createRecoveryStore(() => null, (snapshot) => { disk = snapshot.raw(); }, () => () => {});
     urgent.update("a", { draft: "now" });
     urgent.flush();
     expect(parseRecovery(disk).panes.a?.draft).toBe("now");
+  });
+
+  test("a checkpoint serializes and names only the panes that changed", () => {
+    const stored = JSON.stringify({ version: 1, savedAt: 5, panes: {
+      idle: { draft: "x".repeat(2_000) }, busy: { draft: "old" }, closing: { draft: "bye" },
+    } });
+    const snapshots: RecoverySnapshot[] = [];
+    const store = createRecoveryStore(() => stored, (snapshot) => { snapshots.push(snapshot); }, () => () => {});
+    store.get("busy");
+    const stringify = JSON.stringify;
+    const serialized: unknown[] = [];
+    JSON.stringify = ((value: unknown) => { serialized.push(value); return stringify(value); }) as typeof JSON.stringify;
+    try {
+      store.update("busy", { draft: "new" });
+      store.flush();
+      expect(snapshots[0].ids).toEqual(["idle", "busy", "closing"]);
+      expect(snapshots[0].changed).toEqual(["busy"]);
+      expect(stringify(parseRecovery(`{"version":1,"panes":{"busy":${snapshots[0].json("busy")}}}`).panes.busy.draft)).toBe('"new"');
+      // The untouched transcripts were never walked.
+      expect(serialized).toHaveLength(1);
+
+      store.remove("closing");
+      store.update("fresh", { draft: "hi" });
+      store.flush();
+      expect(snapshots[1].ids).toEqual(["idle", "busy", "fresh"]);
+      expect(snapshots[1].changed).toEqual(["fresh"]);
+      expect(snapshots[1].savedAt).toBeGreaterThan(snapshots[0].savedAt);
+    } finally { JSON.stringify = stringify; }
+    const whole = snapshots[1].raw();
+    expect(snapshots[1].size).toBeGreaterThanOrEqual(whole.length);
+    const panes = parseRecovery(whole).panes;
+    expect(Object.keys(panes)).toEqual(["idle", "busy", "fresh"]);
+    expect(panes.idle.draft).toBe("x".repeat(2_000));
+    expect(panes.busy.draft).toBe("new");
+    expect(panes.fresh.draft).toBe("hi");
   });
 
   test("invalid recovery data does not prevent startup", () => {

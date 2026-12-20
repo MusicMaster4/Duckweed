@@ -117,6 +117,139 @@ describe("ordered protocol writer", () => {
     writer.close();
   });
 
+  test("every write carries a larger ticket than the one before", async () => {
+    const tickets: number[] = [];
+    const writer = new ProtocolWriter(async (_message, ticket) => { tickets.push(ticket); }, () => {});
+    await Promise.all([writer.send(rpc(1)), writer.send(rpc(2)), writer.send(rpc(3))]);
+    expect(tickets).toHaveLength(3);
+    expect(tickets[1]).toBeGreaterThan(tickets[0]);
+    expect(tickets[2]).toBeGreaterThan(tickets[1]);
+    writer.close();
+  });
+
+  test("an overdue reply does not end the connection while the host cannot answer", async () => {
+    const blocked = deferred();
+    const failures: unknown[] = [];
+    const asked: number[] = [];
+    const writer = new ProtocolWriter(
+      () => blocked.promise,
+      (error) => failures.push(error),
+      10,
+      // A frozen host leaves this question unanswered as well.
+      (ticket) => { asked.push(ticket); return new Promise<boolean>(() => {}); },
+      10,
+    );
+    const first = writer.send(rpc(1));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked).size).toBe(1);
+    expect(failures).toEqual([]);
+    expect(writer.failure).toBeNull();
+    blocked.resolve();
+    await first;
+    writer.close();
+  });
+
+  test("a lost confirmation is probed again without replaying the message", async () => {
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    let stale!: (answer: boolean) => void;
+    const writer = new ProtocolWriter(
+      (message) => {
+        writes.push(message);
+        return writes.length === 1 ? new Promise<void>(() => {}) : Promise.resolve();
+      },
+      error => failures.push(error),
+      10,
+      async (_, __, probe) => {
+        if (probe === 1) return false;
+        if (probe === 2) return new Promise<boolean>(resolve => { stale = resolve; });
+        stale(false);
+        return true;
+      },
+      5,
+    );
+    await Promise.all([writer.send(rpc(1)), writer.send(rpc(2))]);
+    expect(writes).toEqual([rpc(1), rpc(2)]);
+    expect(failures).toEqual([]);
+    writer.close();
+  });
+
+  test("a write the host confirms is released although its reply never arrived", async () => {
+    const writes: unknown[] = [];
+    const failures: unknown[] = [];
+    const delivered = new Set<number>();
+    const writer = new ProtocolWriter(
+      (message, ticket) => {
+        writes.push(message);
+        delivered.add(ticket);
+        return writes.length === 1 ? new Promise<void>(() => {}) : Promise.resolve();
+      },
+      (error) => failures.push(error),
+      10,
+      async (ticket) => delivered.has(ticket),
+      10,
+    );
+    await Promise.all([writer.send(rpc(1)), writer.send(rpc(2))]);
+    expect(writes).toEqual([rpc(1), rpc(2)]);
+    expect(failures).toEqual([]);
+    writer.close();
+  });
+
+  test("a host that only runs the write after its stall keeps the connection", async () => {
+    const failures: unknown[] = [];
+    let checks = 0;
+    const writer = new ProtocolWriter(
+      () => new Promise<void>(() => {}),
+      (error) => failures.push(error),
+      10,
+      async () => ++checks > 1,
+      10,
+    );
+    await writer.send(rpc(1));
+    expect(checks).toBe(2);
+    expect(failures).toEqual([]);
+    writer.close();
+  });
+
+  test("the connection ends once a responsive host twice reports the write undelivered", async () => {
+    const failures: unknown[] = [];
+    let checks = 0;
+    const writer = new ProtocolWriter(
+      () => new Promise<void>(() => {}),
+      (error) => failures.push(error),
+      10,
+      async () => { checks += 1; return false; },
+      10,
+    );
+    const first = writer.send(rpc(1));
+    const second = writer.send(rpc(2));
+    await expect(first).rejects.toMatchObject({ code: "duckweed_send_timeout" });
+    await expect(second).rejects.toMatchObject({ code: "duckweed_send_timeout" });
+    expect(checks).toBe(2);
+    expect(failures).toHaveLength(1);
+  });
+
+  test("a failed delivery check is asked again instead of ending the connection", async () => {
+    const failures: unknown[] = [];
+    let checks = 0;
+    const writer = new ProtocolWriter(
+      () => new Promise<void>(() => {}),
+      (error) => failures.push(error),
+      10,
+      async () => {
+        checks += 1;
+        if (checks === 1) throw new Error("The host did not answer.");
+        return true;
+      },
+      10,
+    );
+    await writer.send(rpc(1));
+    expect(checks).toBe(2);
+    expect(failures).toEqual([]);
+    writer.close();
+  });
+
   test("closing rejects retained work and ignores a late native completion", async () => {
     const blocked = deferred();
     const writes: unknown[] = [];

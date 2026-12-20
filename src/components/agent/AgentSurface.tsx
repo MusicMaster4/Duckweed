@@ -520,6 +520,85 @@ export function AgentSurface({
     };
   }, [termId, hasSession]);
 
+  const composerTarget = useMemo(
+    () =>
+      composerSubagent
+        ? {
+            kind: "subagent" as const,
+            label: composerSubagent.label,
+            canMessage: canMessageFocused,
+          }
+        : undefined,
+    [canMessageFocused, composerSubagent],
+  );
+
+  const interrupt = useCallback(() => {
+    agents.interrupt(termId);
+  }, [termId]);
+
+  /**
+   * App-owned session commands never leave Duckweed. `/resume` opens stored
+   * history, while `/new` (and its short alias `/n`) relaunches the same agent
+   * with a blank provider-side conversation.
+   */
+  const submit = useCallback(
+    (
+      text: string,
+      images: AgentImageAttachment[],
+      delivery: "default" | "alternate" = "default",
+    ) => {
+      if (onBeforeSubmit?.(text, images, delivery) === true) return true;
+      if (composerSubagent) {
+        if (!canMessageFocused || !composerSubagent.threadId) return true;
+        void agents.promptSubagent(termId, composerSubagent.threadId, text);
+        return false;
+      }
+      if (images.length === 0) {
+        const trimmed = text.trim();
+        const resumeMatch = /^\/resume(?:\s+(.*))?$/i.exec(trimmed);
+        if (resumeMatch) {
+          setResumeQuery(resumeMatch[1]?.trim() ?? "");
+          return;
+        }
+        if (isNewChatCommand(trimmed)) {
+          pinnedRef.current = true;
+          userPausedRef.current = false;
+          setShowJumpToBottom(false);
+          void agents.newChat(termId).then((failure) => {
+            // A failed relaunch leaves no agent session to render. Return the
+            // pane to its shell instead of leaving the custom surface empty.
+            if (failure) onClose();
+          });
+          return;
+        }
+      }
+      pinnedRef.current = true;
+      userPausedRef.current = false;
+      setShowJumpToBottom(false);
+      return agents.submit(termId, text, images, delivery) === false;
+    },
+    [canMessageFocused, composerSubagent, onBeforeSubmit, onClose, termId],
+  );
+
+  const parentTimeline = useMemo(
+    () =>
+      session ? (
+        <AgentTimeline
+          session={session}
+          items={timelineItems}
+          termId={termId}
+          agent={session.agent}
+          status={session.loadingHistory ? "idle" : session.status}
+          started={session.started}
+          label={session.label}
+          mark={session.mark}
+          program={session.program}
+          cwd={session.cwd}
+        />
+      ) : null,
+    [session, termId, timelineItems],
+  );
+
   if (!session) return null;
 
   const { usage } = session;
@@ -566,47 +645,6 @@ export function AgentSurface({
     }).then((ok) => {
       if (ok) onClose();
     });
-  };
-
-  /**
-   * App-owned session commands never leave Duckweed. `/resume` opens stored
-   * history, while `/new` (and its short alias `/n`) relaunches the same agent
-   * with a blank provider-side conversation.
-   */
-  const submit = (
-    text: string,
-    images: AgentImageAttachment[],
-    delivery: "default" | "alternate" = "default",
-  ) => {
-    if (onBeforeSubmit?.(text, images, delivery) === true) return true;
-    if (composerSubagent) {
-      if (!canMessageFocused || !composerSubagent.threadId) return true;
-      void agents.promptSubagent(termId, composerSubagent.threadId, text);
-      return false;
-    }
-    if (images.length === 0) {
-      const trimmed = text.trim();
-      const resumeMatch = /^\/resume(?:\s+(.*))?$/i.exec(trimmed);
-      if (resumeMatch) {
-        setResumeQuery(resumeMatch[1]?.trim() ?? "");
-        return;
-      }
-      if (isNewChatCommand(trimmed)) {
-        pinnedRef.current = true;
-        userPausedRef.current = false;
-        setShowJumpToBottom(false);
-        void agents.newChat(termId).then((failure) => {
-          // A failed relaunch leaves no agent session to render. Return the
-          // pane to its shell instead of leaving the custom surface empty.
-          if (failure) onClose();
-        });
-        return;
-      }
-    }
-    pinnedRef.current = true;
-    userPausedRef.current = false;
-    setShowJumpToBottom(false);
-    return agents.submit(termId, text, images, delivery) === false;
   };
 
   const jumpToBottom = () => {
@@ -916,20 +954,7 @@ export function AgentSurface({
               agent={session.agent}
               parentLabel={session.label}
               parentWorking={session.status === "working"}
-              parent={
-                <AgentTimeline
-                  session={session}
-                  items={timelineItems}
-                  termId={termId}
-                  agent={session.agent}
-                  status={session.loadingHistory ? "idle" : session.status}
-                  started={session.started}
-                  label={session.label}
-                  mark={session.mark}
-                  program={session.program}
-                  cwd={session.cwd}
-                />
-              }
+              parent={parentTimeline}
               subagents={multiPaneSubagents}
               now={clockNow}
               activeId={activePaneId}
@@ -947,18 +972,7 @@ export function AgentSurface({
               onBack={leaveFocus}
             />
           ) : (
-            <AgentTimeline
-              session={session}
-              items={timelineItems}
-              termId={termId}
-              agent={session.agent}
-              status={session.loadingHistory ? "idle" : session.status}
-              started={session.started}
-              label={session.label}
-              mark={session.mark}
-              program={session.program}
-              cwd={session.cwd}
-            />
+            parentTimeline
           )}
 
           {visibleWorkflow && !multiPane && !focusedSubagent && (
@@ -1081,16 +1095,8 @@ export function AgentSurface({
               active={active && !session.permission && resumeQuery === null}
               inputRef={composerRef}
               onSubmit={submit}
-              onInterrupt={() => agents.interrupt(termId)}
-              target={
-                composerSubagent
-                  ? {
-                      kind: "subagent",
-                      label: composerSubagent.label,
-                      canMessage: canMessageFocused,
-                    }
-                  : undefined
-              }
+              onInterrupt={interrupt}
+              target={composerTarget}
             />
           </div>
         </div>

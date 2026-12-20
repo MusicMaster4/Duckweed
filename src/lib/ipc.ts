@@ -122,6 +122,8 @@ export interface MobileTerminalSnapshot {
   pinned?: boolean;
   /** Desktop Inbox membership, including its grace period after reading. */
   inbox?: boolean;
+  /** Inbox countdown in desktop ms. `until` is null while the desktop has the thread open. */
+  inboxReview?: { until: number | null; spanMs: number };
   /** The reply is ready but the agent is still waiting on a background process. */
   backgroundWait?: boolean;
   /** Raw PTY grid or the structured agent conversation surface. */
@@ -593,6 +595,7 @@ export const agentUnwatch = (id: string) => invoke<void>("agent_unwatch", { id }
 /** One line of an agent's headless protocol, or the notice that it ended. */
 export type AgentFrame =
   | { kind: "sequenced"; sequence: number; frame: AgentFrame }
+  | { kind: "batch"; frames: AgentFrame[] }
   | { kind: "stdout"; line: string }
   | { kind: "stderr"; line: string }
   | { kind: "automaticapproval"; permission_id: string; option_id: string }
@@ -685,6 +688,8 @@ export interface AgentHealth {
   code: number | null;
   /** The native side would have asked for a reconnect rather than an ending. */
   reconnect: boolean;
+  /** Highest write ticket that reached the agent, 0 before the first one. */
+  written: number;
 }
 
 /** Whether the agent process behind a pane still runs. Null when none is registered. */
@@ -695,12 +700,27 @@ export const agentProcHealth = (id: string) =>
 export const agentProcLiveIds = () =>
   invoke<string[]>("agent_proc_live_ids");
 
+/**
+ * Agent commands run off the native UI thread, where two calls made back to
+ * back can finish in either order. Where the last value must win, each call
+ * waits for the one before it.
+ */
+const lastCall = new Map<string, Promise<void>>();
+function inOrder(key: string, call: () => Promise<void>): Promise<void> {
+  const next = (lastCall.get(key) ?? Promise.resolve()).then(call);
+  const settled = next.catch(() => {});
+  lastCall.set(key, settled);
+  void settled.then(() => { if (lastCall.get(key) === settled) lastCall.delete(key); });
+  return next;
+}
+
 /** Global native policy also applies to agents launched after this call. */
 export const agentAutomaticApproval = (setting: number | "until-disabled" | null) =>
-  invoke<void>("agent_automatic_approval", { setting });
+  inOrder("approval", () => invoke<void>("agent_automatic_approval", { setting }));
 
-export const agentProcSend = (id: string, line: string) =>
-  invoke<void>("agent_proc_send", { id, line });
+/** `ticket` lets `agentProcHealth` confirm this write if its own reply goes missing. */
+export const agentProcSend = (id: string, line: string, ticket?: number) =>
+  invoke<void>("agent_proc_send", { id, line, ticket });
 
 /** End-of-input without killing the process. */
 export const agentProcCloseStdin = (id: string) =>

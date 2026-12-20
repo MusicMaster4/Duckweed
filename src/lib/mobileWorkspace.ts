@@ -1,7 +1,6 @@
 import type {
   MobileConversationSnapshot,
   MobileTerminalSnapshot,
-  MobileUsageQuotaSnapshot,
   MobileWorkspaceSnapshot,
 } from "./ipc";
 import type { AgentStatus } from "./agents/types";
@@ -9,15 +8,12 @@ import { agentModelMenu, type AgentModelCatalog } from "./agentModelMenu";
 import type { MobileSlashCommandSnapshot } from "./ipc";
 import type { AgentItem } from "./agents/types";
 import type { MobileAgentActivitySnapshot } from "./ipc";
-import type { Quota } from "./usage";
 
 // The relay accepts up to 320,000 base64url ciphertext characters. Keeping the
 // serialized workspace below this smaller budget leaves room for AES-GCM,
 // base64 expansion, and the relay request envelope.
 export const MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES = 220_000;
 export const MOBILE_WORKSPACE_CONVERSATION_BUDGET_BYTES = 180_000;
-
-const encoder = new TextEncoder();
 
 /** Share the actual provider choices with mobile, including guided arguments. */
 export function mobileSlashCommands(session: AgentModelCatalog | null | undefined): MobileSlashCommandSnapshot[] {
@@ -42,7 +38,26 @@ export function mobileSlashCommands(session: AgentModelCatalog | null | undefine
 }
 
 export function utf8ByteLength(value: string): number {
-  return encoder.encode(value).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /** UTF-8 width, including TextEncoder's replacement for unpaired surrogates. */
@@ -115,26 +130,14 @@ export interface MobileTerminalActivity {
   structuredStatus: AgentStatus | null;
 }
 
-/** Keep the phone payload focused on limits a provider actually reported. */
-export function mobileUsageLimits(quotas: readonly Quota[]): MobileUsageQuotaSnapshot[] {
-  return quotas
-    .filter((quota) => quota.source === "reported" && quota.limits.length > 0)
-    .map((quota) => ({
-      agent: quota.agent,
-      label: quota.label,
-      plan: quota.plan,
-      limits: quota.limits.map((limit) => ({
-        id: limit.id,
-        label: limit.label,
-        percent: Math.max(0, Math.min(100, limit.percent)),
-        resetsAt: limit.resets_at,
-        usageHoursLeft: limit.forecast?.usage_hours_left ?? null,
-        perHour: limit.forecast?.per_hour ?? null,
-        projectedPercent: limit.forecast?.projected_percent ?? null,
-        runsOutAt: limit.forecast?.runs_out_at ?? null,
-        basis: limit.forecast?.basis ?? null,
-      })),
-    }));
+/** Work backwards so a busy thread does not allocate its whole conversation every tick. */
+export function mobileRecentMessages(items: readonly AgentItem[], limit: number) {
+  const tail: Extract<AgentItem, { kind: "user" | "assistant" }>[] = [];
+  for (let i = items.length - 1; i >= 0 && tail.length < limit; i--) {
+    const item = items[i];
+    if (item.kind === "user" || item.kind === "assistant") tail.push(item);
+  }
+  return tail.reverse();
 }
 
 /** Rebuild the compact unified diff used when a provider sent before/after text. */
@@ -211,6 +214,29 @@ export function mobileInboxMembership(thread: {
 }
 
 /**
+ * The desktop sidebar's Inbox countdown for one thread. `until` is null while
+ * the thread is still open on the desktop, which keeps the pie full.
+ */
+export function mobileInboxReview(thread: {
+  inbox: boolean;
+  status: MobileTerminalSnapshot["status"];
+  backgroundWait: boolean;
+  unread: boolean;
+  reviewUntil: number | undefined;
+  spanMs: number;
+}): MobileTerminalSnapshot["inboxReview"] {
+  const { reviewUntil } = thread;
+  if (!thread.inbox || thread.unread || thread.status !== "idle" || thread.backgroundWait) return undefined;
+  if (reviewUntil === undefined || !(thread.spanMs > 0) || Number.isNaN(reviewUntil)) return undefined;
+  return { until: Number.isFinite(reviewUntil) ? reviewUntil : null, spanMs: thread.spanMs };
+}
+
+const mobileActivityCache = new WeakMap<
+  readonly AgentItem[],
+  Map<number, MobileAgentActivitySnapshot[]>
+>();
+
+/**
  * Flatten the provider's live transcript chrome into a compact phone-friendly
  * activity feed. Final assistant prose stays in `conversation`; this list is
  * only the step-by-step work that used to be visible on desktop alone.
@@ -219,8 +245,21 @@ export function mobileAgentActivity(
   items: readonly AgentItem[],
   limit = 20,
 ): MobileAgentActivitySnapshot[] {
+  const boundedLimit = Math.max(0, limit);
+  const cachedByLimit = mobileActivityCache.get(items);
+  const cached = cachedByLimit?.get(boundedLimit);
+  if (cached) return cached.slice();
+  if (!boundedLimit) return [];
   const activity: MobileAgentActivitySnapshot[] = [];
-  for (const item of items) {
+  // Older rows only matter if the latest plan is outside the preview.
+  let foundPlan = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (activity.length >= boundedLimit) {
+      if (foundPlan) break;
+      if (item.kind !== "plan") continue;
+      activity.pop();
+    }
     if (item.kind === "thinking") {
       const text = item.text.trim();
       if (text) {
@@ -257,6 +296,7 @@ export function mobileAgentActivity(
               : "done",
       });
     } else if (item.kind === "plan") {
+      foundPlan = true;
       const steps = item.steps.map((step) => ({
         text: truncateUtf8(step.text.trim(), 320),
         status: step.status,
@@ -277,24 +317,14 @@ export function mobileAgentActivity(
       });
     }
   }
-  const boundedLimit = Math.max(0, limit);
-  const bounded = activity.slice(-boundedLimit);
-  let latestPlan: MobileAgentActivitySnapshot | undefined;
-  for (let index = activity.length - 1; index >= 0; index -= 1) {
-    if (activity[index].kind === "plan") {
-      latestPlan = activity[index];
-      break;
-    }
+  const bounded = activity.reverse();
+  let map = cachedByLimit;
+  if (!map) {
+    map = new Map();
+    mobileActivityCache.set(items, map);
   }
-  if (
-    boundedLimit > 0 &&
-    latestPlan &&
-    !bounded.some((item) => item.id === latestPlan.id)
-  ) {
-    bounded.shift();
-    bounded.unshift(latestPlan);
-  }
-  return bounded;
+  map.set(boundedLimit, bounded);
+  return bounded.slice();
 }
 
 type ConversationRef = {
@@ -320,20 +350,10 @@ function terminalMetadataRefs(snapshot: MobileWorkspaceSnapshot): MobileTerminal
   return snapshot.projects.flatMap((project) => project.terminals);
 }
 
-function fitTextField(
-  serialized: string,
-  get: () => string | null,
-  set: (value: string) => void,
-  snapshot: MobileWorkspaceSnapshot,
-  budgetBytes: number,
-): string {
-  if (utf8ByteLength(serialized) <= budgetBytes) return serialized;
-  const value = get();
-  if (!value) return serialized;
-  const excess = utf8ByteLength(serialized) - budgetBytes;
-  const nextValue = truncateUtf8(value, Math.max(0, utf8ByteLength(value) - excess));
-  set(nextValue);
-  return JSON.stringify(snapshot);
+// Strings can expand when JSON escapes them. Account for the changed value
+// only, including its quotes. Never encode a large workspace once per message.
+function jsonBytes(value: unknown): number {
+  return utf8ByteLength(JSON.stringify(value));
 }
 
 /**
@@ -345,15 +365,14 @@ export function fitMobileWorkspaceSnapshot(
   snapshot: MobileWorkspaceSnapshot,
   budgetBytes = MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES,
 ): MobileWorkspaceSnapshot {
-  let serialized = JSON.stringify(snapshot);
-  let totalBytes = utf8ByteLength(serialized);
-  if (totalBytes <= budgetBytes) {
-    return snapshot;
-  }
+  let totalBytes = jsonBytes(snapshot);
+  if (totalBytes <= budgetBytes) return snapshot;
 
-  const remeasure = () => {
-    serialized = JSON.stringify(snapshot);
-    totalBytes = utf8ByteLength(serialized);
+  const fitText = (value: string | null | undefined, set: (text: string) => void) => {
+    if (!value || totalBytes <= budgetBytes) return;
+    const next = truncateUtf8(value, Math.max(0, utf8ByteLength(value) - (totalBytes - budgetBytes)));
+    totalBytes += jsonBytes(next) - jsonBytes(value);
+    set(next);
   };
 
   // Terminal output is a rolling tail and can be discarded from the front.
@@ -365,8 +384,13 @@ export function fitMobileWorkspaceSnapshot(
     const currentBytes = utf8ByteLength(output);
     const excess = totalBytes - budgetBytes;
     terminal.terminalOutput = truncateUtf8Tail(output, Math.max(0, currentBytes - excess));
-    if (!terminal.terminalOutput) delete terminal.terminalOutput;
-    remeasure();
+    totalBytes -= jsonBytes(output);
+    if (terminal.terminalOutput) {
+      totalBytes += jsonBytes(terminal.terminalOutput);
+    } else {
+      delete terminal.terminalOutput;
+      totalBytes -= ',"terminalOutput":'.length;
+    }
   }
 
   const terminals = terminalMetadataRefs(snapshot);
@@ -381,16 +405,15 @@ export function fitMobileWorkspaceSnapshot(
       if (totalBytes <= budgetBytes) break;
       if (terminal.experience?.focused) continue;
       if (terminal.activity.length > 0) {
-        totalBytes -= utf8ByteLength(JSON.stringify(terminal.activity));
+        totalBytes -= jsonBytes(terminal.activity) - 2; // [] remains
         terminal.activity = [];
       }
       if (totalBytes <= budgetBytes) break;
       while (terminal.commands.length > 3 && totalBytes > budgetBytes) {
         const popped = terminal.commands.pop();
-        if (popped) totalBytes -= utf8ByteLength(JSON.stringify(popped)) + 1;
+        if (popped) totalBytes -= jsonBytes(popped) + 1;
       }
     }
-    remeasure();
   }
 
   // Keep the selected model, even near the end of a large catalog.
@@ -404,10 +427,9 @@ export function fitMobileWorkspaceSnapshot(
       const current = models.findIndex(model => model.current);
       if (current >= minKeep) models.unshift(...models.splice(current, 1));
       while (models.length > minKeep && totalBytes > budgetBytes) {
-        totalBytes -= utf8ByteLength(JSON.stringify(models.pop())) + 1;
+        totalBytes -= jsonBytes(models.pop()) + 1;
       }
     }
-    remeasure();
   };
   trimModelOptions(80);
 
@@ -423,27 +445,26 @@ export function fitMobileWorkspaceSnapshot(
       while (experience.items.length > minKeep && totalBytes > budgetBytes) {
         const removed = experience.items.shift();
         if (removed) {
-          totalBytes -= utf8ByteLength(JSON.stringify(removed)) + 1;
-          if (typeof experience.startIndex === "number") experience.startIndex += 1;
+          totalBytes -= jsonBytes(removed) + 1;
+          if (typeof experience.startIndex === "number") {
+            const old = experience.startIndex++;
+            totalBytes += String(experience.startIndex).length - String(old).length;
+          }
         }
       }
-      if (totalBytes <= budgetBytes) remeasure();
     }
-    if (totalBytes > budgetBytes) remeasure();
   }
 
-  for (const ref of conversationRefs(snapshot)) {
-    if (totalBytes <= budgetBytes) break;
-    const currentBytes = utf8ByteLength(ref.message.text);
-    const excess = totalBytes - budgetBytes;
-    const nextText = truncateUtf8(ref.message.text, Math.max(0, currentBytes - excess));
-    ref.message.text = nextText;
-    if (!nextText) {
-      ref.terminal.conversation = ref.terminal.conversation.filter(
-        (message) => message !== ref.message,
-      );
+  const dropMessage = ({ terminal, message }: ConversationRef) => {
+    totalBytes -= jsonBytes(message) + Number(terminal.conversation.length > 1);
+    terminal.conversation = terminal.conversation.filter(item => item !== message);
+  };
+  if (totalBytes > budgetBytes) {
+    for (const ref of conversationRefs(snapshot)) {
+      if (totalBytes <= budgetBytes) break;
+      fitText(ref.message.text, text => { ref.message.text = text; });
+      if (!ref.message.text) dropMessage(ref);
     }
-    remeasure();
   }
 
   // Pending questions are part of the workspace envelope too. Preserve their
@@ -455,24 +476,11 @@ export function fitMobileWorkspaceSnapshot(
       if (!permission) continue;
       for (const question of permission.questions) {
         for (const option of question.options) {
-          serialized = fitTextField(
-            serialized,
-            () => option.preview,
-            (value) => { option.preview = value; },
-            snapshot,
-            budgetBytes,
-          );
-          serialized = fitTextField(
-            serialized,
-            () => option.description,
-            (value) => { option.description = value; },
-            snapshot,
-            budgetBytes,
-          );
+          fitText(option.preview, value => { option.preview = value; });
+          fitText(option.description, value => { option.description = value; });
         }
       }
     }
-    totalBytes = utf8ByteLength(serialized);
   }
 
   // Remaining agent activity and completion catalogs are reconstructable on the
@@ -484,13 +492,12 @@ export function fitMobileWorkspaceSnapshot(
       for (const terminal of byFocus) {
         if (terminal.activity.length > 0) {
           const removed = terminal.activity.shift();
-          if (removed) totalBytes -= utf8ByteLength(JSON.stringify(removed)) + 1;
+          if (removed) totalBytes -= jsonBytes(removed) + Number(terminal.activity.length > 0);
           changed = true;
         }
         if (totalBytes <= budgetBytes) break;
       }
     }
-    remeasure();
     changed = true;
     while (changed && totalBytes > budgetBytes) {
       changed = false;
@@ -498,13 +505,12 @@ export function fitMobileWorkspaceSnapshot(
         // /new, /model, and /effort were sorted to the front by the publisher.
         if (terminal.commands.length > 3) {
           const popped = terminal.commands.pop();
-          if (popped) totalBytes -= utf8ByteLength(JSON.stringify(popped)) + 1;
+          if (popped) totalBytes -= jsonBytes(popped) + 1;
           changed = true;
         }
         if (totalBytes <= budgetBytes) break;
       }
     }
-    remeasure();
   }
 
   trimModelOptions(1);
@@ -515,55 +521,21 @@ export function fitMobileWorkspaceSnapshot(
     for (const terminal of terminals) {
       const permission = terminal.permission;
       if (!permission) continue;
-      serialized = fitTextField(
-        serialized,
-        () => permission.detail,
-        (value) => { permission.detail = value; },
-        snapshot,
-        budgetBytes,
-      );
-      serialized = fitTextField(
-        serialized,
-        () => permission.command,
-        (value) => { permission.command = value; },
-        snapshot,
-        budgetBytes,
-      );
-      serialized = fitTextField(
-        serialized,
-        () => permission.title,
-        (value) => { permission.title = value; },
-        snapshot,
-        budgetBytes,
-      );
+      fitText(permission.detail, value => { permission.detail = value; });
+      fitText(permission.command, value => { permission.command = value; });
+      fitText(permission.title, value => { permission.title = value; });
       for (const question of permission.questions) {
-        serialized = fitTextField(
-          serialized,
-          () => question.question,
-          (value) => { question.question = value; },
-          snapshot,
-          budgetBytes,
-        );
-        serialized = fitTextField(
-          serialized,
-          () => question.header,
-          (value) => { question.header = value; },
-          snapshot,
-          budgetBytes,
-        );
+        fitText(question.question, value => { question.question = value; });
+        fitText(question.header, value => { question.header = value; });
       }
     }
-    totalBytes = utf8ByteLength(serialized);
   }
   // If unusually large project metadata remains, drop the oldest conversation
   // rows as a final safeguard. Normal snapshots fit in the first pass.
   if (totalBytes > budgetBytes) {
     for (const ref of conversationRefs(snapshot)) {
       if (totalBytes <= budgetBytes) break;
-      ref.terminal.conversation = ref.terminal.conversation.filter(
-        (message) => message !== ref.message,
-      );
-      remeasure();
+      dropMessage(ref);
     }
   }
 

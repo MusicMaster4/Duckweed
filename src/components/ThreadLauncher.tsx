@@ -7,6 +7,7 @@ import type { AgentId } from "../lib/agents/types";
 import { HANDOFFS, continuationPrompt, handoffContext, projectKey, promptTitle, type ThreadRequest, type ThreadStart } from "../lib/threads";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadIcon } from "./ThreadIcon";
+import { useBackdropDismiss } from "../lib/dialogBackdrop";
 
 const providers: AgentId[] = ["claude", "codex", "antigravity", "grok"];
 const historyProviders: AgentId[] = ["claude", "codex", "antigravity", "grok", "opencode", "cursor"];
@@ -59,6 +60,7 @@ export function ThreadLauncher({ request, projects, enabled, onStart, onClose }:
   ) : draft;
   const blocked = (id: AgentId) => !enabled[id] ? "Enable Custom Agent UI for " + AGENTS[id].label + " in Settings." :
     available?.size && !AGENTS[id].binaries.some(name => available.has(name)) ? AGENTS[id].label + " was not found on PATH." : "";
+  const backdrop = useBackdropDismiss(() => { if (!busy) onClose(); });
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -117,7 +119,7 @@ export function ThreadLauncher({ request, projects, enabled, onStart, onClose }:
   const folders = [...new Map([path, ...projects].filter(Boolean).map(folder => [projectKey(folder), folder])).values()];
   return (
     <dialog className="thread-dialog" ref={dialog} aria-labelledby="thread-heading"
-      onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
+      onCancel={e => { e.preventDefault(); if (!busy) onClose(); }} {...backdrop}>
       <div className="thread-dialog-head">
         <h2 id="thread-heading">{handoff ? "Hand off to another agent" : past ? "Resume a thread" : "Create a Git worktree"}</h2>
         <button className="thread-btn" disabled={busy} title="Close" aria-label="Close" onClick={onClose}><ThreadIcon name="close" /></button>

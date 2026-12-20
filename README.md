@@ -40,7 +40,7 @@ it.
 <a href="#screenshots">Screenshots</a> ·
 <a href="#workspace-tools">Workspace tools</a> ·
 <a href="#what-it-does">What it does</a> ·
-<a href="#agent-usage">Agent usage</a> ·
+<a href="#statistics">Statistics</a> ·
 <a href="#keyboard-shortcuts">Shortcuts</a> ·
 <a href="#building-from-source">Build from source</a> ·
 <a href="#contributing">Contributing</a>
@@ -283,8 +283,8 @@ and **Inbox** help you find work that needs attention across projects.
 
 Duckweed does not host your repository or wrap your coding tools in another
 service. It runs the shells and CLIs already installed on your computer. Prompts
-and settings are saved locally, and agent usage is calculated from the local
-session files those tools already keep.
+and settings stay on your device. Duckweed records daily thread counts and
+focused time locally.
 
 ## Try it in five minutes
 
@@ -447,7 +447,9 @@ activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
 Click **Agents** in the thread header (or **Agent map** in the subagent list)
-to see delegation and direct messages for that thread. Select a worker to read
+to see delegation and direct messages for that thread. The map reads top-down:
+the lead agent sits at the top and each worker sits below the agent that
+delegated to it. Click outside the map to close it. Select a worker to read
 its exchanges, open **Transcript**, or use **Open in thread** to focus it in the
 conversation with the agent list beside it. Select a line
 to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
@@ -524,48 +526,30 @@ Supported custom interfaces currently include:
 - Grok CLI
 - OpenCode
 
-The longer list in [Agent usage](#agent-usage) includes tools whose local
-transcripts Duckweed can measure even when they do not have a custom agent
-interface. Usage scanning support does not imply custom-interface support.
-
 Choose which agents use **Custom Agent UI** in **Settings → Agents**, or toggle
 an individual agent from the command palette. Disabled agents open in their
 original terminal interface on new launches. Existing sessions keep their
 current interface and continue running until you exit them.
 
-## Agent usage
+## Statistics
 
-Open **Settings → Usage** to compare token use and estimated cost over the last
-7, 14, 30, or 90 days. Duckweed groups the numbers by day, model, and agent, and
-keeps exact values available in a table.
+Open **Settings > Statistics** to compare threads opened and focused time over
+7, 14, or 30 days. Select a date to see both values. Switch the model list to
+**Open now** to include sleeping threads and see their current models.
 
-Current local-session support includes:
-
-- Claude Code, Codex CLI, Gemini CLI, OpenCode, and Grok CLI
-- Factory Droid, Kilo Code, Kimi CLI, Antigravity CLI, and Pi Coding Agent
-
-The scanner reads the transcripts these tools already store on your machine. It
-does not upload their contents. The first scan builds a local index; later scans
-only revisit files that changed and resume append-only JSONL logs from their
-last complete line.
-
-Cost figures are estimates based on published per-token prices unless a provider
-records an actual cost in the transcript. Unknown models still appear with their
-tokens counted and their cost marked as unpriced.
-
-Quota cards use provider information only when it is available locally. Claude
-can query the official usage endpoint with Claude Code's existing OAuth session;
-Codex and Grok use the latest quota snapshots saved by their CLIs. Duckweed does
-not invent limits for agents that do not expose them.
+Each new or resumed project thread counts once under its first reported model.
+Restoring an existing workspace or changing tabs does not add another opening.
+Focused time excludes hidden windows, lockouts and long timer gaps during sleep.
+Counters start with this version and stay in the local workspace for 30 days.
+Statistics never scan old conversations or query provider quotas.
 
 ## Local data and public sharing
 
-Duckweed stores workspace state and usage indexes locally. Background
+Duckweed stores workspace state and statistics locally. Background
 indexing can send filtered project metadata to your agent provider. Optional
 semantic search sends descriptions and queries to OpenRouter. Pairing a phone
 syncs encrypted workspace metadata and conversation history through the relay.
-Provider CLIs can contact their own services, and Claude quota cards can
-query Claude's official usage endpoint with the local Claude Code session.
+Provider CLIs can contact their own services.
 
 The Processes tool's **Share publicly** action creates a temporary HTTPS address
 through an outbound SSH tunnel when OpenSSH is installed. Duckweed falls back
@@ -670,7 +654,7 @@ src-tauri/src/
 ├── process_tree.rs        thread process inspection
 ├── fs.rs                  project file browsing
 ├── shell_integration.rs   Windows Explorer context-menu entries
-└── usage/                 local agent transcript and quota readers
+└── recovery_store.rs      incremental workspace recovery
 ```
 
 The PTY stream is transported as base64 and decoded incrementally, which keeps
@@ -713,7 +697,7 @@ The Android companion and encrypted notification relay live in `android/` and
 ## Current scope
 
 Duckweed is an active project. Projects, threads, real shells, custom coding
-agent interfaces, search, Git diffs, local usage analytics, workspace tools
+agent interfaces, search, Git diffs, local statistics, workspace tools
 (files, saved presets, prompt templates, checklists, statistics, ports, power
 watch), completion signals, Explorer integration, updates, and workspace
 persistence are implemented.
