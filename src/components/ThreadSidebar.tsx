@@ -12,6 +12,7 @@ import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadFollowUp, canFollowUp } from "./ThreadFollowUp";
 import { ProjectActions, type ProjectControls } from "./ProjectActions";
 import { ThreadIcon } from "./ThreadIcon";
+import { settleThread } from "../lib/settleThread";
 import "./ThreadSidebar.css";
 
 interface Props extends ThreadSource {
@@ -134,6 +135,9 @@ function useInboxMotion(list: { current: HTMLDivElement | null }, terms: string[
     const before = last.current;
     last.current = positions;
     if (!before) return;
+    // A settled row already closed its own gap, so its neighbors are where
+    // they belong even though the positions saved before the settle disagree.
+    for (const el of before.keys()) if (!el.isConnected && "settling" in el.dataset) return;
     for (const [el, y] of positions) {
       const old = before.get(el);
       if (old === y) continue;
@@ -324,7 +328,8 @@ export function ThreadSidebar(props: Props) {
                     </button>
                     <div className="thread-row-actions">
                       {settle && <button className="thread-btn" title="Settle: mark as read and remove from the Inbox"
-                        aria-label={"Settle " + row.title} onClick={() => props.onSettle(row.term)}><ThreadIcon name="check" /></button>}
+                        aria-label={"Settle " + row.title} onClick={event => settleThread(event.currentTarget, filter === "Inbox", () => props.onSettle(row.term))}>
+                        <ThreadIcon name="check" /></button>}
                       {filter === "Inbox"
                         ? reviewable && !row.unread && <button className="thread-btn" title="Mark as unread"
                           aria-label={"Mark " + row.title + " as unread"} onClick={() => props.onMarkUnread(row.term)}>

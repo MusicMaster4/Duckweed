@@ -71,7 +71,7 @@ export interface Persisted {
   inboxReviewMinutes: number;
   /** Show threads waiting on background work in the Inbox instead of Running. */
   backgroundWaitInInbox: boolean;
-  /** Close threads where nothing was ever sent after `unusedThreadDays` idle days. */
+  /** Close idle threads after `unusedThreadDays` days without use. */
   closeUnusedThreads: boolean;
   unusedThreadDays: number;
   /** Suspend idle background agent threads that are not running or in Inbox. */

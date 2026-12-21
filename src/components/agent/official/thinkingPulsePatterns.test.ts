@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { CHOREOGRAPHIES } from "./thinkingChoreography/catalog";
 import {
   THINKING_PULSE_PATTERNS,
   thinkingPulsePatternFor,
@@ -15,18 +16,18 @@ describe("thinking pulse patterns", () => {
       rotatedSuffix.test(pattern.id),
     );
 
-    expect(originals).toHaveLength(613);
-    expect(rotations).toHaveLength(1713);
-    expect(THINKING_PULSE_PATTERNS).toHaveLength(2326);
+    expect(originals).toHaveLength(713);
+    expect(rotations).toHaveLength(2013);
+    expect(THINKING_PULSE_PATTERNS).toHaveLength(2726);
     expect(
       rotations.filter((pattern) => pattern.id.endsWith("-rotated-90")),
-    ).toHaveLength(587);
+    ).toHaveLength(687);
     expect(
       rotations.filter((pattern) => pattern.id.endsWith("-rotated-180")),
-    ).toHaveLength(563);
+    ).toHaveLength(663);
     expect(
       rotations.filter((pattern) => pattern.id.endsWith("-rotated-270")),
-    ).toHaveLength(563);
+    ).toHaveLength(663);
 
     const rotateClockwise = (steps: readonly number[]) =>
       steps.map((_, target) => {
@@ -71,7 +72,7 @@ describe("thinking pulse patterns", () => {
         steps = rotateClockwise(steps);
       }
 
-      expect(rotation).toEqual({ ...original, id: rotation.id, steps });
+      expect(rotation).toEqual({ ...original, id: rotation.id, steps, turn: angle });
     }
   });
 
@@ -418,118 +419,163 @@ describe("thinking pulse patterns", () => {
     }
   });
 
-  /**
-   * The sixth bank is the still one: its cells light and go dark where they
-   * are. A transform in any of its keyframes would put the grid back in
-   * motion, so guard the stylesheet as well as the pool.
-   */
-  test("the sixth bank's motions never move a cell", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
+  test("includes the tenth 50 matrix formation profiles", () => {
+    const formations = [
+      "storm-eye",
+      "trade-wind",
+      "jet-stream",
+      "cloud-burst",
+      "fork-lightning",
+      "rain-shadow",
+      "monsoon-turn",
+      "aurora-veil",
+      "crosswind",
+      "doldrums",
+    ];
+    const profiles = ["inhaling", "exhaling", "swirling", "beating", "ricocheting"];
+    const ids = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.id));
 
-    for (const motion of ["lamp", "wink", "ember", "morse", "fade"]) {
-      const block = css.match(
-        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
+    for (const formation of formations) {
+      for (const profile of profiles) {
+        expect(ids.has(`${formation}-${profile}`)).toBe(true);
+      }
+    }
+  });
+
+  test("every tenth bank formation gives three distinct rotations", () => {
+    const formations = [
+      "storm-eye",
+      "trade-wind",
+      "jet-stream",
+      "cloud-burst",
+      "fork-lightning",
+      "rain-shadow",
+      "monsoon-turn",
+      "aurora-veil",
+      "crosswind",
+      "doldrums",
+    ];
+
+    for (const formation of formations) {
+      const family = THINKING_PULSE_PATTERNS.filter((pattern) =>
+        pattern.id.startsWith(`${formation}-`),
       );
-      expect(block).not.toBeNull();
-      expect(block![0]).not.toContain("transform");
+      /* Five profiles, each with an original and three rotations. */
+      expect(family).toHaveLength(20);
+      expect(new Set(family.map((pattern) => JSON.stringify(pattern.steps))).size).toBe(4);
+      for (const pattern of family) {
+        expect([...pattern.steps].sort((a, b) => a - b)).toEqual([
+          0, 1, 2, 3, 4, 5, 6, 7, 8,
+        ]);
+      }
+    }
+  });
+
+  test("includes the eleventh 50 matrix formation profiles", () => {
+    const formations = [
+      "downbeat",
+      "syncopation",
+      "arpeggio",
+      "glissando",
+      "fermata",
+      "staccato",
+      "crescendo",
+      "counterpoint",
+      "rubato",
+      "coda",
+    ];
+    const profiles = ["pinching", "squeezing", "shearing", "leaning", "rocking"];
+    const ids = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.id));
+
+    for (const formation of formations) {
+      for (const profile of profiles) {
+        expect(ids.has(`${formation}-${profile}`)).toBe(true);
+      }
+    }
+  });
+
+  test("every eleventh bank formation gives three distinct rotations", () => {
+    const formations = [
+      "downbeat",
+      "syncopation",
+      "arpeggio",
+      "glissando",
+      "fermata",
+      "staccato",
+      "crescendo",
+      "counterpoint",
+      "rubato",
+      "coda",
+    ];
+
+    for (const formation of formations) {
+      const family = THINKING_PULSE_PATTERNS.filter((pattern) =>
+        pattern.id.startsWith(`${formation}-`),
+      );
+      /* Five profiles, each with an original and three rotations. */
+      expect(family).toHaveLength(20);
+      expect(new Set(family.map((pattern) => JSON.stringify(pattern.steps))).size).toBe(4);
+      for (const pattern of family) {
+        expect([...pattern.steps].sort((a, b) => a - b)).toEqual([
+          0, 1, 2, 3, 4, 5, 6, 7, 8,
+        ]);
+      }
     }
   });
 
   /**
-   * Every matrix uses the same 2.5px cell as the original catalog. A motion
-   * that overrides --pulse-cell, or that scales a cell past the original
-   * band, reads as a grid of larger or smaller squares than the pane next
-   * to it.
+   * A motion is a light envelope and nothing else. Where a dot sits, and how
+   * large it reads, belong to its choreography; a transform or a size in a
+   * motion keyframe would fight the movement and bring back matrices whose
+   * dots look larger or smaller than the pane next to them.
    */
-  test("every matrix uses the original catalog cell size", async () => {
+  test("no motion moves or resizes a dot", async () => {
+    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
+    const motions = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.motion));
+    const offenders: string[] = [];
+
+    for (const motion of motions) {
+      const block = css.match(
+        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
+      )![0];
+
+      if (/transform|translate|scale|zoom|width|height|--pulse/.test(block)) {
+        offenders.push(motion);
+      }
+      expect(block).toContain("opacity");
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  /**
+   * Every dot is the same 2.2px circle in every indicator. The mover carries
+   * the size; the lit dot fills it.
+   */
+  test("every indicator uses one dot size", async () => {
     const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
 
     expect(css).toMatch(
-      /\.agent-activity-pulse > span\s*\{[^}]*width: var\(--pulse-cell, 2\.5px\)/,
+      /\.agent-activity-pulse > span\s*\{[^}]*width: 2\.2px;[^}]*height: 2\.2px;/,
     );
     expect(css).toMatch(
-      /\.agent-activity-pulse > span\s*\{[^}]*height: var\(--pulse-cell, 2\.5px\)/,
+      /\.agent-activity-pulse > span > span\s*\{[^}]*inset: 0;[^}]*border-radius: 50%;/,
     );
+    expect(css).not.toContain("--pulse-cell");
 
+    // No per-motion rule may size the dot differently.
     const overrides = [
       ...css.matchAll(
-        /\.agent-activity-pulse\[data-motion="([^"]+)"\][^{]*\{([^}]*)\}/g,
+        /\.agent-activity-pulse[^{]*\[data-motion="([^"]+)"\][^{]*\{([^}]*)\}/g,
       ),
     ];
+    expect(overrides.length).toBeGreaterThan(0);
     for (const [, motion, body] of overrides) {
-      const cell = body.match(/--pulse-cell:\s*([\d.]+)px/);
-      if (cell) {
-        expect({ motion, cell: Number(cell[1]) }).toEqual({
-          motion,
-          cell: 2.5,
-        });
-      }
-    }
-  });
-
-  /**
-   * The original motions (chase through settle) stay inside 0.62 to 1.14.
-   * Newer banks must match that band so a matrix does not read as a grid of
-   * smaller or larger squares than the one next to it.
-   */
-  test("no motion scales a cell outside the original catalog size band", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
-    const motions = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.motion));
-    const outliers: string[] = [];
-
-    for (const motion of motions) {
-      const block = css.match(
-        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
-      )![0];
-
-      for (const [, args] of block.matchAll(/scale\(([^)]*)\)/g)) {
-        const axes = args.split(",").map((axis) => Number(axis));
-        for (const axis of axes) {
-          if (axis < 0.62 || axis > 1.14) {
-            outliers.push(`${motion} (${axis})`);
-          }
-        }
-      }
-    }
-
-    expect(outliers).toEqual([]);
-  });
-
-  /**
-   * A cell reads at whatever size it holds when it is brightest, so a motion
-   * whose lit frame scales under 1 renders a matrix of visibly smaller dots
-   * than the pane next to it. Full size is the floor; growing past it is fine
-   * so long as it stays inside the original catalog band.
-   */
-  test("no motion lights a cell below its resting size", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
-    const motions = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.motion));
-    const undersized: string[] = [];
-
-    for (const motion of motions) {
-      const block = css.match(
-        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
-      )![0];
-      const frames = [...block.matchAll(/\{([^}]*)\}/g)].map((frame) => {
-        /* No scale in the frame means the cell sits at its resting size. Two
-           axes are read as the size of the shape they draw, which the shape
-           guard below keeps uniform anyway. */
-        const axes = (frame[1]!.match(/scale\(([\d.,\s]+)\)/)?.[1] ?? "1")
-          .split(",")
-          .map((axis) => Number(axis));
-        return {
-          opacity: Number(frame[1]!.match(/opacity:\s*([\d.]+)/)?.[1] ?? 1),
-          scale: Math.sqrt(axes[0]! * (axes[1] ?? axes[0]!)),
-        };
+      expect({ motion, sized: /width|height|inset|scale/.test(body!) }).toEqual({
+        motion,
+        sized: false,
       });
-      const brightest = frames.reduce((peak, frame) =>
-        frame.opacity > peak.opacity ? frame : peak,
-      );
-
-      if (brightest.scale < 1) undersized.push(`${motion} (${brightest.scale})`);
     }
-
-    expect(undersized).toEqual([]);
   });
 
   /**
@@ -685,6 +731,36 @@ describe("thinking pulse patterns", () => {
           "hedge-clip",
         ],
       },
+      {
+        motions: new Set(["inhale", "exhale", "vortex", "heartbeat", "ricochet"]),
+        formations: [
+          "storm-eye",
+          "trade-wind",
+          "jet-stream",
+          "cloud-burst",
+          "fork-lightning",
+          "rain-shadow",
+          "monsoon-turn",
+          "aurora-veil",
+          "crosswind",
+          "doldrums",
+        ],
+      },
+      {
+        motions: new Set(["pinch", "squeeze", "shear", "lean", "rock"]),
+        formations: [
+          "downbeat",
+          "syncopation",
+          "arpeggio",
+          "glissando",
+          "fermata",
+          "staccato",
+          "crescendo",
+          "counterpoint",
+          "rubato",
+          "coda",
+        ],
+      },
     ];
 
     for (const bank of banks) {
@@ -777,6 +853,16 @@ describe("thinking pulse patterns", () => {
         "waft",
         "ratchet",
         "drip",
+        "inhale",
+        "exhale",
+        "vortex",
+        "heartbeat",
+        "ricochet",
+        "pinch",
+        "squeeze",
+        "shear",
+        "lean",
+        "rock",
       ]),
     );
   });
@@ -787,6 +873,35 @@ describe("thinking pulse patterns", () => {
       for (let cell = 0; cell < 9; cell += 1) {
         expect(pattern.steps[cell]! >= 0).toBe(pattern.steps[8 - cell]! >= 0);
       }
+    }
+  });
+
+  /**
+   * Each authored pattern has a movement nobody else has. Its quarter-turns
+   * reuse that movement, turned by the same angle as their lighting.
+   */
+  test("every authored pattern has a movement of its own", () => {
+    const known = new Set(CHOREOGRAPHIES.map((entry) => entry.id));
+    const rotatedSuffix = /-rotated-(90|180|270)$/;
+    const originals = THINKING_PULSE_PATTERNS.filter(
+      (pattern) => !rotatedSuffix.test(pattern.id),
+    );
+
+    expect(new Set(originals.map((pattern) => pattern.choreography)).size).toBe(
+      originals.length,
+    );
+
+    const byId = new Map(originals.map((pattern) => [pattern.id, pattern]));
+    for (const pattern of THINKING_PULSE_PATTERNS) {
+      expect(known.has(pattern.choreography)).toBe(true);
+      const match = pattern.id.match(rotatedSuffix);
+      if (!match) {
+        expect(pattern.turn).toBe(0);
+        continue;
+      }
+      const source = byId.get(pattern.id.replace(rotatedSuffix, ""))!;
+      expect(pattern.turn).toBe(Number(match[1]) as 90 | 180 | 270);
+      expect(pattern.choreography).toBe(source.choreography);
     }
   });
 

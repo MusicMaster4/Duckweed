@@ -5,8 +5,8 @@ import { AgentAsciiLoader } from "./AgentAsciiLoader";
 import { ASCII_ANIMATIONS } from "./ascii/animations";
 
 describe("agent startup animation", () => {
-  test("includes the eleventh 50-scene collection with distinct motion signatures", () => {
-    expect(ASCII_ANIMATIONS).toHaveLength(583);
+  test("includes the twelfth 50-scene collection with distinct motion signatures", () => {
+    expect(ASCII_ANIMATIONS).toHaveLength(633);
 
     const signatures = ASCII_ANIMATIONS.map((create) => {
       const paint = create();

@@ -8,6 +8,8 @@ export interface StatisticsDay {
   date: string;
   focusedMs: number;
   models: Record<string, number>;
+  turnsByModel: Record<string, number>;
+  focusByHour: number[];
 }
 
 function calendarDate(now: Date, offset: number) {
@@ -15,7 +17,23 @@ function calendarDate(now: Date, offset: number) {
 }
 
 function emptyDay(date: string): StatisticsDay {
-  return { date, focusedMs: 0, models: Object.create(null) };
+  return {
+    date, focusedMs: 0, models: Object.create(null), turnsByModel: Object.create(null),
+    focusByHour: Array(24).fill(0),
+  };
+}
+
+function restoreCounts(target: Record<string, number>, source: unknown) {
+  if (!source || typeof source !== "object" || Array.isArray(source)) return;
+  for (const [model, count] of Object.entries(source)) {
+    if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+      target[modelKey(model)] = count;
+    }
+  }
+}
+
+function total(counts: Record<string, number>) {
+  return Object.values(counts).reduce((n, value) => n + value, 0);
 }
 
 export function modelKey(model?: string | null) {
@@ -49,8 +67,15 @@ export function createStatistics(raw: string | null, today = new Date()) {
         if (typeof row?.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) continue;
         const day = emptyDay(row.date);
         if (Number.isSafeInteger(row.focusedMs) && row.focusedMs >= 0) day.focusedMs = row.focusedMs;
-        for (const [model, count] of Object.entries(row.models ?? {})) {
-          if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) day.models[modelKey(model)] = count;
+        restoreCounts(day.models, row.models);
+        restoreCounts(day.turnsByModel, row.turnsByModel);
+        // Older snapshots only have a daily total. Never guess their hours.
+        if (Array.isArray(row.focusByHour) && row.focusByHour.length === 24) {
+          const hours = row.focusByHour;
+          if (hours.every((ms: number) => Number.isSafeInteger(ms) && ms >= 0) &&
+              hours.reduce((sum: number, ms: number) => sum + ms, 0) <= day.focusedMs) {
+            day.focusByHour = hours;
+          }
         }
         days.set(day.date, day);
       }
@@ -71,13 +96,25 @@ export function createStatistics(raw: string | null, today = new Date()) {
     dirty = true;
     return day;
   }
+  function addFocus(date: Date, elapsed: number) {
+    if (!elapsed) return;
+    const day = getDay(date);
+    day.focusedMs += elapsed;
+    day.focusByHour[date.getHours()] += elapsed;
+  }
   return {
     focus(start: number, end: number) {
       if (end <= start || end - start > 5_000) return;
+      // One existing focus sample can cross at most one local hour boundary.
       const now = new Date(end);
-      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      if (start < midnight) getDay(new Date(start)).focusedMs += midnight - start;
-      getDay(now).focusedMs += end - Math.max(start, midnight);
+      const hourStart = end - now.getMinutes() * 60_000 - now.getSeconds() * 1000 - now.getMilliseconds();
+      if (start < hourStart) addFocus(new Date(start), hourStart - start);
+      addFocus(now, end - Math.max(start, hourStart));
+    },
+    turn(model?: string | null, now = new Date()) {
+      const counts = getDay(now).turnsByModel;
+      const name = modelKey(model);
+      counts[name] = (counts[name] ?? 0) + 1;
     },
     opened(id: string, model?: string | null, now = new Date()) {
       const day = getDay(now);
@@ -106,7 +143,7 @@ export function createStatistics(raw: string | null, today = new Date()) {
       return Array.from({ length: count }, (_, index) => {
         const date = calendarDate(now, index + 1 - count);
         const day = days.get(date) ?? emptyDay(date);
-        return { ...day, threads: Object.values(day.models).reduce((n, value) => n + value, 0) };
+        return { ...day, threads: total(day.models), turns: total(day.turnsByModel) };
       });
     },
     checkpoint() {
