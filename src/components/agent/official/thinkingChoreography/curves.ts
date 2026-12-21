@@ -137,51 +137,22 @@ const string = family<StringKind>(
         at: (u) => {
           let y = 0;
           if (kind === "fundamental" || kind === "second" || kind === "third") {
-            // Loose ends, so every bead moves even in the fundamental.
-            y = 6.2 * Math.cos(mode * Math.PI * along) * Math.cos(TAU * u);
+            // Loose ends and an offset shape: no bead sits on a node and stands still.
+            y = 6.2 * Math.cos(mode * Math.PI * along + 0.45) * Math.cos(TAU * u);
           } else if (kind === "travelling") y = 5.8 * Math.sin(TAU * (along - u));
           else if (kind === "travelling-short") y = 5.2 * Math.sin(TAU * (2 * along - u));
           else if (kind === "pulse") {
             const centre = 0.5 + 0.5 * tri(u);
             y = -6.2 * Math.exp(-(((along - centre) / 0.17) ** 2)) + 2.2;
           } else if (kind === "whip") y = 6.2 * along * Math.sin(TAU * (1.2 * along - u));
-          else y = 3.1 * (Math.sin(TAU * (along - u)) + Math.sin(TAU * (2 * along + u)));
+          else {
+            y = 5.8 * Math.sin(TAU * (1.5 * along - u)) * (0.6 + 0.4 * Math.sin(TAU * (along + u)));
+          }
           return { x: lane(i), y: C + y };
         },
       };
     }),
   }),
-);
-
-/* -- Cradle: Newton's cradle hung from a rail ----------------------------- */
-
-const cradle = family<{ swinging: number }>(
-  "cradle",
-  false,
-  [
-    ["single", { swinging: 1 }],
-    ["pair", { swinging: 2 }],
-    ["triple", { swinging: 3 }],
-  ],
-  ({ swinging }) => {
-    const pivotY = 3.4;
-    const length = 6.4;
-    const reach = 0.42;
-    const dots = Array.from({ length: 5 }, (_, j): Dot => ({
-      cell: j,
-      at: (u) => {
-        const left = j < swinging;
-        const right = j >= 5 - swinging;
-        let a = 0;
-        if (left && u < 0.5) a = -reach * Math.sin(TAU * u);
-        if (right && u >= 0.5) a = reach * Math.sin(TAU * (u - 0.5));
-        const x = C + (j - 2) * 2.5;
-        return { x: x + length * Math.sin(a), y: pivotY + length * Math.cos(a) };
-      },
-    }));
-    [5.25, 7.75, 10.25, 12.75].forEach((x, k) => dots.push(still(5 + k, x, pivotY)));
-    return { loopMs: 2100, samples: 96, dots };
-  },
 );
 
 /* -- Weave: two combs passing through each other -------------------------- */
@@ -228,47 +199,6 @@ const weave = family<WeaveKind>(
   }),
 );
 
-/* -- Slinky: a chain that compresses, sloshes and leaps ------------------- */
-
-type SlinkyKind = "compress" | "slosh" | "leap";
-
-const slinky = family<SlinkyKind>(
-  "slinky",
-  false,
-  [
-    ["compress", "compress"],
-    ["slosh", "slosh"],
-    ["leap", "leap"],
-  ],
-  (kind) => ({
-    loopMs: kind === "leap" ? 5600 : 2800,
-    samples: kind === "leap" ? 280 : 96,
-    dots: Array.from({ length: 9 }, (_, i): Dot => ({
-      cell: i,
-      at: (u) => {
-        if (kind === "compress") {
-          return { x: 3 + 1.5 * i + 1.4 * Math.sin(TAU * (u - i / 9)), y: C };
-        }
-        if (kind === "slosh") {
-          const swing = Math.sin(TAU * u);
-          return { x: C + 3.2 * swing + (i - 4) * (1.5 - 0.7 * swing * swing), y: C };
-        }
-        // One by one the dots arc from a stack on the left to one on the right.
-        const leftY = 15.5 - 1.55 * i;
-        const rightY = 15.5 - 1.55 * (8 - i);
-        const out = easeIO((u - (8 - i) * 0.045) / 0.13);
-        const back = easeIO((u - 0.5 - i * 0.045) / 0.13);
-        const t = out - back;
-        const y = leftY + (rightY - leftY) * t;
-        return {
-          x: 3.4 + 11.2 * t,
-          y: Math.max(1.6, y - 6.5 * Math.sin(Math.PI * t) * (0.4 + (0.6 * Math.min(leftY, rightY)) / 15.5)),
-        };
-      },
-    })),
-  }),
-);
-
 /* -- Lissajous: the figure eight and its relatives ------------------------ */
 
 const lissajous = family<readonly [a: number, b: number, shift: number, ax: number, ay: number]>(
@@ -282,7 +212,7 @@ const lissajous = family<readonly [a: number, b: number, shift: number, ax: numb
     ["lattice", [3, 4, Math.PI / 2, 7.2, 7.2]],
     ["weave", [3, 5, Math.PI / 2, 7.2, 7.2]],
     ["mesh", [5, 4, Math.PI / 2, 7.2, 7.2]],
-    ["zed", [1, 3, 0, 7, 7.2]],
+    ["zed", [1, 3, 0.6, 7, 7.2]],
     ["knot", [2, 3, Math.PI / 4, 7.2, 7.2]],
     ["comb", [1, 4, Math.PI / 2, 7.2, 7]],
   ],
@@ -339,7 +269,7 @@ const spirograph = family<readonly [lobes: number, reach: number]>(
   "spirograph",
   true,
   [
-    ["rounded-triangle", [-2, 0.5]],
+    ["rounded-triangle", [-2, 0.36]],
     ["rounded-square", [-3, 0.35]],
     ["rounded-pentagon", [-4, 0.25]],
     ["limacon", [2, 0.5]],
@@ -348,7 +278,7 @@ const spirograph = family<readonly [lobes: number, reach: number]>(
     ["triple-loop", [4, 0.4]],
     ["rounded-hexagon", [-5, 0.2]],
     ["looped-limacon", [2, 1.4]],
-    ["looped-star", [-4, 1.5]],
+    ["looped-star", [-4, 1.25]],
     ["looped-triangle", [-2, 1.6]],
     ["looped-square", [-3, 1.5]],
     ["quad-loop", [5, 0.45]],
@@ -387,7 +317,7 @@ const OUTLINES: ReadonlyArray<readonly [string, () => (p: number) => Vec2]> = [
   ["diamond", () => polyPath(polygon(4, 7.4))],
   ["pentagon", () => polyPath(polygon(5, 7.4))],
   ["hexagon", () => polyPath(polygon(6, 7.4))],
-  ["pentagram", () => polyPath(polygon(5, 7.4, { skip: 2 }))],
+  ["kite", () => polyPath([[9, 1.6], [15.2, 6.8], [9, 16.4], [2.8, 6.8]])],
   ["star", () => polyPath(polygon(5, 7.5, { inner: 3.3 }))],
   [
     "plus",
@@ -419,8 +349,10 @@ const outline = family<{ path: () => (p: number) => Vec2; stepped: boolean }>(
       dots: Array.from({ length: 9 }, (_, i): Dot => ({
         cell: i,
         at: (u) => {
+          // Stepping dots move one after another, a ripple running round the shape.
+          const v = u * 9 - i * 0.11;
           const p = stepped
-            ? (i + Math.floor(u * 9) + easeIO(frac(u * 9) / 0.6)) / 9
+            ? (i + Math.floor(v) + easeIO(frac(v) / 0.6)) / 9
             : u + i / 9;
           const [x, y] = walk(p);
           return { x, y };
@@ -451,13 +383,13 @@ const SNAKE_TRACKS: ReadonlyArray<readonly [string, () => (p: number) => Vec2]> 
       ]),
   ],
   [
-    "spiral",
+    "flower",
     () =>
       curvePath((t) => {
-        const radius = 7.4 * (1 - 2 * t);
-        const a = 3 * Math.PI * t;
+        const a = TAU * t;
+        const radius = 5.7 + 1.7 * Math.sin(5 * a);
         return [C + radius * Math.cos(a), C + radius * Math.sin(a)];
-      }, 200),
+      }, 240),
   ],
   ["pretzel", () => curvePath((t) => [C + 7.2 * Math.cos(3 * TAU * t), C + 7.2 * Math.sin(2 * TAU * t)], 240)],
   ["heart", () => curvePath(heart)],
@@ -510,14 +442,13 @@ const billiards = family<readonly [a: number, b: number, shift: number, chain: b
   "billiards",
   false,
   [
-    ["chain-2-3", [2, 3, 0, true]],
-    ["chain-3-4", [3, 4, 0, true]],
-    ["chain-1-2", [1, 2, 0.25, true]],
-    ["chain-3-5", [3, 5, 0, true]],
-    ["scatter-2-3", [2, 3, 0, false]],
-    ["scatter-3-4", [3, 4, 0, false]],
-    ["scatter-1-2", [1, 2, 0.25, false]],
-    ["scatter-4-5", [4, 5, 0, false]],
+    ["chain-2-3", [2, 3, 0.13, true]],
+    ["chain-3-4", [3, 4, 0.13, true]],
+    ["chain-1-2", [1, 2, 0.13, true]],
+    ["chain-3-5", [3, 5, 0.13, true]],
+    ["scatter-2-3", [2, 3, 0.13, false]],
+    ["scatter-1-2", [1, 2, 0.13, false]],
+    ["scatter-4-5", [4, 5, 0.13, false]],
   ],
   ([a, b, shift, chain]) => ({
     loopMs: 1400 * (a + b),
@@ -545,7 +476,6 @@ type KaleidoKind =
   | "mirror-swing"
   | "mirror-trill"
   | "quad-swing"
-  | "quad-chase"
   | "tri-swing"
   | "tri-chase";
 
@@ -558,7 +488,6 @@ const kaleidoscope = family<KaleidoKind>(
     ["mirror-swing", "mirror-swing"],
     ["mirror-trill", "mirror-trill"],
     ["quad-swing", "quad-swing"],
-    ["quad-chase", "quad-chase"],
     ["tri-swing", "tri-swing"],
     ["tri-chase", "tri-chase"],
   ],
@@ -572,13 +501,13 @@ const kaleidoscope = family<KaleidoKind>(
         dots.push({
           cell,
           at: (u) => {
-            let radius = 4.7 + 2.6 * Math.cos(TAU * u);
-            let offset = wedge * 0.9 * Math.sin(TAU * u);
-            if (kind === "mirror-eight") radius = 4.7 + 2.6 * Math.cos(TAU * 2 * u);
+            let radius = 5.5 + 1.9 * Math.cos(TAU * u);
+            let offset = wedge * 0.42 * Math.sin(TAU * u);
+            if (kind === "mirror-eight") radius = 5.5 + 1.9 * Math.cos(TAU * 2 * u);
             else if (kind === "mirror-swing") {
-              radius = 4.7 + 2.6 * Math.sin(TAU * u);
-              offset = wedge * 0.9 * Math.sin(TAU * 2 * u);
-            } else if (kind === "mirror-trill") radius = 5 + 2.3 * Math.cos(TAU * 3 * u);
+              radius = 5.5 + 1.9 * Math.sin(TAU * u);
+              offset = wedge * 0.42 * Math.sin(TAU * 2 * u);
+            } else if (kind === "mirror-trill") radius = 5.6 + 1.8 * Math.cos(TAU * 3 * u);
             const [x, y] = polar(radius, (quarter * Math.PI) / 2 + flip * (wedge + offset));
             return { x, y };
           },
@@ -596,8 +525,8 @@ const kaleidoscope = family<KaleidoKind>(
           cell: dots.length,
           at: (u) => {
             const t = TAU * (u + member / perFold);
-            const radius = 4.7 + 2.7 * Math.cos(chase ? 2 * t : t);
-            const swing = (Math.PI / folds) * 0.85 * Math.sin(t);
+            const radius = 5.2 + 2.1 * Math.cos(chase ? 2 * t : t);
+            const swing = (Math.PI / folds) * 0.6 * Math.sin(t);
             const [x, y] = polar(radius, (fold * TAU) / folds + swing - Math.PI / 2);
             return { x, y };
           },
@@ -654,9 +583,7 @@ export const CURVE_FAMILIES: Family[] = [
   pendulum,
   bounceLine,
   string,
-  cradle,
   weave,
-  slinky,
   lissajous,
   rose,
   spirograph,

@@ -1221,14 +1221,15 @@ strong.agent-activity-history-summary {
   flex: none;
 }
 
-/* Every dot is 2.5px, in every choreography. Movers scale only as a depth cue. */
+/* Every dot is 2.2px, in every choreography: small enough that nine of them
+   read as nine dots even in a tight row. Movers scale only as a depth cue. */
 .agent-activity-pulse > span {
   position: absolute;
   top: 0;
   left: 0;
-  width: 2.5px;
-  height: 2.5px;
-  margin: -1.25px 0 0 -1.25px;
+  width: 2.2px;
+  height: 2.2px;
+  margin: -1.1px 0 0 -1.1px;
 }
 
 .agent-activity-pulse > span > span {

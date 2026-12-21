@@ -11,7 +11,7 @@ export const BOX = 18;
 export const C = 9;
 export const TAU = Math.PI * 2;
 /** Dot diameter in px. Every dot in every choreography uses it. */
-export const DOT = 2.5;
+export const DOT = 2.2;
 /** Resting positions: the 3 by 3 matrix a settled indicator shows. */
 export const REST = [5, 9, 13] as const;
 /** Grid spacing used by the grid based choreographies while they run. */
@@ -304,7 +304,7 @@ export function swapDots(
       const other = partner[dot]![phase];
       if (other === null || other === undefined) return { x: from[0], y: from[1] };
       const to = home[other]!;
-      const t = easeIO(frac(frac(u) * phaseCount) / 0.82);
+      const t = easeIO(frac(frac(u) * phaseCount) / 0.96);
       const mx = (from[0] + to[0]) / 2;
       const my = (from[1] + to[1]) / 2;
       const sign = arc === "clockwise" || phase % 2 === 0 ? 1 : -1;
@@ -374,7 +374,7 @@ export function shiftDots(moves: readonly ShiftMove[]): {
       const from = horizontal ? c : r;
       if (dir === 0) return { x: slot(c), y: slot(r) };
 
-      const v = easeIO(frac(frac(u) * moveCount) / 0.74);
+      const v = easeIO(frac(frac(u) * moveCount) / 0.96);
       const raw = from + dir;
       let position: number;
       let size = 1;

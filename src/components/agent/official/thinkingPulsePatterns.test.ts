@@ -549,14 +549,14 @@ describe("thinking pulse patterns", () => {
   });
 
   /**
-   * Every dot is the same 2.5px circle in every indicator. The mover carries
+   * Every dot is the same 2.2px circle in every indicator. The mover carries
    * the size; the lit dot fills it.
    */
   test("every indicator uses one dot size", async () => {
     const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
 
     expect(css).toMatch(
-      /\.agent-activity-pulse > span\s*\{[^}]*width: 2\.5px;[^}]*height: 2\.5px;/,
+      /\.agent-activity-pulse > span\s*\{[^}]*width: 2\.2px;[^}]*height: 2\.2px;/,
     );
     expect(css).toMatch(
       /\.agent-activity-pulse > span > span\s*\{[^}]*inset: 0;[^}]*border-radius: 50%;/,

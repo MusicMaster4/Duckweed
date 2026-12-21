@@ -21,7 +21,97 @@ describe("thinking choreographies", () => {
     expect(new Set(CHOREOGRAPHIES.map((entry) => entry.id)).size).toBe(
       CHOREOGRAPHIES.length,
     );
-    expect(CHOREOGRAPHY_FAMILIES.length).toBeGreaterThanOrEqual(50);
+    expect(CHOREOGRAPHY_FAMILIES.length).toBeGreaterThanOrEqual(45);
+  });
+
+  /**
+   * The indicator is nine separate dots in motion. Each of these is a way a
+   * movement stops reading like that, and each one has shipped before:
+   *
+   * - clumped: dots overlap so much on average that they read as one shape;
+   * - collapsed: at some moment most of them pile onto a few spots;
+   * - tight: the whole figure shrinks into a ball in the middle of the box;
+   * - still: more than one dot never goes anywhere (a hub may stand still);
+   * - idle: for long stretches almost nothing is moving.
+   */
+  test("every movement reads as separate dots in motion", () => {
+    const times = 240;
+    /** Centres closer than this overlap enough to read as one blob. */
+    const link = DOT * 0.7;
+    /** Slower than this (px per second) a dot looks parked. */
+    const crawling = 1.5;
+    const failures: string[] = [];
+
+    for (const [id, choreography] of built) {
+      const seconds = choreography.loopMs / 1000;
+      const dt = seconds / times;
+      const travelled = choreography.dots.map(() => 0);
+      const previous: ({ x: number; y: number } | null)[] = choreography.dots.map(() => null);
+      let separation = 0;
+      let collapsed = 0;
+      let extentMin = Infinity;
+      let movingSum = 0;
+      let activeSteps = 0;
+
+      for (let step = 0; step <= times; step += 1) {
+        const poses = choreography.dots.map((dot) =>
+          dot.at(frac(frac((step / times) * (dot.cycles ?? 1)))),
+        );
+        const visible = poses.filter((pose) => (pose.o ?? 1) > 0.15);
+
+        if (step < times) {
+          // Single-linkage clusters: dots chained by overlap count as one.
+          const parent = visible.map((_, index) => index);
+          const find = (index: number): number =>
+            parent[index] === index ? index : (parent[index] = find(parent[index]!));
+          let extent = 0;
+          for (let a = 0; a < visible.length; a += 1) {
+            for (let b = a + 1; b < visible.length; b += 1) {
+              const distance = Math.hypot(
+                visible[a]!.x - visible[b]!.x,
+                visible[a]!.y - visible[b]!.y,
+              );
+              if (distance < link) parent[find(a)] = find(b);
+              if (distance > extent) extent = distance;
+            }
+          }
+          const distinct = new Set(visible.map((_, index) => find(index))).size;
+          const ratio = visible.length ? distinct / visible.length : 1;
+          separation += ratio;
+          if (visible.length >= 5) {
+            if (ratio <= 0.5) collapsed += 1;
+            extentMin = Math.min(extentMin, extent);
+          }
+        }
+
+        let moving = 0;
+        poses.forEach((pose, index) => {
+          const last = previous[index];
+          const shown = (pose.o ?? 1) > 0.15;
+          if (last && shown) {
+            const distance = Math.hypot(pose.x - last.x, pose.y - last.y);
+            travelled[index]! += distance;
+            if (distance / dt > crawling) moving += 1;
+          }
+          previous[index] = shown ? { x: pose.x, y: pose.y } : null;
+        });
+        if (step > 0) {
+          movingSum += moving;
+          if (moving >= 2) activeSteps += 1;
+        }
+      }
+
+      const reasons = [
+        separation / times < 0.84 && "clumped",
+        collapsed / times > 0.045 && "collapsed",
+        extentMin < 6.9 && "tight",
+        travelled.filter((distance) => distance / seconds < 0.8).length > 1 && "still",
+        (movingSum / times < 2.4 || activeSteps / times < 0.58) && "idle",
+      ].filter(Boolean);
+      if (reasons.length > 0) failures.push(`${id}: ${reasons.join(", ")}`);
+    }
+
+    expect(failures).toEqual([]);
   });
 
   test("neighbours in the catalog come from different families", () => {

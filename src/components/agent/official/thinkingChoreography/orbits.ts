@@ -18,6 +18,7 @@ import {
 /* Things that circle a centre: orbits, wheels, hands, spirals. */
 
 const UP = -Math.PI / 2;
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 
 /* -- Orrery: nine orbits at nine speeds ----------------------------------- */
 
@@ -40,13 +41,16 @@ const orrery = family<{ cycles: number[]; spiral?: number; loopMs: number }>(
     loopMs,
     samples: 48,
     dots: cycles.map((k, i): Dot => {
-      const r = 0.9 + 0.83 * i;
+      const r = 1.7 + 0.73 * i;
       const sign = Math.sign(k);
+      // Uneven starts: orbits this close would merge if they ever all lined up,
+      // and evenly stepped starts always do at some point in the loop.
+      const start = UP + i * i * GOLDEN + i * spiral;
       return {
         cell: i,
         cycles: Math.abs(k),
         at: (u) => {
-          const [x, y] = polar(r, UP + i * spiral + sign * TAU * u);
+          const [x, y] = polar(r, start + sign * TAU * u);
           return { x, y };
         },
       };
@@ -209,7 +213,7 @@ const galaxy = family<{ arms: number; radii: number[]; cycles: number[]; core: b
 
 /* -- Clock: hands made of dots -------------------------------------------- */
 
-type ClockKind = "two-hand" | "counter" | "three-hand" | "scissors" | "metronome" | "ticking";
+type ClockKind = "two-hand" | "counter" | "three-hand" | "scissors" | "metronome";
 
 function hand(radii: number[], cycles: number, firstCell: number, start = UP): Dot[] {
   return radii.map((radius, k): Dot => ({
@@ -231,24 +235,25 @@ const clock = family<ClockKind>(
     ["three-hand", "three-hand"],
     ["scissors", "scissors"],
     ["metronome", "metronome"],
-    ["ticking", "ticking"],
   ],
   (kind) => {
-    const long = [1.7, 3.1, 4.5, 5.9, 7.3];
-    const short = [1.7, 3.1, 4.5];
+    // Dots along a hand sit a full dot apart, so a hand reads as beads, not a bar.
+    const long = [2.6, 4.2, 5.8, 7.4];
+    const short = [2.6, 4.2, 5.8];
     if (kind === "two-hand" || kind === "counter") {
       const dots = [
         ...hand(long, kind === "counter" ? 3 : 4, 0),
-        ...hand(short, kind === "counter" ? -1 : 1, 5, UP + 2),
+        ...hand(short, kind === "counter" ? -1 : 1, 4, UP + 2),
+        ...hand([7.4], kind === "counter" ? -5 : 6, 7, UP + 4),
         still(8),
       ];
       return { loopMs: 8400, samples: 48, dots };
     }
     if (kind === "three-hand") {
       const dots = [
-        ...hand([2.4, 4.9, 7.4], 3, 0),
-        ...hand([2.4, 4.9, 6.4], 2, 3, UP + 2.1),
-        ...hand([2.4, 4.8], 1, 6, UP + 4.2),
+        ...hand([2.6, 5, 7.4], 3, 0),
+        ...hand([2.6, 5, 7.4], -2, 3, UP + 2.1),
+        ...hand([3.8, 6.2], 1, 6, UP + 4.2),
         still(8),
       ];
       return { loopMs: 8400, samples: 48, dots };
@@ -259,35 +264,24 @@ const clock = family<ClockKind>(
         radii.map((radius, k): Dot => ({
           cell: firstCell + k,
           at: (u) => {
-            const open = 0.16 + 1.25 * (0.5 - 0.5 * Math.cos(TAU * u));
-            const [x, y] = polar(radius, UP + side * open);
+            // Two snips per turn; the blades never close far enough to touch.
+            const open = 0.5 + 1.0 * (0.5 - 0.5 * Math.cos(TAU * 2 * u));
+            const [x, y] = polar(radius, UP + side * open + TAU * u);
             return { x, y };
           },
         }));
-      return { loopMs: 2800, dots: [...blade(1, 0), ...blade(-1, 4), still(8)] };
-    }
-    if (kind === "metronome") {
-      const dots = Array.from({ length: 8 }, (_, k): Dot => ({
-        cell: k,
-        at: (u) => {
-          const a = UP + 0.5 * Math.sin(TAU * u);
-          const radius = 1.72 * (k + 1);
-          return { x: C + radius * Math.cos(a), y: 16.2 + radius * Math.sin(a) };
-        },
-      }));
-      dots.push(still(8, C, 16.2));
-      return { loopMs: 2800, dots };
+      return { loopMs: 4200, samples: 144, dots: [...blade(1, 0), ...blade(-1, 4), still(8)] };
     }
     const dots = Array.from({ length: 8 }, (_, k): Dot => ({
       cell: k,
       at: (u) => {
-        const tick = Math.floor(u * 8) + easeOutBack(frac(u * 8) / 0.5);
-        const [x, y] = polar(0.94 * (k + 1), UP + (tick * TAU) / 8);
-        return { x, y };
+        const a = UP + 0.5 * Math.sin(TAU * u);
+        const radius = 1.72 * (k + 1);
+        return { x: C + radius * Math.cos(a), y: 16.2 + radius * Math.sin(a) };
       },
     }));
-    dots.push(still(8));
-    return { loopMs: 8400, samples: 320, dots };
+    dots.push(still(8, C, 16.2));
+    return { loopMs: 2800, dots };
   },
 );
 
@@ -317,7 +311,7 @@ const propeller = family<{ arms: 1 | 3 | 4; spin: Spin }>(
       if (spin === "rock") return 0.46 * Math.sin(TAU * u);
       const steps = arms === 3 ? 9 : 8;
       const lagged = frac(u * steps) - 0.16 * reach;
-      return ((Math.floor(u * steps) + easeOutBack(lagged / 0.55)) * TAU) / steps;
+      return ((Math.floor(u * steps) + easeOutBack(lagged / 0.8)) * TAU) / steps;
     };
     const dots: Dot[] = [];
     if (arms === 1) {
@@ -356,12 +350,12 @@ const hypno = family<{ arms: number; step: number; golden?: boolean; breathe?: b
   "hypno",
   true,
   [
-    ["tight", { arms: 1, step: 0.75 }],
-    ["loose", { arms: 1, step: 1.4 }],
+    ["tight", { arms: 1, step: 1.05 }],
+    ["loose", { arms: 1, step: 1.7 }],
     ["golden", { arms: 1, step: 2.39996, golden: true }],
     ["two-arm", { arms: 2, step: 0.6 }],
     ["three-arm", { arms: 3, step: 0.7 }],
-    ["winding", { arms: 1, step: 0.9, breathe: true }],
+    ["winding", { arms: 1, step: 1.5, breathe: true }],
     ["three-arm-winding", { arms: 3, step: 0.8, breathe: true }],
   ],
   ({ arms, step, golden, breathe }) => {
@@ -370,14 +364,16 @@ const hypno = family<{ arms: number; step: number; golden?: boolean; breathe?: b
       dots.push({
         cell: dots.length,
         at: (u) => {
-          const twist = breathe ? step * Math.sin(TAU * u) : step;
+          const twist = breathe ? step * (0.6 + 0.4 * Math.sin(TAU * u)) : step;
           const [x, y] = polar(radius, base + order * twist + TAU * u);
           return { x, y };
         },
       });
     };
     if (arms === 1) {
-      for (let i = 0; i < 9; i += 1) add(golden ? 2.6 * Math.sqrt(i) : 0.9 + 0.83 * i, UP, i);
+      for (let i = 0; i < 9; i += 1) {
+        add(golden ? 2.45 * Math.sqrt(i + 0.55) : 1.7 + 0.73 * i, UP, i);
+      }
     } else {
       const perArm = arms === 2 ? 4 : 3;
       for (let arm = 0; arm < arms; arm += 1) {
@@ -397,12 +393,12 @@ const sunflower = family<{ angle: number; swing: number; turns: number }>(
   "sunflower",
   true,
   [
-    ["golden", { angle: 2.39996, swing: 0.1, turns: 0 }],
-    ["golden-turning", { angle: 2.39996, swing: 0.25, turns: 1 }],
-    ["quarters", { angle: Math.PI / 2, swing: 0.2, turns: 0 }],
-    ["thirds", { angle: TAU / 3, swing: 0.15, turns: 0 }],
-    ["fifths", { angle: 2.513, swing: 0.12, turns: 1 }],
-    ["halves", { angle: Math.PI, swing: 0.3, turns: 0 }],
+    ["golden", { angle: 2.39996, swing: 0.2, turns: 1 }],
+    ["golden-unwinding", { angle: 2.39996, swing: 0.3, turns: -1 }],
+    ["quarters", { angle: Math.PI / 2 + 0.25, swing: 0.2, turns: 1 }],
+    ["thirds", { angle: TAU / 3 + 0.2, swing: 0.16, turns: -1 }],
+    ["fifths", { angle: 2.513, swing: 0.14, turns: 1 }],
+    ["halves", { angle: Math.PI - 0.35, swing: 0.24, turns: 1 }],
     ["sevenths", { angle: (TAU * 3) / 7, swing: 0.14, turns: -1 }],
   ],
   ({ angle, swing, turns }) => ({
@@ -411,8 +407,9 @@ const sunflower = family<{ angle: number; swing: number; turns: number }>(
     dots: Array.from({ length: 9 }, (_, i): Dot => ({
       cell: i,
       at: (u) => {
+        // The head turns as its spirals wind, so even the innermost seed travels.
         const a = UP + i * (angle + swing * Math.sin(TAU * u)) + turns * TAU * u;
-        const [x, y] = polar(2.6 * Math.sqrt(i), a);
+        const [x, y] = polar(2.45 * Math.sqrt(i + 0.55), a);
         return { x, y };
       },
     })),
@@ -457,7 +454,7 @@ const iris = family<IrisKind>(
           let radius = 5;
           let a = base;
           if (kind === "breathe") {
-            radius = 4.9 + 2.5 * Math.sin(TAU * 2 * u);
+            radius = 5.6 + 1.7 * Math.sin(TAU * 2 * u);
             a += TAU * u;
           } else if (kind === "star" || kind === "star-turning") {
             radius = 5 + 2.4 * (k % 2 ? 1 : -1) * Math.sin(TAU * 2 * u);
@@ -469,14 +466,16 @@ const iris = family<IrisKind>(
           } else if (kind === "hula") {
             radius = 5 + 2.3 * Math.sin(TAU * u - base);
           } else if (kind === "dip") {
-            radius = 6.9 - 4.4 * bump(frac(u - k / 8), 0.3);
+            radius = 6.9 - 3.4 * bump(frac(u - k / 8), 0.45);
+            a += TAU * u;
           } else if (kind === "flick") {
-            radius = 4.2 + 3.2 * bump(frac(u - k / 8), 0.26);
+            radius = 4.4 + 3 * bump(frac(u - k / 8), 0.42);
+            a -= TAU * u;
           } else if (kind === "double-dip") {
-            radius = 6.9 - 4 * bump(frac(2 * u - k / 4), 0.5);
+            radius = 6.9 - 3.2 * bump(frac(2 * u - k / 4), 0.6);
             a += TAU * u;
           } else {
-            radius = 5.2 + 2 * Math.sin(TAU * 2 * u);
+            radius = 5.6 + 1.7 * Math.sin(TAU * 2 * u);
             a += 0.7 * Math.sin(TAU * u);
           }
           const [x, y] = polar(radius, a);
@@ -498,9 +497,9 @@ const accordion = family<{ rx: number; ry: number; gap: number; lag: number; bea
     ["ring", { rx: 6.7, ry: 6.7, gap: 0.06, lag: 0.017, beats: 1 }],
     ["oval", { rx: 7.3, ry: 4.4, gap: 0.06, lag: 0.017, beats: 1 }],
     ["double-time", { rx: 6.7, ry: 6.7, gap: 0.05, lag: 0.02, beats: 2 }],
-    ["tight", { rx: 6.7, ry: 6.7, gap: 0.035, lag: 0.03, beats: 1 }],
-    ["caterpillar", { rx: 6.7, ry: 6.7, gap: 1 / 9, lag: 1 / 9, beats: 1 }],
-    ["recoil", { rx: 6.7, ry: 6.7, gap: 0.06, lag: -0.03, beats: 1 }],
+    ["tight", { rx: 6.7, ry: 6.7, gap: 0.045, lag: 0.012, beats: 1 }],
+    ["caterpillar", { rx: 6.7, ry: 6.7, gap: 1 / 9, lag: 0.04, beats: 1 }],
+    ["recoil", { rx: 6.7, ry: 6.7, gap: 0.07, lag: -0.008, beats: 1 }],
     ["tall-oval", { rx: 4.6, ry: 7.3, gap: 0.05, lag: 0.02, beats: 2 }],
   ],
   ({ rx, ry, gap, lag, beats }) => ({
@@ -516,9 +515,9 @@ const accordion = family<{ rx: number; ry: number; gap: number; lag: number; bea
   }),
 );
 
-/* -- Fan: dots spreading out of one point and folding back ---------------- */
+/* -- Fan: an arc of dots opening into a ring and folding back ------------- */
 
-type FanKind = "ring" | "ring-turning" | "peacock" | "wiper" | "butterfly";
+type FanKind = "ring" | "ring-turning" | "ring-counter" | "butterfly";
 
 const fan = family<FanKind>(
   "fan",
@@ -526,8 +525,7 @@ const fan = family<FanKind>(
   [
     ["ring", "ring"],
     ["ring-turning", "ring-turning"],
-    ["peacock", "peacock"],
-    ["wiper", "wiper"],
+    ["ring-counter", "ring-counter"],
     ["butterfly", "butterfly"],
   ],
   (kind) => {
@@ -537,32 +535,29 @@ const fan = family<FanKind>(
         Array.from({ length: 4 }, (_, k): Dot => ({
           cell: firstCell + k,
           at: (u) => {
-            const spread = 0.12 + 0.36 * open(u);
-            const [x, y] = polar(6.9, side * UP + (k - 1.5) * spread * side);
-            return { x, y };
+            const spread = 0.27 + 0.25 * open(u);
+            const a = side * UP + (k - 1.5) * spread * side;
+            return {
+              x: C + 6.6 * Math.cos(a),
+              y: C + 6.6 * Math.sin(a) + 1.1 * Math.sin(TAU * u),
+            };
           },
         }));
-      return { loopMs: 2800, dots: [...wing(1, 0), ...wing(-1, 4), still(8)] };
+      const body: Dot = { cell: 8, at: (u) => ({ x: C, y: C + 1.1 * Math.sin(TAU * u) }) };
+      return { loopMs: 1800, dots: [...wing(1, 0), ...wing(-1, 4), body] };
     }
+    const beats = kind === "ring-counter" ? 2 : 1;
+    const turn = kind === "ring-turning" ? 1 : kind === "ring-counter" ? -1 : 0;
     const dots = Array.from({ length: 9 }, (_, i): Dot => ({
       cell: i,
       at: (u) => {
-        if (kind === "ring" || kind === "ring-turning") {
-          const spread = 0.06 + (TAU / 9 - 0.06) * open(u);
-          const turn = kind === "ring-turning" ? TAU * u : 0;
-          const [x, y] = polar(6.7, UP + (i - 4) * spread + turn);
-          return { x, y };
-        }
-        const pivotY = 16;
-        const radius = 13;
-        const a =
-          kind === "peacock"
-            ? UP + (i - 4) * (0.02 + 0.105 * open(u))
-            : UP + (i - 4) * 0.045 + 0.34 * Math.sin(TAU * u);
-        return { x: C + radius * Math.cos(a), y: pivotY + radius * Math.sin(a) };
+        // Folded, the dots still sit a dot apart: an arc, never a single ball.
+        const spread = 0.28 + (TAU / 9 - 0.28) * open(beats * u);
+        const [x, y] = polar(6.7, UP + (i - 4) * spread + turn * TAU * u);
+        return { x, y };
       },
     }));
-    return { loopMs: kind === "ring-turning" ? 4200 : 2800, dots };
+    return { loopMs: turn ? 4200 : 2400, dots };
   },
 );
 
@@ -577,14 +572,18 @@ const gapHop = family<{ hop: number }>(
     ["dip", { hop: -2.4 }],
   ],
   ({ hop }) => ({
-    loopMs: 4500,
+    loopMs: 2700,
     samples: 270,
     dots: Array.from({ length: 9 }, (_, k): Dot => ({
       cell: k,
       at: (u) => {
         const seat = TAU / 10;
-        const raw = clamp01((u * 9 - (8 - k)) / 0.85);
-        const a = UP + seat * (k + easeIO(raw) - u);
+        // A hop outlasts its turn, so two or three dots are always in the air.
+        const v = u - (8 - k) / 9;
+        const raw = clamp01((frac(v) * 9) / 2.4);
+        const hops = Math.floor(v) + easeIO(raw);
+        // The ring turns once a loop; the hops ride on top of that.
+        const a = UP + seat * (k + hops - u) + TAU * u;
         const [x, y] = polar(6.4 + hop * Math.sin(Math.PI * raw) * 0.6, a);
         return { x, y };
       },
@@ -625,8 +624,8 @@ const roller = family<RollerKind>(
       }));
       return { loopMs: 4200, samples: 240, dots };
     }
-    const radius = kind === "wheel" ? 3.6 : 3.2;
-    const travel = kind === "wheel" ? 3.5 : 3;
+    const radius = 3.6;
+    const travel = kind === "wheel" ? 3.5 : 2.6;
     const dots = RING.map((cell, k): Dot => ({
       cell,
       at: (u) => {

@@ -15,7 +15,7 @@ const tunnel = family<{ inward: boolean; swirl: number; arms: number }>(
     ["pinwheel", { inward: false, swirl: 2.4, arms: 0 }],
     ["implode", { inward: true, swirl: 0.5, arms: 0 }],
     ["crosshair", { inward: true, swirl: 0, arms: 4 }],
-    ["twin-jets", { inward: false, swirl: 1.2, arms: 2 }],
+    ["tri-jets", { inward: false, swirl: 1.2, arms: 3 }],
     ["whirlpool", { inward: true, swirl: 1.8, arms: 3 }],
     ["shutter", { inward: false, swirl: -0.8, arms: 4 }],
     ["scatter", { inward: false, swirl: 0, arms: 0 }],
@@ -52,15 +52,15 @@ const drain = family<{ turns: number; outward: boolean; spin: number }>(
   true,
   [
     ["plughole", { turns: 1.6, outward: false, spin: 1 }],
-    ["shallow", { turns: 0.8, outward: false, spin: 1 }],
+    ["shallow", { turns: 1.3, outward: false, spin: 1 }],
     ["tight", { turns: 2.4, outward: false, spin: 1 }],
     ["bloom", { turns: 1.6, outward: true, spin: 1 }],
-    ["unwinding", { turns: 0.8, outward: true, spin: -1 }],
+    ["unwinding", { turns: 1.3, outward: true, spin: -1 }],
     ["still-arm", { turns: 1.6, outward: false, spin: 0 }],
     ["still-bloom", { turns: 2.4, outward: true, spin: 0 }],
-    ["cyclone", { turns: 1.2, outward: false, spin: 2 }],
+    ["cyclone", { turns: 1.4, outward: false, spin: 2 }],
     ["backwash", { turns: 1.6, outward: false, spin: -1 }],
-    ["geyser", { turns: 1.2, outward: true, spin: 2 }],
+    ["geyser", { turns: 1.4, outward: true, spin: 2 }],
   ],
   ({ turns, outward, spin }) => ({
     loopMs: 4200,
@@ -76,7 +76,8 @@ const drain = family<{ turns: number; outward: boolean; spin: number }>(
           x: C + radius * Math.cos(a),
           y: C + radius * Math.sin(a),
           s: 0.35 + 0.8 * (1 - p),
-          o: fade(raw),
+          // Gone before the centre, where a spiral arm would bunch into a knot.
+          o: outward ? fade(raw, 0.32, 0.12) : fade(raw, 0.12, 0.32),
         };
       },
     })),
@@ -191,7 +192,7 @@ const rain = family<RainKind>(
         cycles: kind === "shower" ? 1 + (i % 2) : 1,
         at: (u) => {
           if (kind === "trails" || kind === "meteors") {
-            const p = frac(u + group * 0.37 - streak * 0.075);
+            const p = frac(u + group * 0.37 - streak * 0.13);
             const drift = kind === "meteors" ? 7 * (p - 0.5) : 0;
             return {
               x: (kind === "meteors" ? 5.5 : 3.6) + group * (kind === "meteors" ? 3.6 : 5.4) + drift,
@@ -202,7 +203,7 @@ const rain = family<RainKind>(
           const p = frac(u + offset);
           let x = lane;
           if (kind === "snow") x += 1.3 * Math.sin(TAU * (2 * u + offset));
-          else if (kind === "slanted") x = 4 + (lane - 1.6) * 0.68 + 4.4 * (p - 0.5);
+          else if (kind === "slanted") x = 3.3 + (lane - 1.6) * 0.75 + 3 * (p - 0.5);
           return { x: Math.min(16.4, Math.max(1.6, x)), y: 1.6 + 14.8 * p, o: fade(p) };
         },
       };

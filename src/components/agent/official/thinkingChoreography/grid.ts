@@ -14,7 +14,6 @@ import {
   gridOff,
   gridXY,
   lerp,
-  polygon,
   polyPath,
   RING,
   RING9,
@@ -97,18 +96,10 @@ const FORMATIONS: Record<string, Formation> = {
   },
   spiral: (cell) => {
     const rank = rankIn(SPIRAL_OUT)(cell);
-    return offPolar(0.9 * rank, UP + rank * 0.9);
+    return offPolar(1.2 + 0.78 * rank, UP + rank * 1.25);
   },
-  huddle: (cell) =>
-    cell === 4 ? [0, 0] : offPolar(2.9, (-135 + 45 * RING.indexOf(cell as 0)) * (Math.PI / 180)),
-  point: () => [0, 0],
-  cols3: (cell) => [col(cell) * G, 0],
-  rows3: (cell) => [0, row(cell) * G],
-  trio: (cell) => offPolar(4.6, UP + ((cell % 3) * TAU) / 3),
-  diag3: (cell) => {
-    const t = (col(cell) - row(cell)) * 2.6;
-    return [t, -t];
-  },
+  core: (cell) =>
+    cell === 4 ? [0, 0] : offPolar(4.4, (-112.5 + 45 * RING.indexOf(cell as 0)) * (Math.PI / 180)),
 };
 
 function morphDots(names: readonly string[], swirl: boolean): Dot[] {
@@ -116,8 +107,11 @@ function morphDots(names: readonly string[], swirl: boolean): Dot[] {
   return Array.from({ length: 9 }, (_, cell): Dot => ({
     cell,
     at: (u) => {
-      const stage = Math.floor(frac(u) * stages) % stages;
-      const t = easeIO(frac(frac(u) * stages) / 0.56);
+      // Each dot runs a little behind the last, and takes most of a stage to
+      // travel: a regroup is a rolling wave, never a pose and a pause.
+      const clock = frac(u) * stages - ((cell * 4) % 9) * 0.05 + stages;
+      const stage = Math.floor(clock) % stages;
+      const t = easeIO(frac(clock) / 0.86);
       const [x0, y0] = FORMATIONS[names[stage]!]!(cell);
       const [x1, y1] = FORMATIONS[names[(stage + 1) % stages]!]!(cell);
       const r0 = Math.hypot(x0, y0);
@@ -142,15 +136,15 @@ function morphDots(names: readonly string[], swirl: boolean): Dot[] {
 
 const SHIFT_SEQUENCES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["classic", ["grid", "ring8", "plus", "cross", "diagonal"]],
-  ["gem", ["grid", "diamond", "huddle"]],
+  ["gem", ["grid", "diamond", "core"]],
   ["trace", ["ring9", "triangle", "line"]],
   ["unfurl", ["grid", "target", "spiral"]],
-  ["compass", ["plus", "cross", "huddle"]],
+  ["compass", ["plus", "cross", "core"]],
   ["ribbon", ["line", "vee", "wave"]],
   ["gather", ["grid", "columns", "line"]],
-  ["pulse", ["ring8", "huddle", "target"]],
+  ["pulse", ["ring8", "core", "target"]],
   ["journey", ["diagonal", "ring9", "columns", "grid"]],
-  ["coil", ["spiral", "ring9", "huddle"]],
+  ["coil", ["spiral", "ring9", "core"]],
   ["facet", ["triangle", "diamond", "ring8"]],
   ["drift", ["grid", "wave", "vee", "diagonal"]],
   ["dial", ["cross", "target", "ring8", "plus"]],
@@ -166,32 +160,13 @@ const shapeshift = family<{ names: readonly string[]; swirl: boolean }>(
     ([name, names], index) => [name, { names, swirl: index % 2 === 1 }] as const,
   ),
   ({ names, swirl }) => ({
-    loopMs: names.length * 1200,
-    samples: names.length * 48,
+    loopMs: names.length * 1300,
+    samples: names.length * 60,
     dots: morphDots(names, swirl),
   }),
 );
 
-/* -- Mitosis: one dot dividing into nine and merging back ----------------- */
-
-const mitosis = family<readonly string[]>(
-  "mitosis",
-  false,
-  [
-    ["columns-first", ["point", "cols3", "grid", "rows3"]],
-    ["rows-then-ring", ["point", "rows3", "grid", "ring8"]],
-    ["radial", ["point", "trio", "ring9"]],
-    ["diagonal", ["point", "diag3", "grid"]],
-    ["into-diamond", ["point", "cols3", "diamond", "diag3"]],
-  ],
-  (names) => ({
-    loopMs: names.length * 1100,
-    samples: names.length * 48,
-    dots: morphDots(names, false),
-  }),
-);
-
-/* -- Swap dance: one dot trading places across the grid ------------------- */
+/* -- Swap dance: two dots waltzing through the grid, trading places ------- */
 
 const ALL_CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const GRID_HOME = ALL_CELLS.map((cell) => gridXY(cell));
@@ -216,10 +191,22 @@ const swapDance = family<{ path: readonly number[]; arc: SwapArc; long?: boolean
     ];
   }),
   ({ path, arc, long }) => {
-    const there = path.slice(0, -1).map((cell, i) => [[cell, path[i + 1]!] as const]);
-    const back = [...there].reverse().map(([[a, b]]) => [[b, a] as const]);
-    const { dots, phaseCount } = swapDots(GRID_HOME, ALL_CELLS, [...there, ...back], arc);
-    return { loopMs: phaseCount * (long ? 520 : 350), samples: phaseCount * 14, dots };
+    // A second dancer walks the same path from the opposite corner. Where the
+    // two would meet, only the first one steps.
+    const there = path.slice(0, -1).map((cell, i) => {
+      const first = [cell, path[i + 1]!] as const;
+      const second = [8 - first[0], 8 - first[1]] as const;
+      const clash = new Set([...first, ...second]).size < 4;
+      return clash ? [first] : [first, second];
+    });
+    // Every phase undoes itself, so walking the list back restores the grid.
+    const { dots, phaseCount } = swapDots(
+      GRID_HOME,
+      ALL_CELLS,
+      [...there, ...[...there].reverse()],
+      arc,
+    );
+    return { loopMs: phaseCount * (long ? 520 : 400), samples: phaseCount * 14, dots };
   },
 );
 
@@ -244,7 +231,6 @@ const reel = family<{ phases: readonly Pairs[]; arc: SwapArc }>(
     ["rows-and-columns", { phases: [ROW_A, COL_A, ROW_B, COL_B], arc: "alternate" }],
     ["contra", { phases: [RING_A, RING_B], arc: "alternate" }],
     ["contra-spinning", { phases: [RING_A, RING_B], arc: "clockwise" }],
-    ["across", { phases: [[[0, 8]], [[1, 7]], [[2, 6]], [[5, 3]]], arc: "clockwise" }],
     ["corners-and-edges", { phases: [[[0, 8], [2, 6]], [[1, 7], [5, 3]]], arc: "clockwise" }],
   ],
   ({ phases, arc }) => {
@@ -266,9 +252,9 @@ const rubik = family<readonly ShiftMove[]>(
     ["rows-then-columns", [...thrice(rowMove(1, -1, 1)), ...thrice(colMove(1, -1, 1))]],
     ["alternating", [rowMove(1, -1, 1), colMove(1, -1, 1)]],
     ["conveyor", [rowMove(1, 1, 1)]],
-    ["plus", [rowMove(0, 1, 0), colMove(0, 1, 0)]],
-    ["outer-rows", [rowMove(1, 0, -1)]],
-    ["one-at-a-time", [rowMove(1, 0, 0), rowMove(0, 1, 0), rowMove(0, 0, 1)]],
+    ["stagger", [rowMove(1, 1, -1), colMove(1, -1, -1)]],
+    ["shuffle", [rowMove(1, -1, 0), colMove(0, 1, -1)]],
+    ["relay", [rowMove(1, -1, 0), rowMove(0, 1, -1), rowMove(-1, 0, 1)]],
     ["diagonal-drift", [rowMove(1, 1, 1), colMove(1, 1, 1)]],
     ["pinwheel", [rowMove(1, 0, -1), colMove(-1, 0, 1)]],
   ],
@@ -368,29 +354,29 @@ const jelly = family<Mode>(
           const beat = Math.sin(TAU * u);
           let dx = 0;
           let dy = 0;
-          if (mode === "saddle") [dx, dy] = [1.5 * c * beat, -1.5 * r * beat];
+          if (mode === "saddle") [dx, dy] = [1.8 * c * beat, -1.8 * r * beat];
           else if (mode === "twist") {
             const a = 0.55 * beat;
             dx = G * (c * Math.cos(a) - r * Math.sin(a) - c);
             dy = G * (c * Math.sin(a) + r * Math.cos(a) - r);
-          } else if (mode === "shear") dx = 1.7 * r * beat;
-          else if (mode === "rhombus") [dx, dy] = [1.3 * r * beat, 1.3 * c * beat];
-          else if (mode === "jello") [dx, dy] = [1.4 * c * beat, 1.4 * r * Math.cos(TAU * u)];
+          } else if (mode === "shear") [dx, dy] = [1.8 * r * beat, 1.1 * c * Math.cos(TAU * u)];
+          else if (mode === "rhombus") [dx, dy] = [1.6 * r * beat, 1.6 * c * beat];
+          else if (mode === "jello") [dx, dy] = [1.7 * c * beat, 1.7 * r * Math.cos(TAU * u)];
           else if (mode === "turning-saddle") {
             const a = TAU * u;
-            dx = 1.5 * (c * Math.cos(a) + r * Math.sin(a));
-            dy = 1.5 * (c * Math.sin(a) - r * Math.cos(a));
+            dx = 1.8 * (c * Math.cos(a) + r * Math.sin(a));
+            dy = 1.8 * (c * Math.sin(a) - r * Math.cos(a));
           } else if (mode === "eddies") {
             const dir = (c + r) % 2 === 0 ? 1 : -1;
-            const radius = i === 4 ? 0 : 1.4;
+            const radius = i === 4 ? 0 : 1.7;
             dx = radius * Math.cos(dir * TAU * u);
             dy = radius * Math.sin(dir * TAU * u);
-          } else if (mode === "compression") dx = 1.5 * Math.sin(TAU * (u - (c + 1) / 3));
+          } else if (mode === "compression") dx = 1.8 * Math.sin(TAU * (u - (c + 1) / 3));
           else if (mode === "diagonal-compression") {
-            dx = 1.2 * Math.sin(TAU * (u - (c + r + 2) / 5));
+            dx = 1.4 * Math.sin(TAU * (u - (c + r + 2) / 5));
             dy = dx;
           } else if (mode === "ripple" || mode === "torsion") {
-            const push = 1.5 * Math.sin(TAU * (u - distance / 2.6));
+            const push = 1.8 * Math.sin(TAU * (u - distance / 2.6));
             const a = Math.atan2(r, c) + (mode === "torsion" ? Math.PI / 2 : 0);
             if (i !== 4) [dx, dy] = [push * Math.cos(a), push * Math.sin(a)];
           } else dy = 1.9 * (1 - 0.6 * c * c) * Math.sin(TAU * u - r * 0.9);
@@ -405,37 +391,54 @@ const jelly = family<Mode>(
 
 type LagKind = "corners" | "edges" | "wave" | "none";
 
-const pirouette = family<{ steps: number; lag: LagKind; spring: boolean; squeeze: number }>(
+const pirouette = family<{
+  steps: number;
+  lag: LagKind;
+  spring: boolean;
+  /** How far corners and edges pull in (below 1) or swing out (above 1) mid-turn. */
+  corner: number;
+  edge: number;
+}>(
   "pirouette",
   true,
   [
-    ["quarter-whip", { steps: 4, lag: "corners", spring: true, squeeze: 0.14 }],
-    ["quarter-edges", { steps: 4, lag: "edges", spring: true, squeeze: 0.14 }],
-    ["quarter-wave", { steps: 4, lag: "wave", spring: true, squeeze: 0.1 }],
-    ["quarter-smooth", { steps: 4, lag: "none", spring: false, squeeze: 0 }],
-    ["eighth-whip", { steps: 8, lag: "corners", spring: true, squeeze: 0.1 }],
-    ["eighth-smooth", { steps: 8, lag: "none", spring: false, squeeze: 0.06 }],
-    ["half-whip", { steps: 2, lag: "corners", spring: true, squeeze: 0.2 }],
-    ["half-wave", { steps: 2, lag: "wave", spring: false, squeeze: 0.16 }],
-    ["quarter-squeeze", { steps: 4, lag: "none", spring: true, squeeze: 0.34 }],
-    ["eighth-wave", { steps: 8, lag: "wave", spring: true, squeeze: 0.08 }],
-    ["half-edges", { steps: 2, lag: "edges", spring: true, squeeze: 0.24 }],
-    ["quarter-bloom", { steps: 4, lag: "corners", spring: false, squeeze: -0.12 }],
+    ["quarter-whip", { steps: 4, lag: "corners", spring: true, corner: 0.86, edge: 0.86 }],
+    ["quarter-edges", { steps: 4, lag: "edges", spring: true, corner: 1.13, edge: 0.8 }],
+    ["quarter-wave", { steps: 4, lag: "wave", spring: true, corner: 0.9, edge: 0.9 }],
+    ["quarter-smooth", { steps: 4, lag: "none", spring: false, corner: 1, edge: 1 }],
+    ["eighth-whip", { steps: 8, lag: "corners", spring: true, corner: 0.9, edge: 0.9 }],
+    ["eighth-smooth", { steps: 8, lag: "none", spring: false, corner: 0.94, edge: 0.94 }],
+    ["half-whip", { steps: 2, lag: "corners", spring: true, corner: 0.8, edge: 0.8 }],
+    ["half-wave", { steps: 2, lag: "wave", spring: false, corner: 0.84, edge: 0.84 }],
+    ["quarter-squeeze", { steps: 4, lag: "none", spring: true, corner: 0.7, edge: 0.7 }],
+    ["eighth-wave", { steps: 8, lag: "wave", spring: true, corner: 0.92, edge: 0.92 }],
+    ["half-edges", { steps: 2, lag: "edges", spring: true, corner: 1.13, edge: 0.76 }],
+    ["quarter-bloom", { steps: 4, lag: "corners", spring: false, corner: 1.13, edge: 1.18 }],
   ],
-  ({ steps, lag, spring, squeeze }) => {
+  ({ steps, lag, spring, corner, edge }) => {
     const dots = RING.map((cell, k): Dot => {
       const [dx, dy] = gridOff(cell);
       const radius = Math.hypot(dx, dy);
       const start = Math.atan2(dy, dx);
-      const corner = k % 2 === 0;
+      const isCorner = k % 2 === 0;
       const delay =
-        lag === "corners" ? (corner ? 0.2 : 0) : lag === "edges" ? (corner ? 0 : 0.2) : lag === "wave" ? k * 0.04 : 0;
-      // Edges sit closer in, so a shared squeeze would push them through the core.
-      const reach = radius * (1 - squeeze * (squeeze < 0 && corner ? 0 : 1));
+        lag === "corners"
+          ? isCorner
+            ? 0.22
+            : 0
+          : lag === "edges"
+            ? isCorner
+              ? 0
+              : 0.22
+            : lag === "wave"
+              ? k * 0.03
+              : 0;
+      const reach = radius * (isCorner ? corner : edge);
       return {
         cell,
         at: (u) => {
-          const v = (frac(u * steps) - delay) / 0.58;
+          // The turn fills the whole step, so the grid never stands waiting.
+          const v = (frac(u * steps) - delay) / 0.74;
           const turned = Math.floor(u * steps) + (spring ? easeOutBack(v) : easeIO(v));
           const a = start + (TAU / steps) * turned;
           const r = lerp(radius, reach, Math.sin(Math.PI * clamp01(v)));
@@ -444,13 +447,13 @@ const pirouette = family<{ steps: number; lag: LagKind; spring: boolean; squeeze
       };
     });
     dots.push(still(4));
-    return { loopMs: steps * 1400 * (steps === 8 ? 0.6 : 1), samples: steps * 70, dots };
+    return { loopMs: steps * (steps === 8 ? 700 : 1100), samples: steps * 70, dots };
   },
 );
 
 /* -- Stack: dots dropping into the grid, then falling away ---------------- */
 
-type StackKind = "tetris" | "columns" | "spiral" | "scatter" | "typewriter" | "slide";
+type StackKind = "tetris" | "columns" | "spiral" | "scatter";
 
 const stack = family<StackKind>(
   "stack",
@@ -460,8 +463,6 @@ const stack = family<StackKind>(
     ["columns", "columns"],
     ["spiral", "spiral"],
     ["scatter", "scatter"],
-    ["typewriter", "typewriter"],
-    ["slide", "slide"],
   ],
   (kind) => {
     const spiralOrder = [...RING, 4];
@@ -476,27 +477,17 @@ const stack = family<StackKind>(
         if (kind === "columns") rank = c * 3 + (2 - r);
         else if (kind === "spiral") rank = spiralOrder.indexOf(i);
         else if (kind === "scatter") rank = scatterOrder.indexOf(i);
-        else if (kind === "typewriter" || kind === "slide") rank = i;
         const [gx, gy] = gridXY(i);
-        const enter = rank * 0.05;
-        const leave = 0.66 + rank * 0.028;
+        // Falls overlap, and the last dot lands as the first one leaves, so
+        // several dots are always in the air.
+        const enter = rank * 0.035;
+        const leave = 0.6 + rank * 0.018;
         return {
           cell: i,
           at: (u) => {
-            const arriving = clamp01((u - enter) / 0.17);
-            const leaving = clamp01((u - leave) / 0.1);
+            const arriving = clamp01((u - enter) / 0.32);
+            const leaving = clamp01((u - leave) / 0.25);
             const shown = smooth(arriving / 0.25) * (1 - smooth(leaving / 0.9));
-            if (kind === "typewriter") {
-              const pop = easeOutBack(arriving) * (1 - smooth(leaving));
-              return { x: gx, y: gy, s: Math.max(0.05, pop), o: shown };
-            }
-            if (kind === "slide") {
-              return {
-                x: lerp(1.6, gx, easeOutBack(arriving)) + (16.4 - gx) * easeIO(leaving),
-                y: gy,
-                o: shown,
-              };
-            }
             return {
               x: gx,
               y: lerp(1.6, gy, bounceOut(arriving)) + (16.4 - gy) * leaving * leaving,
@@ -509,11 +500,9 @@ const stack = family<StackKind>(
   },
 );
 
-/* -- Burst: the grid thrown outward and pulled back ----------------------- */
+/* -- Burst: the grid thrown outward and pulled back while it turns -------- */
 
-type BurstKind = "radial" | "spiral" | "sequence" | "implode" | "heartbeat" | "shatter";
-
-const burstOutline = polyPath(polygon(8, 7.3, { turn: (-135 * Math.PI) / 180 }));
+type BurstKind = "radial" | "spiral" | "sequence" | "implode" | "heartbeat" | "counter";
 
 const burst = family<BurstKind>(
   "burst",
@@ -524,35 +513,42 @@ const burst = family<BurstKind>(
     ["sequence", "sequence"],
     ["implode", "implode"],
     ["heartbeat", "heartbeat"],
-    ["shatter", "shatter"],
+    ["counter", "counter"],
   ],
   (kind) => ({
-    loopMs: kind === "heartbeat" ? 1400 : 3500,
+    loopMs: 4200,
     samples: 210,
     dots: Array.from({ length: 9 }, (_, i): Dot => {
       const [dx, dy] = gridOff(i);
       const k = RING.indexOf(i as 0);
       const start = Math.atan2(dy, dx);
       const radius = Math.hypot(dx, dy);
+      const isCorner = k % 2 === 0;
       return {
         cell: i,
         at: (u) => {
           if (i === 4) return { x: C, y: C };
-          if (kind === "heartbeat") {
-            const scale = 1 + 0.26 * bump(frac(u), 0.22) + 0.15 * bump(frac(u - 0.26), 0.2);
-            return { x: C + dx * scale, y: C + dy * scale };
-          }
-          let amount = easeOutBack(u / 0.24) - easeIO((u - 0.52) / 0.3);
-          if (kind === "sequence") amount = bump(frac(u - k / 8), 0.34);
-          let reach = lerp(radius, 7.3, amount);
-          let a = start;
-          if (kind === "spiral") a += (Math.PI / 2) * amount;
-          else if (kind === "implode") {
-            reach = lerp(radius, 1.7, clamp01(amount));
-            a += (Math.PI / 2) * amount;
-          } else if (kind === "shatter") {
-            const [ox, oy] = burstOutline((k + 3 * amount) / 8);
-            return { x: lerp(C + dx, ox, clamp01(amount)), y: lerp(C + dy, oy, clamp01(amount)) };
+          // The whole figure keeps turning, so no dot ever waits for the next burst.
+          let a = start + TAU * u;
+          let reach = radius;
+          const pulse = 0.5 - 0.5 * Math.cos(TAU * 2 * u);
+          if (kind === "radial") reach = lerp(radius, 7.3, pulse);
+          else if (kind === "spiral") {
+            const swell = 0.5 - 0.5 * Math.cos(TAU * u);
+            reach = lerp(radius, 7.3, swell);
+            a += (Math.PI / 2) * swell;
+          } else if (kind === "sequence") {
+            reach = lerp(radius, 7.3, bump(frac(2 * u - k / 8), 0.6));
+          } else if (kind === "implode") {
+            reach = lerp(radius, radius * 0.62, pulse);
+            a = start - TAU * u;
+          } else if (kind === "heartbeat") {
+            reach =
+              radius *
+              (1 + 0.2 * bump(frac(2 * u), 0.32) + 0.11 * bump(frac(2 * u - 0.36), 0.3));
+          } else {
+            a = start + (isCorner ? 1 : -1) * TAU * u;
+            reach = isCorner ? lerp(radius, 7.4, pulse) : lerp(radius, 3.6, pulse);
           }
           return { x: C + reach * Math.cos(a), y: C + reach * Math.sin(a) };
         },
@@ -563,7 +559,6 @@ const burst = family<BurstKind>(
 
 export const GRID_FAMILIES: Family[] = [
   shapeshift,
-  mitosis,
   swapDance,
   reel,
   rubik,

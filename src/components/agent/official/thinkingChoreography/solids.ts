@@ -42,11 +42,12 @@ function globePoints(layout: GlobeLayout): Vec3[] {
     });
   }
   if (layout === "poles") {
+    // Tipped off the spin axis, so the two poles circle instead of standing still.
     return [
       at(Math.PI / 2, 0),
       at(-Math.PI / 2, 0),
       ...Array.from({ length: 7 }, (_, i) => at(0, (i * TAU) / 7)),
-    ];
+    ].map((point) => rotX(point, 0.6));
   }
   return [
     at(Math.PI / 2, 0),
@@ -87,7 +88,6 @@ type Shape =
   | "prism"
   | "antiprism"
   | "bipyramid"
-  | "twin-tetra"
   | "pyramid"
   | "tri-stack"
   | "gem"
@@ -118,14 +118,8 @@ function shapePoints(shape: Shape): Array<readonly [Vec3, number]> {
       return [...ring(4, 1.4, -0.9), ...ring(4, 1.4, 0.9, Math.PI / 4), point(0, 0, 0)];
     case "bipyramid":
       return [...ring(6, 1.5, 0), point(0, -1.6, 0), point(0, 1.6, 0), point(0, 0, 0)];
-    case "twin-tetra":
-      return [
-        point(1, 1, 1), point(-1, -1, 1), point(-1, 1, -1), point(1, -1, -1),
-        point(-1, -1, -1, -1), point(1, 1, -1, -1), point(1, -1, 1, -1), point(-1, 1, 1, -1),
-        point(0, 0, 0),
-      ];
     case "pyramid":
-      return [...ring(4, 1.5, 1, Math.PI / 4), ...ring(4, 0.75, -0.2, Math.PI / 4), point(0, -1.4, 0)];
+      return [...ring(4, 1.5, 1, Math.PI / 4), ...ring(4, 1.05, -0.15), point(0, -1.5, 0)];
     case "tri-stack":
       return [...ring(3, 1.3, -1.15), ...ring(3, 1.5, 0, Math.PI / 3, -1), ...ring(3, 1.3, 1.15)];
     case "gem":
@@ -145,7 +139,6 @@ const SHAPES: readonly Shape[] = [
   "prism",
   "antiprism",
   "bipyramid",
-  "twin-tetra",
   "pyramid",
   "tri-stack",
   "gem",
@@ -166,14 +159,18 @@ const polyhedra = family<{ shape: Shape; axis: Axis }>(
       loopMs: axis === "tumble" ? 7000 : 5600,
       samples: 96,
       dots: corners.map(([raw, dir], i): Dot => {
-        const point: Vec3 = [raw[0] / reach, raw[1] / reach, raw[2] / reach];
+        const scaled: Vec3 = [raw[0] / reach, raw[1] / reach, raw[2] / reach];
+        // Counter-turning parts keep their own axis; everything else is tipped
+        // off the spin axis, so corners that lie on it still travel.
+        const point = dir < 0 ? scaled : rotZ(rotX(scaled, 0.5), 0.35);
         return {
           cell: i,
           at: (u) => {
             let p = rotY(point, dir * TAU * u);
             if (axis === "spin") p = rotX(p, 0.56);
             else if (axis === "lean") p = rotZ(rotX(p, -0.4), 0.5);
-            else if (axis === "tumble") p = rotX(p, TAU * u);
+            // Rolls in the picture plane while it spins: never seen face-on.
+            else if (axis === "tumble") p = rotZ(rotX(p, 0.6), TAU * u);
             else p = rotY(rotX(p, 0.7), 0.9 * Math.sin(TAU * u));
             return project(p, 6.3);
           },
@@ -259,38 +256,45 @@ const helix = family<{ strands: number; turns: number; flow: boolean; barrel?: b
   }),
 );
 
-/* -- Twist: rows flipping like cards -------------------------------------- */
+/* -- Twist: rows flip like cards, then columns do ------------------------- */
 
-const twist = family<{ lags: number[]; signs: number[]; spin: boolean }>(
+const twist = family<{ lag: number; signs: number[]; spin: boolean }>(
   "twist",
   false,
   [
-    ["cascade", { lags: [0, 0.15, 0.3], signs: [1, 1, 1], spin: false }],
-    ["middle-first", { lags: [0.15, 0, 0.15], signs: [1, 1, 1], spin: false }],
-    ["counter", { lags: [0, 0, 0], signs: [1, -1, 1], spin: false }],
-    ["louvre", { lags: [0, 0.33, 0.66], signs: [1, 1, 1], spin: true }],
-    ["louvre-counter", { lags: [0, 0.5, 0], signs: [1, -1, 1], spin: true }],
-    ["outside-in", { lags: [0, 0.3, 0], signs: [1, -1, 1], spin: false }],
+    ["cascade", { lag: 0.06, signs: [1, 1, 1], spin: false }],
+    ["sweep", { lag: 0.11, signs: [1, 1, 1], spin: false }],
+    ["louvre", { lag: 0.33, signs: [1, 1, 1], spin: true }],
+    ["scissor", { lag: 0.09, signs: [1, -1, 1], spin: false }],
   ],
-  ({ lags, signs, spin }) => ({
-    loopMs: 4200,
-    samples: 200,
+  ({ lag, signs, spin }) => ({
+    loopMs: spin ? 4200 : 5600,
+    samples: 280,
     dots: Array.from({ length: 9 }, (_, i): Dot => {
       const c = (i % 3) - 1;
-      const r = Math.floor(i / 3);
+      const r = Math.floor(i / 3) - 1;
       return {
         cell: i,
         at: (u) => {
-          const v = u * 2 - lags[r]!;
-          const a = spin
-            ? TAU * u * signs[r]! + lags[r]! * Math.PI
-            : Math.PI * signs[r]! * (easeIO(v / 0.62) + easeIO((v - 1) / 0.62));
-          const z = c * Math.sin(a);
+          let ax: number;
+          let ay: number;
+          if (spin) {
+            ax = TAU * u * signs[r + 1]! + lag * r * Math.PI;
+            ay = TAU * u * signs[c + 1]! + lag * c * Math.PI + Math.PI / 3;
+          } else {
+            // Rows and columns each flip twice a loop, half a beat apart, and a
+            // flip lasts nearly the whole beat: some line is always turning.
+            const rowClock = 2 * u - lag * (r + 1) + 2;
+            const colClock = 2 * u - 0.5 - lag * (c + 1) + 2;
+            ax = Math.PI * signs[r + 1]! * (Math.floor(rowClock) + easeIO(frac(rowClock) / 0.92));
+            ay = Math.PI * signs[c + 1]! * (Math.floor(colClock) + easeIO(frac(colClock) / 0.92));
+          }
+          const z = Math.max(-1, Math.min(1, c * Math.sin(ax) + r * Math.sin(ay)));
           return {
-            x: C + 4.8 * c * Math.cos(a),
-            y: C + (r - 1) * 4.6,
-            s: 1 + 0.16 * z,
-            o: 0.6 + 0.4 * ((z + 1) / 2),
+            x: C + 4.8 * c * Math.cos(ax),
+            y: C + 4.8 * r * Math.cos(ay),
+            s: 1 + 0.14 * z,
+            o: 0.62 + 0.38 * ((z + 1) / 2),
           };
         },
       };
@@ -388,13 +392,15 @@ const atom = family<AtomKind>(
       hoop(0.7, (p, u) => rotX(p, TAU * 2 * u));
       hoop(0.4, (p, u) => rotY(p, -TAU * u));
     } else if (kind === "coin") {
+      // Rocks hard from side to side but never turns fully edge-on, where the
+      // ring would collapse into a line.
       for (let j = 0; j < 8; j += 1) {
         dots.push({
           cell: dots.length,
           at: (u) => {
             const a = (j * TAU) / 8 + TAU * u;
             const flat: Vec3 = [Math.cos(a), Math.sin(a), 0];
-            return project(rotY(flat, TAU * 2 * u), 7);
+            return project(rotY(flat, 1.1 * Math.sin(TAU * u)), 7);
           },
         });
       }
@@ -415,7 +421,7 @@ const atom = family<AtomKind>(
           at: (u) => {
             const a = (j * TAU) / 8 + TAU * u;
             const flat: Vec3 = [Math.cos(a), 0, Math.sin(a)];
-            return project(rotY(rotX(rotY(flat, -TAU * 2 * u), 0.85), TAU * 2 * u), 7);
+            return project(rotX(rotY(rotX(flat, 0.4), TAU * 2 * u), 0.95), 7);
           },
         });
       }
@@ -447,7 +453,8 @@ const knot = family<readonly [number, number]>(
     dots: Array.from({ length: 9 }, (_, i): Dot => ({
       cell: i,
       at: (u) => {
-        const a = TAU * (u + i / 9);
+        // Nine dots on a three-fold knot would stack in threes; nudge the spacing.
+        const a = TAU * (u + i / 9 + (p % 3 === 0 ? i * 0.0123 : 0));
         const tube = 2 + Math.cos(q * a);
         return project(
           [(tube * Math.cos(p * a)) / 3, (tube * Math.sin(p * a)) / 3, Math.sin(q * a)],
