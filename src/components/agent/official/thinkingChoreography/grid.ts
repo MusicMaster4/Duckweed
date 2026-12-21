@@ -451,7 +451,7 @@ const pirouette = family<{
   },
 );
 
-/* -- Stack: dots dropping into the grid, then falling away ---------------- */
+/* -- Stack: dots dropping into the grid and falling away, in a rolling wave */
 
 type StackKind = "tetris" | "columns" | "spiral" | "scatter";
 
@@ -478,20 +478,18 @@ const stack = family<StackKind>(
         else if (kind === "spiral") rank = spiralOrder.indexOf(i);
         else if (kind === "scatter") rank = scatterOrder.indexOf(i);
         const [gx, gy] = gridXY(i);
-        // Falls overlap, and the last dot lands as the first one leaves, so
-        // several dots are always in the air.
-        const enter = rank * 0.035;
-        const leave = 0.6 + rank * 0.018;
         return {
           cell: i,
           at: (u) => {
-            const arriving = clamp01((u - enter) / 0.32);
-            const leaving = clamp01((u - leave) / 0.25);
-            const shown = smooth(arriving / 0.25) * (1 - smooth(leaving / 0.9));
+            // Every dot runs the same drop, rest and fall, a ninth of a loop
+            // behind the last: the grid is always nearly full and never still.
+            const v = frac(u - rank / 9);
+            const arriving = clamp01(v / 0.22);
+            const leaving = clamp01((v - 0.8) / 0.18);
             return {
               x: gx,
               y: lerp(1.6, gy, bounceOut(arriving)) + (16.4 - gy) * leaving * leaving,
-              o: shown,
+              o: smooth(arriving / 0.2) * (1 - smooth((leaving - 0.25) / 0.75)),
             };
           },
         };

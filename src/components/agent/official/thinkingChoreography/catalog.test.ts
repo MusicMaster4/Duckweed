@@ -307,8 +307,9 @@ describe("thinking choreographies", () => {
 
   test("sampling yields closed, ordered keyframes", () => {
     for (const entry of CHOREOGRAPHIES.slice(0, 120)) {
-      const dots = sampledChoreography(entry.id)!;
+      const { dots, ink } = sampledChoreography(entry.id)!;
       expect(dots).toHaveLength(9);
+      expect(ink).toBeGreaterThan(0);
       for (const dot of dots) {
         const first = dot.frames[0]!;
         const last = dot.frames[dot.frames.length - 1]!;

@@ -36,8 +36,8 @@ const tunnel = family<{ inward: boolean; swirl: number; arms: number }>(
           return {
             x: C + radius * Math.cos(a),
             y: C + radius * Math.sin(a),
-            s: 0.3 + 0.9 * p,
-            o: fade(raw, 0.16, 0.16),
+            s: 0.72 + 0.43 * p,
+            o: fade(raw, 0.1, 0.1),
           };
         },
       };
@@ -70,14 +70,14 @@ const drain = family<{ turns: number; outward: boolean; spin: number }>(
       at: (u) => {
         const raw = frac(u + i / 9);
         const p = outward ? 1 - raw : raw;
-        const radius = 7.5 * Math.pow(1 - p, 1.15);
+        // Stops short of the centre, where a spiral arm would bunch into a knot.
+        const radius = 1.4 + 6.1 * Math.pow(1 - p, 1.1);
         const a = TAU * (turns * p + spin * u);
         return {
           x: C + radius * Math.cos(a),
           y: C + radius * Math.sin(a),
-          s: 0.35 + 0.8 * (1 - p),
-          // Gone before the centre, where a spiral arm would bunch into a knot.
-          o: outward ? fade(raw, 0.32, 0.12) : fade(raw, 0.12, 0.32),
+          s: 0.72 + 0.43 * (1 - p),
+          o: fade(raw, 0.1, 0.1),
         };
       },
     })),
@@ -197,14 +197,14 @@ const rain = family<RainKind>(
             return {
               x: (kind === "meteors" ? 5.5 : 3.6) + group * (kind === "meteors" ? 3.6 : 5.4) + drift,
               y: 1.6 + 14.8 * p,
-              o: fade(p) * (1 - 0.3 * streak),
+              o: fade(p, 0.1, 0.1) * (1 - 0.1 * streak),
             };
           }
           const p = frac(u + offset);
           let x = lane;
           if (kind === "snow") x += 1.3 * Math.sin(TAU * (2 * u + offset));
           else if (kind === "slanted") x = 3.3 + (lane - 1.6) * 0.75 + 3 * (p - 0.5);
-          return { x: Math.min(16.4, Math.max(1.6, x)), y: 1.6 + 14.8 * p, o: fade(p) };
+          return { x: Math.min(16.4, Math.max(1.6, x)), y: 1.6 + 14.8 * p, o: fade(p, 0.1, 0.1) };
         },
       };
     }),

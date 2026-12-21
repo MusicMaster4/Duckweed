@@ -429,7 +429,7 @@ const snake = family<() => (p: number) => Vec2>(
         cell: i,
         at: (u) => {
           const [x, y] = walk(u - i * 0.05);
-          return { x, y, o: 1 - 0.06 * i };
+          return { x, y, o: 1 - 0.03 * i };
         },
       })),
     };
@@ -461,7 +461,7 @@ const billiards = family<readonly [a: number, b: number, shift: number, chain: b
         return {
           x: C + 7.3 * tri(a * p + shift),
           y: C + 7.3 * tri(b * p),
-          o: chain ? 1 - 0.06 * i : 1,
+          o: chain ? 1 - 0.03 * i : 1,
         };
       },
     })),

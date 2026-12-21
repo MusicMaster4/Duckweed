@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { sampledChoreography } from "./thinkingChoreography/catalog";
 import { REST } from "./thinkingChoreography/kit";
+import { pulseLight } from "./thinkingPulseLight";
 import { thinkingPulsePatternFor } from "./thinkingPulsePatterns";
 
 const CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -22,6 +23,9 @@ function prefersReducedMotion(): boolean {
  * Movement runs through the Web Animations API on transform and opacity only,
  * so it stays on the compositor and costs the UI thread nothing per frame.
  * The lighting is plain CSS on the inner dot, picked by data-motion.
+ *
+ * Every indicator is levelled to the same mean visibility: a dim envelope or
+ * a movement that draws little ink gets a stronger steady body under its dots.
  */
 export function ActivityPulse({
   active,
@@ -34,17 +38,21 @@ export function ActivityPulse({
   // Registry-backed: remounts (tab switch, pane split) must not roll a new pattern.
   const pattern = thinkingPulsePatternFor(clusterId);
   const root = useRef<HTMLSpanElement>(null);
+  const light = useMemo(() => {
+    if (!active) return null;
+    return pulseLight(pattern.motion, sampledChoreography(pattern.choreography)?.ink ?? 1);
+  }, [active, pattern.motion, pattern.choreography]);
 
   useEffect(() => {
     const node = root.current;
     if (!active || !node || typeof node.animate !== "function") return;
     if (prefersReducedMotion()) return;
 
-    const dots = sampledChoreography(pattern.choreography);
-    if (!dots) return;
+    const sampled = sampledChoreography(pattern.choreography);
+    if (!sampled) return;
 
     const animations: Animation[] = [];
-    for (const dot of dots) {
+    for (const dot of sampled.dots) {
       const mover = node.children[dot.cell];
       if (!(mover instanceof HTMLElement)) continue;
       const animation = mover.animate(
@@ -75,7 +83,15 @@ export function ActivityPulse({
       data-pattern={pattern.id}
       data-choreography={pattern.choreography}
       aria-hidden="true"
-      style={active && pattern.turn ? { transform: `rotate(${pattern.turn}deg)` } : undefined}
+      style={
+        light
+          ? ({
+              transform: pattern.turn ? `rotate(${pattern.turn}deg)` : undefined,
+              "--pulse-body": light.body.toFixed(3),
+              "--pulse-rest": light.rest.toFixed(3),
+            } as React.CSSProperties)
+          : undefined
+      }
     >
       {CELLS.map((cell) => {
         const step = pattern.steps[cell]!;

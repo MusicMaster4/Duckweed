@@ -74,6 +74,24 @@ function simplify(frames: SampledFrame[]): SampledFrame[] {
   return kept;
 }
 
+/**
+ * How much a movement shows, 0 to 1: the mean over the loop and over the dots
+ * of opacity times area. A movement whose dots shrink with depth or fade while
+ * they wrap draws less than one whose dots are always whole.
+ */
+export function inkOf(dots: readonly SampledDot[]): number {
+  let total = 0;
+  for (const dot of dots) {
+    for (let index = 1; index < dot.frames.length; index += 1) {
+      const a = dot.frames[index - 1]!;
+      const b = dot.frames[index]!;
+      const mean = (a.opacity * a.scale ** 2 + b.opacity * b.scale ** 2) / 2;
+      total += mean * (b.offset - a.offset);
+    }
+  }
+  return total / dots.length;
+}
+
 /** Turn a choreography into per-dot keyframes ready for the Web Animations API. */
 export function sampleChoreography(choreography: Choreography): SampledDot[] {
   const samples = choreography.samples ?? DEFAULT_SAMPLES;

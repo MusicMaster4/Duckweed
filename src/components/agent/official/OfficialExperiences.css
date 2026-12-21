@@ -1240,14 +1240,17 @@ strong.agent-activity-history-summary {
   opacity: 0.28;
 }
 
-/* A dim body under the lit dot, so a moving dot stays readable between beats. */
+/* A steady body under the lit dot, so a moving dot stays readable between
+   beats. Its opacity is set per indicator (thinkingPulseLight.ts) to level
+   them: a dim light envelope or a movement that draws little ink gets a
+   stronger body, so every indicator is equally visible on average. */
 .agent-activity-pulse.is-active > span::before {
   position: absolute;
   inset: 0;
   border-radius: 50%;
   background: var(--activity-accent);
   content: "";
-  opacity: 0.3;
+  opacity: var(--pulse-body, 0.3);
 }
 
 .agent-activity-pulse.is-active > span > span {
@@ -1579,10 +1582,11 @@ strong.agent-activity-history-summary {
   animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
 }
 
-/* Dots a pattern leaves dark on purpose; kept dimmer than the resting glow. */
+/* Dots a pattern never lights. They do not flash, but sit at the envelope's
+   mean brightness so they show as much as the dots that do. */
 .agent-activity-pulse.is-active > span > span.is-idle {
   animation: none;
-  opacity: 0.14;
+  opacity: var(--pulse-rest, 0.4);
 }
 
 /* Light envelopes. A motion never moves or resizes a dot: where the dot is
@@ -2073,6 +2077,8 @@ strong.agent-activity-history-summary {
 /* Three unevenly spaced hits, hard on and hard off, like a bad contact. */
 @keyframes agent-activity-crackle {
   0%,
+  6%,
+  88%,
   100% {
     opacity: 0.18;
   }
@@ -2082,9 +2088,19 @@ strong.agent-activity-history-summary {
     opacity: 1;
   }
 
+  27%,
+  32% {
+    opacity: 0.22;
+  }
+
   38%,
   44% {
     opacity: 0.86;
+  }
+
+  52%,
+  60% {
+    opacity: 0.22;
   }
 
   66%,

@@ -190,8 +190,9 @@ export function project([x, y, z]: Vec3, radius: number): Pose {
   return {
     x: C + x * radius,
     y: C + y * radius,
-    s: 0.62 + 0.5 * depth,
-    o: 0.42 + 0.58 * depth,
+    // Far dots stay well visible: depth is a hint, not a fade to nothing.
+    s: 0.8 + 0.35 * depth,
+    o: 0.72 + 0.28 * depth,
   };
 }
 

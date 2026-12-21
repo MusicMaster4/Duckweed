@@ -249,7 +249,7 @@ const helix = family<{ strands: number; turns: number; flow: boolean; barrel?: b
         const radius = barrel ? Math.sqrt(1 - 0.8 * y * y) : 1;
         const a = TAU * (turns * p + (flow ? 0 : u)) + ((i % strands) * TAU) / strands;
         const pose = project([radius * Math.cos(a), y * 1.16, radius * Math.sin(a)], 6.2);
-        if (flow) pose.o = (pose.o ?? 1) * fade(p);
+        if (flow) pose.o = (pose.o ?? 1) * fade(p, 0.08, 0.08);
         return pose;
       },
     })),
@@ -294,7 +294,7 @@ const twist = family<{ lag: number; signs: number[]; spin: boolean }>(
             x: C + 4.8 * c * Math.cos(ax),
             y: C + 4.8 * r * Math.cos(ay),
             s: 1 + 0.14 * z,
-            o: 0.62 + 0.38 * ((z + 1) / 2),
+            o: 0.8 + 0.2 * ((z + 1) / 2),
           };
         },
       };
@@ -513,7 +513,7 @@ const braid = family<BraidKind>(
               : TAU * 1.5 * p + (strand * TAU) / strands - (kind === "rope" ? TAU * u : 0);
           const z = kind === "plait" ? Math.sin(2 * a) : Math.cos(a);
           const pose = project([0.86 * Math.sin(a), 2.28 * p - 1.14, z], 6.5);
-          pose.o = (pose.o ?? 1) * fade(p);
+          pose.o = (pose.o ?? 1) * fade(p, 0.08, 0.08);
           return pose;
         },
       });
@@ -551,8 +551,8 @@ const runway = family<RunwayKind>(
           return {
             x: C + lane * (1.1 + (kind === "swerve" ? 4.4 : 5.6) * Math.pow(p, 1.3)) + swerve,
             y: 3.2 + 12.6 * Math.pow(p, 1.8) + hill,
-            s: 0.4 + 0.75 * p,
-            o: fade(raw),
+            s: 0.72 + 0.43 * p,
+            o: fade(raw, 0.1, 0.12),
           };
         },
       };
@@ -587,8 +587,8 @@ const parallax = family<{ rows: number[]; dirs: number[] }>(
           return {
             x: 1.6 + 14.8 * travel,
             y: rows[layer]! + scatter,
-            s: 0.62 + 0.24 * layer,
-            o: fade(p) * (0.6 + 0.2 * layer),
+            s: 0.82 + 0.15 * layer,
+            o: fade(p, 0.1, 0.1),
           };
         },
       };
