@@ -348,7 +348,7 @@ export function SettingsMenu({
     matches("about updates version stable beta command palette");
   const showStatistics = section === "Statistics" && !searching;
   const statisticsHit =
-    searching && matches("statistics usage activity threads daily models labs time focus peak hour streak agent turns");
+    searching && matches("statistics usage activity threads models labs focus peak hour streak agent turns weekly daily records averages all time");
   const aiKeyHit = matches(
     "ai artificial intelligence openrouter api key token credential store save remove secret",
   );
@@ -492,7 +492,7 @@ export function SettingsMenu({
               >
                 <span className="settings-copy">
                   <strong>Thread activity</strong>
-                  <span>Threads, agent turns, models and focus hours</span>
+                  <span>Threads, agent turns, models, focus patterns and daily records</span>
                 </span>
                 <small className="settings-value">Open</small>
               </button>

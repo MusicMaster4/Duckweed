@@ -533,15 +533,22 @@ current interface and continue running until you exit them.
 
 ## Statistics
 
-Open **Settings > Statistics** to compare threads opened and focused time over
-7, 14, or 30 days. Select a date to see both values. Switch the model list to
-**Open now** to include sleeping threads and see their current models.
+Open **Settings > Statistics** to compare threads, agent turns and focus time
+over 7, 14 or 30 days, or choose **All time** for all available workspace history.
+Longer ranges group the chart by week, month or year. Hover over a bar to see
+its breakdown. Switch the model list to **Open now** to include sleeping threads
+and see their current models.
+
+**Weekly focus** maps focused time by weekday and local hour. **Daily records**
+shows the most recent day to reach each peak. Averages use days with at least
+one thread opening, agent turn or focus sample.
 
 Each new or resumed project thread counts once under its first reported model.
 Restoring an existing workspace or changing tabs does not add another opening.
 Focused time excludes hidden windows, lockouts and long timer gaps during sleep.
-Counters start with this version and stay in the local workspace for 30 days.
-Statistics never scan old conversations or query provider quotas.
+Daily counters stay in the local workspace. Earlier versions kept only 30 days,
+so **All time** starts with the oldest remaining data. Statistics never scan
+old conversations or query provider quotas.
 
 ## Local data and public sharing
 
