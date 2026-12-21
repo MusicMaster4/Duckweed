@@ -21,7 +21,7 @@ import { SubagentBoardAnchor, SubagentBoardForActivities } from "../subagents/Su
 import { useSubagentActivityUi } from "../subagents/SubagentUiContext";
 import { toolLoadingPhase } from "../toolLoadingPhase";
 import { preparingMessageFor, thinkingHeadlineFor } from "./preparingMessages";
-import { thinkingPulsePatternFor } from "./thinkingPulsePatterns";
+import { ActivityPulse } from "./ActivityPulse";
 
 export interface ExperienceProps {
   items: AgentItem[];
@@ -788,46 +788,6 @@ export const ToolActivity = memo(function ToolActivity({
     </section>
   );
 });
-
-function ActivityPulse({
-  active,
-  clusterId,
-}: {
-  active: boolean;
-  /** Stable id for this thinking wait; keeps the matrix across remounts. */
-  clusterId: string;
-}) {
-  // Registry-backed: remounts (tab switch, pane split) must not roll a new pattern.
-  const pattern = thinkingPulsePatternFor(clusterId);
-  return (
-    <span
-      className={`agent-activity-pulse${active ? " is-active" : " is-settled"}`}
-      data-motion={pattern.motion}
-      data-pattern={pattern.id}
-      aria-hidden="true"
-    >
-      {Array.from({ length: 9 }, (_, index) => {
-        const step = pattern.steps[index]!;
-        if (step < 0) return <span key={index} className="is-idle" />;
-        return (
-          <span
-            key={index}
-            style={
-              {
-                "--pulse-duration": `${pattern.durationMs}ms`,
-                "--pulse-delay": `${step * pattern.stepMs}ms`,
-                // Offset from the centre cell, for motions that move the
-                // matrix as one body (inhale, vortex, shear, ...).
-                "--pulse-x": (index % 3) - 1,
-                "--pulse-y": Math.floor(index / 3) - 1,
-              } as React.CSSProperties
-            }
-          />
-        );
-      })}
-    </span>
-  );
-}
 
 /**
  * Inline continuity marker for the gap after an interim assistant update.

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { CHOREOGRAPHIES } from "./thinkingChoreography/catalog";
 import {
   THINKING_PULSE_PATTERNS,
   thinkingPulsePatternFor,
@@ -71,7 +72,7 @@ describe("thinking pulse patterns", () => {
         steps = rotateClockwise(steps);
       }
 
-      expect(rotation).toEqual({ ...original, id: rotation.id, steps });
+      expect(rotation).toEqual({ ...original, id: rotation.id, steps, turn: angle });
     }
   });
 
@@ -523,105 +524,58 @@ describe("thinking pulse patterns", () => {
   });
 
   /**
-   * The body motions move each cell along its offset from the centre. Without
-   * --pulse-x and --pulse-y in a keyframe they would collapse into a plain
-   * blink, so every one of them must read at least one of the two.
+   * A motion is a light envelope and nothing else. Where a dot sits, and how
+   * large it reads, belong to its choreography; a transform or a size in a
+   * motion keyframe would fight the movement and bring back matrices whose
+   * dots look larger or smaller than the pane next to them.
    */
-  test("the body motions are driven by each cell's offset from the centre", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
-    const bodyMotions = [
-      "inhale",
-      "exhale",
-      "vortex",
-      "heartbeat",
-      "ricochet",
-      "pinch",
-      "squeeze",
-      "shear",
-      "lean",
-      "rock",
-    ];
-
-    for (const motion of bodyMotions) {
-      const block = css.match(
-        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
-      );
-      expect(block).not.toBeNull();
-      expect(block![0]).toMatch(/var\(--pulse-[xy]\)/);
-    }
-  });
-
-  /**
-   * The sixth bank is the still one: its cells light and go dark where they
-   * are. A transform in any of its keyframes would put the grid back in
-   * motion, so guard the stylesheet as well as the pool.
-   */
-  test("the sixth bank's motions never move a cell", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
-
-    for (const motion of ["lamp", "wink", "ember", "morse", "fade"]) {
-      const block = css.match(
-        new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
-      );
-      expect(block).not.toBeNull();
-      expect(block![0]).not.toContain("transform");
-    }
-  });
-
-  /**
-   * Every matrix uses the same 2.5px cell as the original catalog. A motion
-   * that overrides --pulse-cell, or that scales a cell past the original
-   * band, reads as a grid of larger or smaller squares than the pane next
-   * to it.
-   */
-  test("every matrix uses the original catalog cell size", async () => {
-    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
-
-    expect(css).toMatch(
-      /\.agent-activity-pulse > span\s*\{[^}]*width: var\(--pulse-cell, 2\.5px\)/,
-    );
-    expect(css).toMatch(
-      /\.agent-activity-pulse > span\s*\{[^}]*height: var\(--pulse-cell, 2\.5px\)/,
-    );
-
-    const overrides = [
-      ...css.matchAll(
-        /\.agent-activity-pulse\[data-motion="([^"]+)"\][^{]*\{([^}]*)\}/g,
-      ),
-    ];
-    for (const [, motion, body] of overrides) {
-      const cell = body.match(/--pulse-cell:\s*([\d.]+)px/);
-      if (cell) {
-        expect({ motion, cell: Number(cell[1]) }).toEqual({
-          motion,
-          cell: 2.5,
-        });
-      }
-    }
-  });
-
-  /**
-   * Every cell in every matrix is the same 2.5px dot at every moment. Motions
-   * carry the matrix through brightness and position only; any scale, zoom,
-   * or size change reads as a grid of larger or smaller dots than the pane
-   * next to it.
-   */
-  test("no motion changes the size of a cell", async () => {
+  test("no motion moves or resizes a dot", async () => {
     const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
     const motions = new Set(THINKING_PULSE_PATTERNS.map((pattern) => pattern.motion));
-    const resizing: string[] = [];
+    const offenders: string[] = [];
 
     for (const motion of motions) {
       const block = css.match(
         new RegExp(`@keyframes agent-activity-${motion}\\s*\\{[\\s\\S]*?\\n\\}`),
       )![0];
 
-      if (/scale|zoom|width|height|matrix|--pulse-cell/.test(block)) {
-        resizing.push(motion);
+      if (/transform|translate|scale|zoom|width|height|--pulse/.test(block)) {
+        offenders.push(motion);
       }
+      expect(block).toContain("opacity");
     }
 
-    expect(resizing).toEqual([]);
+    expect(offenders).toEqual([]);
+  });
+
+  /**
+   * Every dot is the same 2.5px circle in every indicator. The mover carries
+   * the size; the lit dot fills it.
+   */
+  test("every indicator uses one dot size", async () => {
+    const css = await Bun.file(`${import.meta.dir}/OfficialExperiences.css`).text();
+
+    expect(css).toMatch(
+      /\.agent-activity-pulse > span\s*\{[^}]*width: 2\.5px;[^}]*height: 2\.5px;/,
+    );
+    expect(css).toMatch(
+      /\.agent-activity-pulse > span > span\s*\{[^}]*inset: 0;[^}]*border-radius: 50%;/,
+    );
+    expect(css).not.toContain("--pulse-cell");
+
+    // No per-motion rule may size the dot differently.
+    const overrides = [
+      ...css.matchAll(
+        /\.agent-activity-pulse[^{]*\[data-motion="([^"]+)"\][^{]*\{([^}]*)\}/g,
+      ),
+    ];
+    expect(overrides.length).toBeGreaterThan(0);
+    for (const [, motion, body] of overrides) {
+      expect({ motion, sized: /width|height|inset|scale/.test(body!) }).toEqual({
+        motion,
+        sized: false,
+      });
+    }
   });
 
   /**
@@ -919,6 +873,35 @@ describe("thinking pulse patterns", () => {
       for (let cell = 0; cell < 9; cell += 1) {
         expect(pattern.steps[cell]! >= 0).toBe(pattern.steps[8 - cell]! >= 0);
       }
+    }
+  });
+
+  /**
+   * Each authored pattern has a movement nobody else has. Its quarter-turns
+   * reuse that movement, turned by the same angle as their lighting.
+   */
+  test("every authored pattern has a movement of its own", () => {
+    const known = new Set(CHOREOGRAPHIES.map((entry) => entry.id));
+    const rotatedSuffix = /-rotated-(90|180|270)$/;
+    const originals = THINKING_PULSE_PATTERNS.filter(
+      (pattern) => !rotatedSuffix.test(pattern.id),
+    );
+
+    expect(new Set(originals.map((pattern) => pattern.choreography)).size).toBe(
+      originals.length,
+    );
+
+    const byId = new Map(originals.map((pattern) => [pattern.id, pattern]));
+    for (const pattern of THINKING_PULSE_PATTERNS) {
+      expect(known.has(pattern.choreography)).toBe(true);
+      const match = pattern.id.match(rotatedSuffix);
+      if (!match) {
+        expect(pattern.turn).toBe(0);
+        continue;
+      }
+      const source = byId.get(pattern.id.replace(rotatedSuffix, ""))!;
+      expect(pattern.turn).toBe(Number(match[1]) as 90 | 180 | 270);
+      expect(pattern.choreography).toBe(source.choreography);
     }
   });
 

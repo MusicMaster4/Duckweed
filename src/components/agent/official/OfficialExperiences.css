@@ -1208,368 +1208,384 @@ strong.agent-activity-history-summary {
   opacity: 0.58;
 }
 
+/* The thinking indicator: nine dots in an 18px box. Each outer span is a
+   mover, placed by an inline transform (the resting 3 by 3 matrix) and, while
+   the indicator is active, driven along its choreography by the Web Animations
+   API. The inner span is the dot itself; the data-motion rules below only
+   shape how it brightens and dims. */
 .agent-activity-pulse {
-  display: grid;
+  position: relative;
+  display: block;
   width: 18px;
   height: 18px;
   flex: none;
-  grid-template-columns: repeat(3, 2.5px);
-  grid-template-rows: repeat(3, 2.5px);
-  place-content: center;
-  /* Cells that size up past their track stay centred on it. */
-  place-items: center;
-  gap: 1.5px;
 }
 
+/* Every dot is 2.5px, in every choreography. Movers scale only as a depth cue. */
 .agent-activity-pulse > span {
-  width: var(--pulse-cell, 2.5px);
-  height: var(--pulse-cell, 2.5px);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2.5px;
+  height: 2.5px;
+  margin: -1.25px 0 0 -1.25px;
+}
+
+.agent-activity-pulse > span > span {
+  position: absolute;
+  inset: 0;
   border-radius: 50%;
   background: var(--activity-accent);
   opacity: 0.28;
 }
 
-.agent-activity-pulse.is-active > span {
+/* A dim body under the lit dot, so a moving dot stays readable between beats. */
+.agent-activity-pulse.is-active > span::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--activity-accent);
+  content: "";
+  opacity: 0.3;
+}
+
+.agent-activity-pulse.is-active > span > span {
   animation-duration: var(--pulse-duration);
   animation-delay: var(--pulse-delay);
   animation-iteration-count: infinite;
   animation-fill-mode: both;
 }
 
-.agent-activity-pulse.is-active[data-motion="chase"] > span {
+.agent-activity-pulse.is-active[data-motion="chase"] > span > span {
   animation-name: agent-activity-chase;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="blink"] > span {
+.agent-activity-pulse.is-active[data-motion="blink"] > span > span {
   animation-name: agent-activity-blink;
   animation-timing-function: steps(2, jump-none);
 }
 
-.agent-activity-pulse.is-active[data-motion="ripple"] > span {
+.agent-activity-pulse.is-active[data-motion="ripple"] > span > span {
   animation-name: agent-activity-ripple;
   animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="comet"] > span {
+.agent-activity-pulse.is-active[data-motion="comet"] > span > span {
   animation-name: agent-activity-comet;
   animation-timing-function: ease-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="breathe"] > span {
+.agent-activity-pulse.is-active[data-motion="breathe"] > span > span {
   animation-name: agent-activity-breathe;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="flicker"] > span {
+.agent-activity-pulse.is-active[data-motion="flicker"] > span > span {
   animation-name: agent-activity-flicker;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="swell"] > span {
+.agent-activity-pulse.is-active[data-motion="swell"] > span > span {
   animation-name: agent-activity-swell;
   animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="drift"] > span {
+.agent-activity-pulse.is-active[data-motion="drift"] > span > span {
   animation-name: agent-activity-drift;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="sway"] > span {
+.agent-activity-pulse.is-active[data-motion="sway"] > span > span {
   animation-name: agent-activity-sway;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="spark"] > span {
+.agent-activity-pulse.is-active[data-motion="spark"] > span > span {
   animation-name: agent-activity-spark;
   animation-timing-function: ease-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="settle"] > span {
+.agent-activity-pulse.is-active[data-motion="settle"] > span > span {
   animation-name: agent-activity-settle;
   animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="echo"] > span {
+.agent-activity-pulse.is-active[data-motion="echo"] > span > span {
   animation-name: agent-activity-echo;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="triplet"] > span {
+.agent-activity-pulse.is-active[data-motion="triplet"] > span > span {
   animation-name: agent-activity-triplet;
   animation-timing-function: ease-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="bloom"] > span {
+.agent-activity-pulse.is-active[data-motion="bloom"] > span > span {
   animation-name: agent-activity-bloom;
   animation-timing-function: cubic-bezier(0.3, 1.35, 0.5, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="shimmer"] > span {
+.agent-activity-pulse.is-active[data-motion="shimmer"] > span > span {
   animation-name: agent-activity-shimmer;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="throb"] > span {
+.agent-activity-pulse.is-active[data-motion="throb"] > span > span {
   animation-name: agent-activity-throb;
   animation-timing-function: cubic-bezier(0.45, 0, 0.15, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="cascade"] > span {
+.agent-activity-pulse.is-active[data-motion="cascade"] > span > span {
   animation-name: agent-activity-cascade;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="stutter"] > span {
+.agent-activity-pulse.is-active[data-motion="stutter"] > span > span {
   animation-name: agent-activity-stutter;
   animation-timing-function: steps(3, jump-none);
 }
 
-.agent-activity-pulse.is-active[data-motion="orbit"] > span {
+.agent-activity-pulse.is-active[data-motion="orbit"] > span > span {
   animation-name: agent-activity-orbit;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="quiver"] > span {
+.agent-activity-pulse.is-active[data-motion="quiver"] > span > span {
   animation-name: agent-activity-quiver;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="pop"] > span {
+.agent-activity-pulse.is-active[data-motion="pop"] > span > span {
   animation-name: agent-activity-pop;
   animation-timing-function: cubic-bezier(0.2, 1.6, 0.4, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="gleam"] > span {
+.agent-activity-pulse.is-active[data-motion="gleam"] > span > span {
   animation-name: agent-activity-gleam;
   animation-timing-function: cubic-bezier(0.55, 0, 0.45, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="tumble"] > span {
+.agent-activity-pulse.is-active[data-motion="tumble"] > span > span {
   animation-name: agent-activity-tumble;
   animation-timing-function: cubic-bezier(0.5, 0.05, 0.5, 0.95);
 }
 
-.agent-activity-pulse.is-active[data-motion="surge"] > span {
+.agent-activity-pulse.is-active[data-motion="surge"] > span > span {
   animation-name: agent-activity-surge;
   animation-timing-function: cubic-bezier(0.7, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="wobble"] > span {
+.agent-activity-pulse.is-active[data-motion="wobble"] > span > span {
   animation-name: agent-activity-wobble;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="flare"] > span {
+.agent-activity-pulse.is-active[data-motion="flare"] > span > span {
   animation-name: agent-activity-flare;
   animation-timing-function: cubic-bezier(0.1, 0.9, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="sink"] > span {
+.agent-activity-pulse.is-active[data-motion="sink"] > span > span {
   animation-name: agent-activity-sink;
   animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="skid"] > span {
+.agent-activity-pulse.is-active[data-motion="skid"] > span > span {
   animation-name: agent-activity-skid;
   animation-timing-function: cubic-bezier(0.85, 0, 0.15, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="halo"] > span {
+.agent-activity-pulse.is-active[data-motion="halo"] > span > span {
   animation-name: agent-activity-halo;
   animation-timing-function: ease-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="crackle"] > span {
+.agent-activity-pulse.is-active[data-motion="crackle"] > span > span {
   animation-name: agent-activity-crackle;
   animation-timing-function: steps(4, jump-none);
 }
 
-.agent-activity-pulse.is-active[data-motion="undertow"] > span {
+.agent-activity-pulse.is-active[data-motion="undertow"] > span > span {
   animation-name: agent-activity-undertow;
   animation-timing-function: cubic-bezier(0.3, 0, 0.7, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="beacon"] > span {
+.agent-activity-pulse.is-active[data-motion="beacon"] > span > span {
   animation-name: agent-activity-beacon;
   animation-timing-function: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="swing"] > span {
+.agent-activity-pulse.is-active[data-motion="swing"] > span > span {
   animation-name: agent-activity-swing;
   animation-timing-function: cubic-bezier(0.36, 0, 0.64, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="sprout"] > span {
+.agent-activity-pulse.is-active[data-motion="sprout"] > span > span {
   animation-name: agent-activity-sprout;
   animation-timing-function: cubic-bezier(0.34, 1.3, 0.64, 1);
 }
 
-/* The still motions: these only take a cell from dark to lit and back, so the
-   matrix keeps its shape instead of moving. No transform belongs in any of
-   them, or the grid stops reading as a grid of lamps. */
 
-.agent-activity-pulse.is-active[data-motion="lamp"] > span {
+.agent-activity-pulse.is-active[data-motion="lamp"] > span > span {
   animation-name: agent-activity-lamp;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="wink"] > span {
+.agent-activity-pulse.is-active[data-motion="wink"] > span > span {
   animation-name: agent-activity-wink;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="ember"] > span {
+.agent-activity-pulse.is-active[data-motion="ember"] > span > span {
   animation-name: agent-activity-ember;
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.4, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="morse"] > span {
+.agent-activity-pulse.is-active[data-motion="morse"] > span > span {
   animation-name: agent-activity-morse;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="fade"] > span {
+.agent-activity-pulse.is-active[data-motion="fade"] > span > span {
   animation-name: agent-activity-fade;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="bob"] > span {
+.agent-activity-pulse.is-active[data-motion="bob"] > span > span {
   animation-name: agent-activity-bob;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="jolt"] > span {
+.agent-activity-pulse.is-active[data-motion="jolt"] > span > span {
   animation-name: agent-activity-jolt;
   animation-timing-function: cubic-bezier(0.12, 0.9, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="glide"] > span {
+.agent-activity-pulse.is-active[data-motion="glide"] > span > span {
   animation-name: agent-activity-glide;
   animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="bounce"] > span {
+.agent-activity-pulse.is-active[data-motion="bounce"] > span > span {
   animation-name: agent-activity-bounce;
   animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="zigzag"] > span {
+.agent-activity-pulse.is-active[data-motion="zigzag"] > span > span {
   animation-name: agent-activity-zigzag;
   animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="spiral"] > span {
+.agent-activity-pulse.is-active[data-motion="spiral"] > span > span {
   animation-name: agent-activity-spiral;
   animation-timing-function: linear;
 }
 
-.agent-activity-pulse.is-active[data-motion="vault"] > span {
+.agent-activity-pulse.is-active[data-motion="vault"] > span > span {
   animation-name: agent-activity-vault;
   animation-timing-function: cubic-bezier(0.25, 0.6, 0.4, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="flip"] > span {
+.agent-activity-pulse.is-active[data-motion="flip"] > span > span {
   animation-name: agent-activity-flip;
   animation-timing-function: cubic-bezier(0.55, 0, 0.45, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="chime"] > span {
+.agent-activity-pulse.is-active[data-motion="chime"] > span > span {
   animation-name: agent-activity-chime;
   animation-timing-function: cubic-bezier(0.12, 0.8, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="flutter"] > span {
+.agent-activity-pulse.is-active[data-motion="flutter"] > span > span {
   animation-name: agent-activity-flutter;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="recoil"] > span {
+.agent-activity-pulse.is-active[data-motion="recoil"] > span > span {
   animation-name: agent-activity-recoil;
   animation-timing-function: cubic-bezier(0.36, 1.4, 0.5, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="dart"] > span {
+.agent-activity-pulse.is-active[data-motion="dart"] > span > span {
   animation-name: agent-activity-dart;
   animation-timing-function: cubic-bezier(0.9, 0, 0.1, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="waft"] > span {
+.agent-activity-pulse.is-active[data-motion="waft"] > span > span {
   animation-name: agent-activity-waft;
   animation-timing-function: cubic-bezier(0.22, 0.8, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="ratchet"] > span {
+.agent-activity-pulse.is-active[data-motion="ratchet"] > span > span {
   animation-name: agent-activity-ratchet;
   animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="drip"] > span {
+.agent-activity-pulse.is-active[data-motion="drip"] > span > span {
   animation-name: agent-activity-drip;
   animation-timing-function: cubic-bezier(0.5, 0, 0.3, 1);
 }
 
-/* The body motions: --pulse-x and --pulse-y hold each cell's offset from the
-   centre cell (-1, 0 or 1), so the whole matrix can draw in, open out, turn,
-   or slide as one shape. Cells only move; their size never changes. */
 
-.agent-activity-pulse.is-active[data-motion="inhale"] > span {
+.agent-activity-pulse.is-active[data-motion="inhale"] > span > span {
   animation-name: agent-activity-inhale;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="exhale"] > span {
+.agent-activity-pulse.is-active[data-motion="exhale"] > span > span {
   animation-name: agent-activity-exhale;
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="vortex"] > span {
+.agent-activity-pulse.is-active[data-motion="vortex"] > span > span {
   animation-name: agent-activity-vortex;
   animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="heartbeat"] > span {
+.agent-activity-pulse.is-active[data-motion="heartbeat"] > span > span {
   animation-name: agent-activity-heartbeat;
   animation-timing-function: ease-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="ricochet"] > span {
+.agent-activity-pulse.is-active[data-motion="ricochet"] > span > span {
   animation-name: agent-activity-ricochet;
   animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="pinch"] > span {
+.agent-activity-pulse.is-active[data-motion="pinch"] > span > span {
   animation-name: agent-activity-pinch;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="squeeze"] > span {
+.agent-activity-pulse.is-active[data-motion="squeeze"] > span > span {
   animation-name: agent-activity-squeeze;
   animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="shear"] > span {
+.agent-activity-pulse.is-active[data-motion="shear"] > span > span {
   animation-name: agent-activity-shear;
   animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-.agent-activity-pulse.is-active[data-motion="lean"] > span {
+.agent-activity-pulse.is-active[data-motion="lean"] > span > span {
   animation-name: agent-activity-lean;
   animation-timing-function: ease-in-out;
 }
 
-.agent-activity-pulse.is-active[data-motion="rock"] > span {
+.agent-activity-pulse.is-active[data-motion="rock"] > span > span {
   animation-name: agent-activity-rock;
   animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
 }
 
-/* Cells a pattern leaves dark on purpose; kept dimmer than the resting glow. */
-.agent-activity-pulse.is-active > span.is-idle {
+/* Dots a pattern leaves dark on purpose; kept dimmer than the resting glow. */
+.agent-activity-pulse.is-active > span > span.is-idle {
   animation: none;
   opacity: 0.14;
 }
 
+/* Light envelopes. A motion never moves or resizes a dot: where the dot is
+   belongs to its choreography, so these animate opacity and nothing else. */
 @keyframes agent-activity-chase {
   0%,
   58%,
@@ -1677,36 +1693,29 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Travels up the cell instead of only brightening in place. */
 @keyframes agent-activity-drift {
   0%,
   100% {
     opacity: 0.18;
-    transform: translateY(1px);
   }
 
   34% {
     opacity: 0.95;
-    transform: translateY(0);
   }
 
   68% {
     opacity: 0.3;
-    transform: translateY(-1px);
   }
 }
 
-/* Sideways counterpart to drift, so the two read as different axes. */
 @keyframes agent-activity-sway {
   0%,
   100% {
     opacity: 0.2;
-    transform: translateX(-0.9px);
   }
 
   50% {
     opacity: 0.9;
-    transform: translateX(0.9px);
   }
 }
 
@@ -1731,7 +1740,7 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Two full pulses per cycle, so every lit cell fires twice per pass. */
+/* Two full pulses per cycle, so every lit dot fires twice per pass. */
 @keyframes agent-activity-echo {
   0%,
   44%,
@@ -1781,8 +1790,7 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Bright flash that dips, rebounds, then brightens once more before fading.
-   Every cell in the grid fires, so the whole matrix blooms open. */
+/* Bright flash that dips, rebounds, then brightens once more before fading. */
 @keyframes agent-activity-bloom {
   0%,
   100% {
@@ -1853,17 +1861,14 @@ strong.agent-activity-history-summary {
   0%,
   100% {
     opacity: 0.14;
-    transform: translateY(-1px);
   }
 
   10% {
     opacity: 1;
-    transform: translateY(-1px);
   }
 
   72% {
     opacity: 0.2;
-    transform: translateY(1px);
   }
 }
 
@@ -1883,52 +1888,41 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* A small circle traced around the cell's resting spot, brightest at the top. */
 @keyframes agent-activity-orbit {
   0%,
   100% {
     opacity: 0.3;
-    transform: translate(0, -1.2px);
   }
 
   25% {
     opacity: 0.86;
-    transform: translate(1.2px, 0);
   }
 
   50% {
     opacity: 0.98;
-    transform: translate(0, 1.2px);
   }
 
   75% {
     opacity: 0.52;
-    transform: translate(-1.2px, 0);
   }
 }
 
-/* A nervous tremble: three small shakes off the resting spot, so the matrix
-   reads as unsettled rather than lit. */
 @keyframes agent-activity-quiver {
   0%,
   100% {
     opacity: 0.3;
-    transform: translateX(-0.6px);
   }
 
   20% {
     opacity: 0.82;
-    transform: translateX(0.6px);
   }
 
   45% {
     opacity: 0.5;
-    transform: translateX(-0.5px);
   }
 
   70% {
     opacity: 0.9;
-    transform: translateX(0.4px);
   }
 }
 
@@ -1964,66 +1958,52 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Rolls across its own spot, leaning one way then the other as it brightens. */
 @keyframes agent-activity-tumble {
   0%,
   100% {
     opacity: 0.24;
-    transform: translate(-1px, 0.6px);
   }
 
   35% {
     opacity: 0.88;
-    transform: translate(0, -0.6px);
   }
 
   65% {
     opacity: 0.66;
-    transform: translate(1px, 0.6px);
   }
 }
 
-/* Pushes up from below and holds at the top before dropping back. */
 @keyframes agent-activity-surge {
   0% {
     opacity: 0.18;
-    transform: translateY(1.4px);
   }
 
   40%,
   62% {
     opacity: 1;
-    transform: translateY(-1px);
   }
 
   100% {
     opacity: 0.18;
-    transform: translateY(1.4px);
   }
 }
 
-/* A loose wobble: the cell rolls around its own centre, never quite settling.
-   The brightest frame is also the widest, so the lit cell matches the catalog. */
 @keyframes agent-activity-wobble {
   0%,
   100% {
     opacity: 0.26;
-    transform: translate(-0.5px, 0.5px);
   }
 
   30% {
     opacity: 0.84;
-    transform: translate(0.7px, 0.3px);
   }
 
   60% {
     opacity: 0.94;
-    transform: translate(0.2px, -0.7px);
   }
 
   80% {
     opacity: 0.44;
-    transform: translate(-0.6px, -0.2px);
   }
 }
 
@@ -2047,36 +2027,29 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Drops away and dims, as if the cell were falling out of the plane. */
 @keyframes agent-activity-sink {
   0% {
     opacity: 0.95;
-    transform: translateY(-1.1px);
   }
 
   55% {
     opacity: 0.46;
-    transform: translateY(0.5px);
   }
 
   100% {
     opacity: 0.16;
-    transform: translateY(1.4px);
   }
 }
 
-/* Slides sideways, holds at the far side, then snaps back to its own cell. */
 @keyframes agent-activity-skid {
   0%,
   100% {
     opacity: 0.22;
-    transform: translateX(-1.3px);
   }
 
   35%,
   62% {
     opacity: 0.98;
-    transform: translateX(1.3px);
   }
 }
 
@@ -2119,23 +2092,19 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Dragged out to one side, held against the pull, then hauled back. */
 @keyframes agent-activity-undertow {
   0%,
   100% {
     opacity: 0.3;
-    transform: translateX(0);
   }
 
   30%,
   55% {
     opacity: 0.92;
-    transform: translateX(1.5px);
   }
 
   80% {
     opacity: 0.5;
-    transform: translateX(-0.9px);
   }
 }
 
@@ -2156,52 +2125,40 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Crosses its own cell and comes back, brightest and widest at the two far
-   ends, dimmer and tighter as it passes through the middle. */
 @keyframes agent-activity-swing {
   0%,
   100% {
     opacity: 0.9;
-    transform: translateX(-1.4px);
   }
 
   25% {
     opacity: 0.3;
-    transform: translateX(0);
   }
 
   50% {
     opacity: 0.9;
-    transform: translateX(1.4px);
   }
 
   75% {
     opacity: 0.3;
-    transform: translateX(0);
   }
 }
 
-/* Springs up out of nothing, overshoots a little, then settles back down.
-   The cell rises in place; its size never changes. */
 @keyframes agent-activity-sprout {
   0% {
     opacity: 0.1;
-    transform: translateY(1.2px);
   }
 
   40% {
     opacity: 1;
-    transform: translateY(-0.6px);
   }
 
   62% {
     opacity: 0.78;
-    transform: translateY(0);
   }
 
   100% {
     opacity: 0.2;
-    transform: translateY(0.8px);
   }
 }
 
@@ -2216,7 +2173,7 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Lamp: comes up, holds, and goes back down. The plainest of the still set. */
+/* Lamp: comes up, holds, and goes back down. The plainest envelope here. */
 @keyframes agent-activity-lamp {
   0%,
   100% {
@@ -2312,163 +2269,127 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Bob: floats up and rides there a moment before sinking back down. */
 @keyframes agent-activity-bob {
   0%,
   100% {
     opacity: 0.24;
-    transform: translateY(1.3px);
   }
 
   45% {
     opacity: 0.95;
-    transform: translateY(-1.3px);
   }
 
   72% {
     opacity: 0.5;
-    transform: translateY(-0.2px);
   }
 }
 
-/* Jolt: kicked off its spot in one hit, then creeping back over the rest of
-   the cycle. */
 @keyframes agent-activity-jolt {
   0%,
   100% {
     opacity: 0.26;
-    transform: translate(0, 0);
   }
 
   12% {
     opacity: 1;
-    transform: translate(1.5px, -1.2px);
   }
 
   46% {
     opacity: 0.7;
-    transform: translate(0.7px, -0.5px);
   }
 
   78% {
     opacity: 0.38;
-    transform: translate(0.2px, -0.1px);
   }
 }
 
-/* Glide: crosses its own cell corner to corner, brightest halfway over. */
 @keyframes agent-activity-glide {
   0% {
     opacity: 0.18;
-    transform: translate(-1.3px, 1.1px);
   }
 
   50% {
     opacity: 1;
-    transform: translate(0.2px, -0.2px);
   }
 
   100% {
     opacity: 0.18;
-    transform: translate(1.3px, -1.1px);
   }
 }
 
-/* Bounce: drops in, hits bottom at full brightness, and rebounds twice with
-   less height each time. */
 @keyframes agent-activity-bounce {
   0%,
   100% {
     opacity: 0.2;
-    transform: translateY(-1.5px);
   }
 
   38% {
     opacity: 1;
-    transform: translateY(1.2px);
   }
 
   54% {
     opacity: 0.8;
-    transform: translateY(-0.6px);
   }
 
   78% {
     opacity: 0.45;
-    transform: translateY(0.55px);
   }
 }
 
-/* Zigzag: three hops across the cell, each corner brighter than the last. */
 @keyframes agent-activity-zigzag {
   0%,
   100% {
     opacity: 0.22;
-    transform: translate(-1.3px, 0.9px);
   }
 
   32% {
     opacity: 0.7;
-    transform: translate(0, -1.1px);
   }
 
   64% {
     opacity: 1;
-    transform: translate(1.3px, 0.9px);
   }
 
   84% {
     opacity: 0.42;
-    transform: translate(0.2px, -0.4px);
   }
 }
 
-/* Spiral: winds outward from the centre over a full turn, widening and
-   brightening as it goes, then drops back to the middle. Orbit holds one
-   radius; this one widens through the cycle. */
 @keyframes agent-activity-spiral {
   0%,
   100% {
     opacity: 0.24;
-    transform: translate(0, 0);
   }
 
   25% {
     opacity: 0.5;
-    transform: translate(0.6px, -0.5px);
   }
 
   50% {
     opacity: 0.78;
-    transform: translate(0, 1.1px);
   }
 
   75% {
     opacity: 1;
-    transform: translate(-1.5px, -0.4px);
   }
 }
 
-/* Vault: arcs from one side of its cell to the other, peaking in the middle. */
 @keyframes agent-activity-vault {
   0% {
     opacity: 0.2;
-    transform: translate(-1.4px, 0.9px);
   }
 
   50% {
     opacity: 1;
-    transform: translate(0, -1.5px);
   }
 
   100% {
     opacity: 0.2;
-    transform: translate(1.4px, 0.9px);
   }
 }
 
 /* Flip: goes dark at the halfway point and comes back up on the other side
-   of it, as if the cell had turned edge-on and round again. */
+   of it, as if the dot had turned edge-on and round again. */
 @keyframes agent-activity-flip {
   0% {
     opacity: 0.28;
@@ -2518,37 +2439,29 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Flutter: two wingbeats a cycle, hopping up and down off the resting spot,
-   the second beat the stronger of the two. */
 @keyframes agent-activity-flutter {
   0%,
   100% {
     opacity: 0.24;
-    transform: translateY(0.9px);
   }
 
   20% {
     opacity: 0.9;
-    transform: translateY(-0.9px);
   }
 
   40% {
     opacity: 0.62;
-    transform: translateY(0.7px);
   }
 
   60% {
     opacity: 1;
-    transform: translateY(-1.2px);
   }
 
   80% {
     opacity: 0.5;
-    transform: translateY(0.4px);
   }
 }
 
-/* Recoil: wound down slowly over most of the cycle, then let go all at once. */
 @keyframes agent-activity-recoil {
   0% {
     opacity: 0.5;
@@ -2571,51 +2484,39 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Dart: a shot across the cell that stops dead in the middle of the run. */
 @keyframes agent-activity-dart {
   0% {
     opacity: 0.2;
-    transform: translate(-1.8px, 0);
   }
 
   30% {
     opacity: 1;
-    transform: translate(0.6px, 0);
   }
 
   46% {
     opacity: 0.7;
-    transform: translate(0, 0);
   }
 
   100% {
     opacity: 0.18;
-    transform: translate(1.8px, 0);
   }
 }
 
-/* Waft: lifts off the baseline, drifting sideways as it thins out, the way
-   smoke leaves the source. */
 @keyframes agent-activity-waft {
   0%,
   100% {
     opacity: 0.22;
-    transform: translate(0, 1.3px);
   }
 
   34% {
     opacity: 1;
-    transform: translate(0.5px, -0.2px);
   }
 
   72% {
     opacity: 0.42;
-    transform: translate(-0.6px, -1.4px);
   }
 }
 
-/* Ratchet: climbs in three even holds, each one a notch brighter and wider,
-   then falls back to rest in one drop. */
 @keyframes agent-activity-ratchet {
   0%,
   16% {
@@ -2643,248 +2544,194 @@ strong.agent-activity-history-summary {
   }
 }
 
-/* Drip: gathers at the top and hangs there, then lets go and falls away fast.
-   The long hold before the fall is what sets it apart from a plain sink. */
 @keyframes agent-activity-drip {
   0% {
     opacity: 0.22;
-    transform: translateY(-1.2px);
   }
 
   30%,
   52% {
     opacity: 1;
-    transform: translateY(-1.2px);
   }
 
   76% {
     opacity: 0.5;
-    transform: translateY(0.6px);
   }
 
   100% {
     opacity: 0.14;
-    transform: translateY(1.5px);
   }
 }
 
-/* Inhale: the lit cell draws in toward the centre, then lets go. */
 @keyframes agent-activity-inhale {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   32% {
     opacity: 1;
-    transform: translate(calc(var(--pulse-x) * -0.7px), calc(var(--pulse-y) * -0.7px));
   }
 
   64% {
     opacity: 0.4;
-    transform: translate(0, 0);
   }
 }
 
-/* Exhale: the lit cell opens away from the centre and drifts home. */
 @keyframes agent-activity-exhale {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   28% {
     opacity: 1;
-    transform: translate(calc(var(--pulse-x) * 0.7px), calc(var(--pulse-y) * 0.7px));
   }
 
   56% {
     opacity: 0.5;
-    transform: translate(calc(var(--pulse-x) * 0.3px), calc(var(--pulse-y) * 0.3px));
   }
 
   80% {
     opacity: 0.24;
-    transform: translate(0, 0);
   }
 }
 
-/* Vortex: the lit cell steps clockwise around the centre, so a full
-   pass turns the grid like a wheel. */
 @keyframes agent-activity-vortex {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   30% {
     opacity: 1;
-    transform: translate(calc(var(--pulse-y) * -0.6px), calc(var(--pulse-x) * 0.6px));
   }
 
   60% {
     opacity: 0.36;
-    transform: translate(0, 0);
   }
 }
 
-/* Heartbeat: two inward beats, a strong one and a softer echo, then rest. */
+/* Heartbeat: two beats, a strong one and a softer echo, then rest. */
 @keyframes agent-activity-heartbeat {
   0%,
   52%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   8% {
     opacity: 1;
-    transform: translate(calc(var(--pulse-x) * -0.6px), calc(var(--pulse-y) * -0.6px));
   }
 
   18% {
     opacity: 0.4;
-    transform: translate(0, 0);
   }
 
   28% {
     opacity: 0.9;
-    transform: translate(calc(var(--pulse-x) * -0.45px), calc(var(--pulse-y) * -0.45px));
   }
 
   40% {
     opacity: 0.28;
-    transform: translate(0, 0);
   }
 }
 
-/* Ricochet: thrown outward, then bounces back through its spot toward the
-   centre before settling. */
 @keyframes agent-activity-ricochet {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   20% {
     opacity: 1;
-    transform: translate(calc(var(--pulse-x) * 0.7px), calc(var(--pulse-y) * 0.7px));
   }
 
   42% {
     opacity: 0.7;
-    transform: translate(calc(var(--pulse-x) * -0.5px), calc(var(--pulse-y) * -0.5px));
   }
 
   64% {
     opacity: 0.3;
-    transform: translate(0, 0);
   }
 }
 
-/* Pinch: the outer columns close in on the middle one. */
 @keyframes agent-activity-pinch {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   35% {
     opacity: 0.98;
-    transform: translate(calc(var(--pulse-x) * -0.8px), 0);
   }
 
   65% {
     opacity: 0.36;
-    transform: translate(0, 0);
   }
 }
 
-/* Squeeze: the outer rows close in on the middle one. */
 @keyframes agent-activity-squeeze {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   30% {
     opacity: 1;
-    transform: translate(0, calc(var(--pulse-y) * -0.8px));
   }
 
   58% {
     opacity: 0.4;
-    transform: translate(0, 0);
   }
 }
 
-/* Shear: the top row slides right and the bottom row left, so the grid
-   leans into a parallelogram and straightens again. */
 @keyframes agent-activity-shear {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   34% {
     opacity: 0.96;
-    transform: translate(calc(var(--pulse-y) * 0.8px), 0);
   }
 
   68% {
     opacity: 0.3;
-    transform: translate(0, 0);
   }
 }
 
-/* Lean: the right column lifts and the left one drops, tipping the grid. */
 @keyframes agent-activity-lean {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   36% {
     opacity: 1;
-    transform: translate(0, calc(var(--pulse-x) * -0.8px));
   }
 
   70% {
     opacity: 0.34;
-    transform: translate(0, 0);
   }
 }
 
-/* Rock: the grid turns a little clockwise, back through rest, then a little
-   the other way. */
 @keyframes agent-activity-rock {
   0%,
   100% {
     opacity: 0.2;
-    transform: translate(0, 0);
   }
 
   22% {
     opacity: 0.95;
-    transform: translate(calc(var(--pulse-y) * -0.55px), calc(var(--pulse-x) * 0.55px));
   }
 
   50% {
     opacity: 0.5;
-    transform: translate(0, 0);
   }
 
   72% {
     opacity: 0.85;
-    transform: translate(calc(var(--pulse-y) * 0.55px), calc(var(--pulse-x) * -0.55px));
   }
 }
 
@@ -3136,12 +2983,8 @@ strong.agent-activity-history-summary {
   .official-stream-caret,
   .official-plan-running-arrow,
   .official-tool-spinner,
-  .agent-activity-pulse.is-active > span {
+  .agent-activity-pulse.is-active > span > span {
     animation: none;
-  }
-
-  .agent-activity-pulse {
-    --pulse-cell: 2.5px;
   }
 
   .agent-thinking-shimmer {

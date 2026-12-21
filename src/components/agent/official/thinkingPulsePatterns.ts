@@ -1,5 +1,11 @@
 import { createCooldownPicker } from "../../../lib/cooldownPicker";
+import { CHOREOGRAPHIES } from "./thinkingChoreography/catalog";
 
+/**
+ * How a lit dot brightens and dims. The names, and the bank notes further
+ * down, date from when each one also nudged a matrix cell in place; movement
+ * now belongs to the choreography, and a motion is only its light envelope.
+ */
 export type ThinkingPulseMotion =
   | "chase"
   | "blink"
@@ -66,14 +72,29 @@ export type ThinkingPulseMotion =
   | "lean"
   | "rock";
 
+export type ThinkingPulseTurn = 0 | 90 | 180 | 270;
+
+/**
+ * One thinking indicator. The choreography decides how the nine dots move; the
+ * rest is the lighting that plays over them, carried over from the 3 by 3
+ * matrix this indicator used to be.
+ */
 export interface ThinkingPulsePattern {
   id: string;
-  /** Animation step for each cell in the 3 by 3 matrix. -1 keeps a cell dark. */
+  /** Lighting step for each of the nine dots. -1 keeps a dot dark. */
   steps: readonly number[];
+  /** How a dot brightens and dims when its step comes up. */
   motion: ThinkingPulseMotion;
   durationMs: number;
   stepMs: number;
+  /** Id of the movement in the choreography catalog. */
+  choreography: string;
+  /** Clockwise turn applied to the whole movement. */
+  turn: ThinkingPulseTurn;
 }
+
+/** A pattern before it is given a movement of its own. */
+type LitPattern = Omit<ThinkingPulsePattern, "choreography" | "turn">;
 
 interface BasePattern {
   id: string;
@@ -115,7 +136,7 @@ function rotateStepsClockwise(steps: readonly number[]): number[] {
   return rotated;
 }
 
-function patternSignature(pattern: ThinkingPulsePattern): string {
+function patternSignature(pattern: LitPattern): string {
   return JSON.stringify([
     pattern.steps,
     pattern.motion,
@@ -127,7 +148,8 @@ function patternSignature(pattern: ThinkingPulsePattern): string {
 /**
  * Add every clockwise quarter-turn wherever it creates a genuinely different
  * animation. Symmetric rotations and rotations already represented in the
- * pool are skipped.
+ * pool are skipped. A rotated pattern keeps its source's movement and turns it
+ * by the same angle, so the lighting and the motion stay locked together.
  */
 function withRotatedVariants(
   patterns: readonly ThinkingPulsePattern[],
@@ -144,6 +166,7 @@ function withRotatedVariants(
         ...pattern,
         id: `${pattern.id}-rotated-${angle}`,
         steps,
+        turn: angle,
       };
       const signature = patternSignature(rotatedPattern);
 
@@ -305,7 +328,7 @@ const MATRIX_PROFILES: ReadonlyArray<
   ["elastic", "bloom", 72],
 ];
 
-const MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -346,7 +369,7 @@ const EXTRA_MATRIX_PROFILES: ReadonlyArray<
   ["circling", "orbit", 58],
 ];
 
-const EXTRA_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const EXTRA_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   EXTRA_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     EXTRA_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -386,7 +409,7 @@ const THIRD_MATRIX_PROFILES: ReadonlyArray<
   ["rising", "surge", 70],
 ];
 
-const THIRD_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const THIRD_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   THIRD_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     THIRD_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -427,7 +450,7 @@ const FOURTH_MATRIX_PROFILES: ReadonlyArray<
   ["haloing", "halo", 75],
 ];
 
-const FOURTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const FOURTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   FOURTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     FOURTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -468,7 +491,7 @@ const FIFTH_MATRIX_PROFILES: ReadonlyArray<
   ["sprouting", "sprout", 74],
 ];
 
-const FIFTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const FIFTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   FIFTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     FIFTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -511,7 +534,7 @@ const SIXTH_MATRIX_PROFILES: ReadonlyArray<
   ["dimming", "fade", 71],
 ];
 
-const SIXTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const SIXTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   SIXTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     SIXTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -554,7 +577,7 @@ const SEVENTH_MATRIX_PROFILES: ReadonlyArray<
   ["zigzagging", "zigzag", 51],
 ];
 
-const SEVENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const SEVENTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   SEVENTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     SEVENTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -597,7 +620,7 @@ const EIGHTH_MATRIX_PROFILES: ReadonlyArray<
   ["fluttering", "flutter", 44],
 ];
 
-const EIGHTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const EIGHTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   EIGHTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     EIGHTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -640,7 +663,7 @@ const NINTH_MATRIX_PROFILES: ReadonlyArray<
   ["dripping", "drip", 67],
 ];
 
-const NINTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const NINTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   NINTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     NINTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -652,14 +675,11 @@ const NINTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
   );
 
 /**
- * A tenth bank of ten formations with five motions of its own. These motions
- * move the matrix as one body instead of cell by cell: every cell knows where
- * it sits relative to the centre (--pulse-x and --pulse-y, each -1, 0 or 1),
- * so a lit cell can lean toward the core, away from it, or around it. The
- * moves it adds are an inhale toward the centre, an exhale away from it, a
- * clockwise vortex, a double heartbeat, and a ricochet out and back through.
- * Every formation is a permutation of 0 through 8, so all three quarter-turns
- * stay distinct animations.
+ * A tenth bank of ten formations with five motions of its own: a rise that
+ * lingers on the way down, a quick flash with a long tail, a clean single
+ * pulse, a double heartbeat, and a bright hit with an echo. Every formation is
+ * a permutation of 0 through 8, so all three quarter-turns stay distinct
+ * animations.
  */
 const TENTH_MATRIX_FORMATIONS: ReadonlyArray<readonly [string, readonly number[]]> = [
   ["storm-eye", [8, 1, 5, 4, 0, 2, 7, 3, 6]],
@@ -684,7 +704,7 @@ const TENTH_MATRIX_PROFILES: ReadonlyArray<
   ["ricocheting", "ricochet", 58],
 ];
 
-const TENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const TENTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   TENTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     TENTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -696,12 +716,9 @@ const TENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
   );
 
 /**
- * An eleventh bank of ten formations with five motions of its own, built on
- * the same per-cell position as the bank above but along one axis at a time.
- * The moves it adds are a pinch toward the centre column, a squeeze toward the
- * centre row, a shear that slides the rows past each other, a lean that tips
- * the columns, and a rock that turns the whole grid one way and then the
- * other. Same construction rules: exclusive motions, permutation formations.
+ * An eleventh bank of ten formations with five motions of its own: five more
+ * single and double pulses that differ in how soon they peak and how long they
+ * hold. Same construction rules: exclusive motions, permutation formations.
  */
 const ELEVENTH_MATRIX_FORMATIONS: ReadonlyArray<readonly [string, readonly number[]]> = [
   ["downbeat", [0, 3, 6, 7, 1, 4, 5, 8, 2]],
@@ -726,7 +743,7 @@ const ELEVENTH_MATRIX_PROFILES: ReadonlyArray<
   ["rocking", "rock", 56],
 ];
 
-const ELEVENTH_MATRIX_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+const ELEVENTH_MATRIX_PULSE_PATTERNS: readonly LitPattern[] =
   ELEVENTH_MATRIX_FORMATIONS.flatMap(([formationId, steps], formationIndex) =>
     ELEVENTH_MATRIX_PROFILES.map(([profileId, motion, stepMs]) => ({
       id: `${formationId}-${profileId}`,
@@ -766,7 +783,7 @@ const MOTIONS: readonly ThinkingPulseMotion[] = [
  * Accents carry their own motion and a stagger series that misses the base one
  * entirely. The matrix banks are unique by formation and motion alone.
  */
-const ORIGINAL_PULSE_PATTERNS: readonly ThinkingPulsePattern[] = [
+const LIT_PULSE_PATTERNS: readonly LitPattern[] = [
   ...BASE_PATTERNS.flatMap((base, index) => {
     const stepMs = 42 + (index % 6) * 13;
     return [
@@ -806,10 +823,25 @@ const ORIGINAL_PULSE_PATTERNS: readonly ThinkingPulsePattern[] = [
   ...ELEVENTH_MATRIX_PULSE_PATTERNS,
 ];
 
+if (CHOREOGRAPHIES.length < LIT_PULSE_PATTERNS.length) {
+  throw new Error("The choreography catalog is smaller than the lighting pool");
+}
+
+/**
+ * Every authored pattern gets a movement of its own, dealt in catalog order so
+ * neighbours in the pool come from different families.
+ */
+const ORIGINAL_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
+  LIT_PULSE_PATTERNS.map((pattern, index) => ({
+    ...pattern,
+    choreography: CHOREOGRAPHIES[index]!.id,
+    turn: 0,
+  }));
+
 /**
  * The authored pool plus every distinct 90, 180, and 270 degree variant.
- * Rotating the timing grid keeps all cell motions and masks valid while
- * giving directional paths and waves every possible orientation.
+ * Rotating the timing grid keeps all lighting and masks valid while giving
+ * directional movements every possible orientation.
  */
 export const THINKING_PULSE_PATTERNS: readonly ThinkingPulsePattern[] =
   withRotatedVariants(ORIGINAL_PULSE_PATTERNS);
