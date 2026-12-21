@@ -2935,6 +2935,37 @@ describe("Custom agent UI sessions", () => {
   });
 
   let scannedAt = 100_000;
+  test("Claude can rest after the last job exits even when its search server stays alive", async () => {
+    const term = "claude-search-server";
+    try {
+      await session.start(term, parseAgentLaunch("claude")!, "H:/project");
+      feed({ type: "system", subtype: "init", session_id: term });
+      session.submit(term, "Render");
+      await flush();
+      feed({ type: "result", is_error: false });
+      await flush();
+
+      const job = {
+        pid: 11, parent: 10, depth: 0, owner_kind: "agent" as const, owner_id: term,
+        owner_started_at: 500, started_at: 50_000, name: "python.exe", command: "python render.py",
+      };
+      const helpers = [
+        { ...job, pid: 12, name: "mcp-for-blender.exe", command: null },
+        { ...job, pid: 13, name: "uvx.exe", command: "uvx windows-mcp serve" },
+        { ...job, pid: 14, started_at: 31_500, name: "claude.exe", command: "rg --ant-search-server" },
+      ];
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [...helpers, job], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.canHibernate(term)).toBeFalse();
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: helpers, ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.canHibernate(term)).toBeTrue();
+    } finally {
+      session.stop(term);
+      await flush();
+    }
+  });
+
   test.each(AGENT_PROGRAMS)("%s protects a portless job if the provider sends no task events", async program => {
     const launch = parseAgentLaunch(program)!;
     const term = "native-job-" + program;

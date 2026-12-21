@@ -69,14 +69,64 @@ pub fn process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
     details
 }
 
+/// Windows keeps the original parent's numeric PID even after it exits.
+/// Only inspect candidate links, and only once per PID in this snapshot.
+#[cfg(any(windows, test))]
+pub fn check_parent_times(
+    mut created: impl FnMut(u32) -> Option<u64>,
+) -> impl FnMut(u32, u32) -> bool {
+    let mut times = HashMap::new();
+    move |parent, child| {
+        let parent = *times.entry(parent).or_insert_with(|| created(parent));
+        let child = *times.entry(child).or_insert_with(|| created(child));
+        // Keep the process table's link when either timestamp is unavailable.
+        !matches!((parent, child), (Some(p), Some(c)) if c < p)
+    }
+}
+
+#[cfg(windows)]
+pub fn parent_check() -> impl FnMut(u32, u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    check_parent_times(|pid| unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let time = creation_ticks(handle);
+        CloseHandle(handle);
+        time
+    })
+}
+
+#[cfg(not(windows))]
+pub fn parent_check() -> impl FnMut(u32, u32) -> bool {
+    |_, _| true
+}
+
+#[cfg(windows)]
+fn creation_ticks(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use std::mem::zeroed;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+    unsafe {
+        let mut created = zeroed();
+        let mut exited = zeroed();
+        let mut kernel = zeroed();
+        let mut user = zeroed();
+        if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
 #[cfg(windows)]
 fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
     use std::ffi::c_void;
-    use std::mem::zeroed;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     // The documented way to read another process's command line without
     // walking its memory. Available since Windows 8.1.
@@ -130,17 +180,9 @@ fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
                 }
             }
 
-            let mut created: FILETIME = zeroed();
-            let mut exited: FILETIME = zeroed();
-            let mut kernel: FILETIME = zeroed();
-            let mut user: FILETIME = zeroed();
-            if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
-                let ticks =
-                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-                entry.started_at = ticks
-                    .checked_sub(UNIX_EPOCH_AS_FILETIME)
-                    .map(|ticks| ticks / 10_000);
-            }
+            entry.started_at = creation_ticks(handle)
+                .and_then(|ticks| ticks.checked_sub(UNIX_EPOCH_AS_FILETIME))
+                .map(|ticks| ticks / 10_000);
             CloseHandle(handle);
             details.insert(pid, entry);
         }
@@ -237,9 +279,13 @@ fn platform_parents_with_children(wanted: &HashSet<u32>) -> HashSet<u32> {
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
 
         let mut found = HashSet::new();
+        let mut valid_parent = parent_check();
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
-                if wanted.contains(&entry.th32ParentProcessID) {
+                if wanted.contains(&entry.th32ParentProcessID)
+                    && !found.contains(&entry.th32ParentProcessID)
+                    && valid_parent(entry.th32ParentProcessID, entry.th32ProcessID)
+                {
                     found.insert(entry.th32ParentProcessID);
                     if found.len() == wanted.len() {
                         break;
