@@ -103,6 +103,8 @@ struct Process {
 struct WriteProgress {
     written: u64,
     latest: Option<(u64, Instant, &'static str)>,
+    operation: Option<&'static str>,
+    bytes: usize,
 }
 
 impl WriteProgress {
@@ -113,7 +115,11 @@ impl WriteProgress {
         match self.latest.as_mut() {
             Some((current, _, phase)) if *current == ticket => *phase = stage,
             Some((current, _, _)) if *current > ticket => {}
-            _ => self.latest = Some((ticket, Instant::now(), stage)),
+            _ => {
+                self.latest = Some((ticket, Instant::now(), stage));
+                self.operation = None;
+                self.bytes = 0;
+            }
         }
     }
 }
@@ -434,9 +440,9 @@ fn resumed_turn(result: &serde_json::Value) -> Option<&str> {
 }
 
 impl CodexOwnership {
-    fn sent(&mut self, line: &str) {
+    fn sent(&mut self, line: &str) -> &'static str {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
+            return "other";
         };
         let method = frame["method"].as_str().unwrap_or_default();
         let thread = frame["params"]["threadId"].as_str().map(str::to_owned);
@@ -461,6 +467,20 @@ impl CodexOwnership {
             } else if matches!(method, "turn/start" | "thread/shellCommand" | "thread/resume") {
                 self.threads.entry(thread).or_default();
             }
+        }
+        // The timeout log must distinguish polling from a blocked prompt.
+        // Only return fixed labels, never log arbitrary methods or parameters.
+        match method {
+            "thread/read" => "thread/read",
+            "thread/turns/list" => "thread/turns/list",
+            "thread/backgroundTerminals/list" => "thread/backgroundTerminals/list",
+            "thread/list" => "thread/list",
+            "thread/resume" => "thread/resume",
+            "turn/start" => "turn/start",
+            "turn/steer" => "turn/steer",
+            "turn/interrupt" => "turn/interrupt",
+            "$/cancelRequest" => "$/cancelRequest",
+            _ => "other",
         }
     }
 
@@ -773,6 +793,8 @@ impl AgentProcManager {
                 if let Some((ticket, since, stage)) = progress.latest {
                     row["latestTicket"] = json!(ticket);
                     row["writeStage"] = json!(stage);
+                    row["writeOperation"] = json!(progress.operation);
+                    row["writeBytes"] = json!(progress.bytes);
                     row["writeAgeMs"] = json!(since.elapsed().as_millis());
                 }
             }
@@ -847,9 +869,16 @@ impl AgentProcManager {
         }
         mark("ownership");
         // Register before writing: a fast reply can beat the write's return.
-        {
+        let operation = {
             let mut process = handle.lock().unwrap();
-            if process.service.is_some() { process.ownership.sent(line); }
+            if process.service.is_some() { process.ownership.sent(line) } else { "stdin" }
+        };
+        if let Some(ticket) = ticket {
+            let mut progress = writes.lock().unwrap();
+            if progress.latest.is_some_and(|(current, _, _)| current == ticket) {
+                progress.operation = Some(operation);
+                progress.bytes = line.len();
+            }
         }
         // A full stdin pipe must never hold the process lock. The stdout reader
         // needs that lock to deliver replies, and Stop needs it to kill a wedged
@@ -1328,6 +1357,9 @@ pub fn start(
     let resolved = resolve_program(&options.program)
         .ok_or_else(|| format!("`{}` was not found on PATH", options.program))?;
 
+    let claude_stream = options.args.windows(2).any(|pair| {
+        pair[0] == "--output-format" && pair[1] == "stream-json"
+    });
     let shared = crate::codex_transport::connect(&resolved, &options, MAX_CODEX_MESSAGE_BYTES)?;
 
     let mut command = build_command(&resolved);
@@ -1503,8 +1535,8 @@ pub fn start(
                     match read_bounded_line(&mut reader, &mut buffer, MAX_LINE_BYTES) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
-                            let line = trimmed_line(&buffer, MAX_LINE_BYTES);
-                            if line.is_empty() {
+                            let mut line = trimmed_line(&buffer, MAX_LINE_BYTES);
+                            if line.is_empty() || (claude_stream && !prepare_claude_frame(&mut line)) {
                                 continue;
                             }
                             let bytes = line.len() as u64;
@@ -1580,6 +1612,57 @@ pub fn start(
         program: resolved.to_string_lossy().to_string(),
         pid,
     })
+}
+
+/// Claude sends both partial tokens and the complete child message. The
+/// adapter only uses block starts from child streams. Drop redundant deltas
+/// before allocating replay entries, sequence numbers or WebView messages.
+/// Keep malformed or unfamiliar envelopes intact for the adapter.
+fn prepare_claude_frame(line: &mut String) -> bool {
+    if !line.contains("\"parent_tool_use_id\"") {
+        return true;
+    }
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        parent_tool_use_id: Option<&'a str>,
+        #[serde(borrow)]
+        event: Option<Event<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Event<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    let Ok(frame) = serde_json::from_str::<Envelope>(line) else { return true };
+    if frame.parent_tool_use_id.is_none_or(str::is_empty) {
+        return true;
+    }
+    if frame.kind == "stream_event" {
+        return !matches!(frame.event.map(|event| event.kind), Some(
+            "content_block_delta" | "content_block_stop" | "message_start" |
+            "message_delta" | "message_stop"
+        ));
+    }
+    // Nested tool results use message.content. The provider also includes a
+    // second, sometimes much larger, structured copy used only for root tools.
+    if frame.kind == "user" && line.len() >= 4096 {
+        if let Ok(mut fields) = serde_json::from_str::<HashMap<&str, &serde_json::value::RawValue>>(line) {
+            if fields.contains_key("message") {
+                let count = fields.len();
+                for key in ["tool_use_result", "toolUseResult", "tool_result"] {
+                    fields.remove(key);
+                }
+                if fields.len() != count {
+                    if let Ok(compact) = serde_json::to_string(&fields) {
+                        *line = compact;
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Publish the request before the monitor can publish its acknowledgement.
@@ -2171,6 +2254,53 @@ mod tests {
         let requests = owner.shutdown_requests();
         assert!(requests.iter().any(|request| request["method"] == "turn/interrupt" && request["params"]["turnId"] == "live-turn"));
         assert!(requests.iter().any(|request| request["method"] == "thread/goal/set" && request["params"]["status"] == "paused"));
+    }
+
+    #[test]
+    fn timeout_diagnostics_only_identify_known_operations() {
+        let mut ownership = CodexOwnership::default();
+        assert_eq!(ownership.sent(r#"{"id":1,"method":"thread/read","params":{"threadId":"private"}}"#), "thread/read");
+        assert_eq!(ownership.sent(r#"{"method":"private","params":{"text":"private"}}"#), "other");
+    }
+
+    #[test]
+    fn claude_fleet_filters_only_unused_child_stream_data_before_replay() {
+        let mut forwarded = 0;
+        for child in 0..50 {
+            let parent = format!("task-{child}");
+            for kind in ["content_block_start", "content_block_delta", "content_block_stop"] {
+                let mut line = serde_json::json!({
+                    "event": { "type": kind }, "parent_tool_use_id": parent, "type": "stream_event"
+                }).to_string();
+                if prepare_claude_frame(&mut line) {
+                    assert_eq!(kind, "content_block_start");
+                    forwarded += 1;
+                }
+            }
+            for kind in ["assistant", "control_request", "system", "result"] {
+                let mut line = serde_json::json!({"type": kind, "parent_tool_use_id": parent}).to_string();
+                assert!(prepare_claude_frame(&mut line));
+            }
+        }
+        assert_eq!(forwarded, 50);
+        let mut root = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","parent_tool_use_id":"nested"}}"#.to_string();
+        assert!(prepare_claude_frame(&mut root));
+        assert!(prepare_claude_frame(&mut String::from("{")));
+    }
+
+    #[test]
+    fn claude_fleet_keeps_messages_and_root_tool_metadata() {
+        for parent in [None, Some("task")] {
+            let mut line = serde_json::json!({
+                "type": "user", "parent_tool_use_id": parent,
+                "tool_use_result": { "data": "x".repeat(20_000) },
+                "message": { "content": [{"type":"tool_result","content":"done"}] }
+            }).to_string();
+            assert!(prepare_claude_frame(&mut line));
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["message"]["content"][0]["content"], "done");
+            assert_eq!(frame.get("tool_use_result").is_some(), parent.is_none());
+        }
     }
 
     #[test]

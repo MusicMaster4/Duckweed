@@ -168,6 +168,25 @@ describe("codex desktop browser bridge", () => {
     await h.adapter.dispose?.(h.ctx);
   });
 
+  test("does not unload an idle parent while delegated work is running", async () => {
+    let bridge = bridgeA;
+    const h = harness({ bridge: () => bridge, poll: 5 });
+    await h.open();
+    h.reply(await h.next("thread/start"), { thread: { id: "thread_1" } });
+    await h.flush();
+    h.feed({ method: "item/completed", params: { threadId: "thread_1", item: {
+      type: "subAgentActivity", id: "task", agentThreadId: "worker", kind: "started", agentPath: "/root/worker",
+    } } });
+    bridge = bridgeB;
+    await h.next("account/read");
+    await h.flush();
+    expect(h.sent.filter(frame => frame.method === "thread/start")).toHaveLength(1);
+    expect(h.sent.some(frame => frame.method === "thread/unsubscribe")).toBeFalse();
+    h.feed({ method: "turn/completed", params: { threadId: "worker", turn: { id: "done" } } });
+    expect((await h.next("thread/start")).params?.config).toEqual(bridgeB.config);
+    await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+  });
+
   test("background terminals postpone a reload instead of ending them", async () => {
     let bridge: CodexDesktopBridge | null = bridgeA;
     const h = harness({ bridge: () => bridge, poll: 5 });

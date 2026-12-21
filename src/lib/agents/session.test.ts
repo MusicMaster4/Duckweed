@@ -118,7 +118,8 @@ mock.module("../ipc", () => ({
     desktopOpens.push({ threadId, cwd, prompt });
   },
   agentSessionTranscript: async () => [],
-  agentSessionsList: async () => [],
+  agentSessionsList: async (_agent: string, cwd: string) => cwd.toLowerCase().includes("title-test")
+    ? [{ id: "named-session", title: "Original prompt" }] : [],
   homeDir: async () => "H:/",
   listDir: async () => [],
   readFile: async () => "",
@@ -998,6 +999,33 @@ describe("Custom agent UI sessions", () => {
     expect(session.getDraft(termId)).toBe("Unfinished desktop draft");
     expect(session.getDraftImages(termId)).toEqual([image]);
     expect(workspaceRecovery.get(termId)?.timedMessages).toEqual(timedMessages);
+  });
+
+  test("history keeps the committed name after closing, even when the session ID arrives late", async () => {
+    const history = await import("./history");
+    const term = "title-test";
+    const cwd = "H:/title-test";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, cwd);
+    expect((await history.list("claude", cwd))[0].title).toBe("Original prompt");
+    session.rememberThreadTitle(term, "Fix login");
+    feed({ type: "system", subtype: "init", session_id: "named-session" });
+    expect(history.cached("claude", cwd)?.[0].title).toBe("Fix login");
+    session.stop(term);
+    expect((await history.list("claude", "h:/TITLE-test/"))[0].title).toBe("Fix login");
+    expect((await history.list("codex", cwd))[0].title).toBe("Original prompt");
+    expect((await history.list("claude", cwd + "/other"))[0].title).toBe("Original prompt");
+  });
+
+  test("a manual rename replaces the generated history title", async () => {
+    const history = await import("./history");
+    const term = "rename-title-test";
+    const cwd = "H:/rename-title-test";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, cwd);
+    feed({ type: "system", subtype: "init", session_id: "named-session" });
+    session.rememberThreadTitle(term, "Generated");
+    session.rememberThreadTitle(term, "My title");
+    session.stop(term);
+    expect((await history.list("claude", cwd))[0].title).toBe("My title");
   });
 
   test("announces only the first submitted prompt, never restored history", async () => {

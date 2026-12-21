@@ -48,7 +48,7 @@ import {
 } from "./events";
 import { hasActiveSubagents } from "./subagents";
 import { hasBackgroundWork, hasRuntimeWork } from "./activity";
-import { latest as latestSession, transcript as sessionTranscript } from "./history";
+import { latest as latestSession, rememberTitle, transcript as sessionTranscript } from "./history";
 import { AGENT_PROGRAMS, freshAgentLaunch, type AgentLaunch } from "./launch";
 import {
   CLAUDE_AI_LOGIN_SHADOWED_NOTICE,
@@ -108,6 +108,7 @@ const TAURI_RUNTIME =
 const STREAM_FLUSH_INTERVAL_MS = 50;
 
 interface Session {
+  pendingTitle?: string;
   termId: string;
   instanceId: string;
   frameSequence: number;
@@ -539,6 +540,17 @@ export function subscribe(termId: string, callback: () => void): () => void {
     listeners.delete(callback);
     if (listeners.size === 0) paneListeners.delete(termId);
   };
+}
+
+// A generated name can arrive before the provider assigns its session ID.
+// Keep it on this session instance so a replacement chat cannot inherit it.
+export function rememberThreadTitle(termId: string, title: string): void {
+  const session = sessions.get(termId);
+  if (!session || session.disposed) return;
+  const { agent, cwd, sessionId } = session.state;
+  const id = session.pendingResume?.id ?? sessionId ?? session.launch.resumeId;
+  if (id) rememberTitle(agent, cwd, id, title);
+  else session.pendingTitle = title;
 }
 
 export function get(termId: string): AgentSessionState | null {
@@ -1349,6 +1361,10 @@ function emitNow(session: Session, event: AgentEvent): void {
     next.draftThreadId = undefined;
   }
   session.state = next;
+  if (session.pendingTitle && next.sessionId) {
+    rememberTitle(next.agent, next.cwd, next.sessionId, session.pendingTitle);
+    session.pendingTitle = undefined;
+  }
   if (
     backgroundChanged ||
     event.type === "user" ||
@@ -2888,6 +2904,7 @@ async function applyResume(session: Session, sessionId: string, title: string, s
   if (session.state.draftThreadId && session.state.sessionId !== sessionId) {
     session.state = { ...session.state, draftThreadId: undefined };
   }
+  session.pendingTitle = undefined;
   session.launch = { ...session.launch, resumeId: sessionId };
   const failed = () => {
     if (session.disposed || session.reconnecting) return;

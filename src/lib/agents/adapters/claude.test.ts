@@ -834,6 +834,32 @@ describe("claude adapter", () => {
     const task = (h: ReturnType<typeof harness>) =>
       h.state().items.find((item) => item.kind === "tool" && item.tool === "task");
 
+    test("visits all 80 children beyond the native cap even when an earlier group fails", async () => {
+      jest.useFakeTimers();
+      let failed = false;
+      const h = diskHarness(ids => {
+        if (!failed) {
+          failed = true;
+          throw new Error("Disk temporarily unavailable");
+        }
+        return ids.map(id => snapshot(id, { finished: true, transcriptEnded: true }));
+      });
+      h.adapter.prompt({ text: "Delegate this", images: [] }, h.ctx);
+      for (let i = 0; i < 80; i++) launchBackgroundAgent(h, "call-" + i, "agent-" + i);
+      h.feed({ type: "result", is_error: false });
+      jest.advanceTimersByTime(15_000);
+      await settle();
+      await settle();
+      expect(h.reads.map(batch => batch.length)).toEqual([16, 16, 16, 16, 16]);
+      expect(new Set(h.reads.flat()).size).toBe(80);
+      expect(h.state().items.filter(item => item.kind === "tool" && item.status === "done")).toHaveLength(64);
+      jest.advanceTimersByTime(15_000);
+      await settle();
+      expect(h.reads.at(-1)).toEqual(h.reads[0]);
+      expect(h.state().items.filter(item => item.kind === "tool" && item.status === "done")).toHaveLength(80);
+      await h.adapter.dispose?.(h.ctx);
+    });
+
     test("settles an agent Claude finished on disk but never reported", async () => {
       jest.useFakeTimers();
       const h = diskHarness((ids) => ids.map((id) => snapshot(id, {

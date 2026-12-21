@@ -385,6 +385,9 @@ const ORPHANED_AGENT_OUTPUT =
   "Stopped before reporting back. The process that ran it has ended.";
 /** How often background agents marked running are checked against disk. */
 const RECONCILE_INTERVAL_MS = 15_000;
+// Each transcript tail requires a file read and can return a sizable report.
+// Stay below the native command's 64-agent limit and visit every candidate.
+const RECONCILE_BATCH_SIZE = 16;
 /** Late progress from a finished agent is checked sooner. */
 const REVIVAL_CHECK_MS = 3_000;
 /** Claude's notification usually lands right after the sidecar is marked finished. */
@@ -712,19 +715,14 @@ export function createClaudeAdapter(): AgentAdapter {
    * marked finished that show signs of life (late progress frames) are checked
    * the same way before they are reopened.
    */
-  function backgroundAgentIdFor(callId: string): string | null {
-    for (const [agentId, owner] of backgroundAgentCallByTaskId) {
-      if (owner === callId) return agentId;
-    }
-    return null;
-  }
-
   function reconcileCandidates(): Map<string, string> {
     const candidates = new Map<string, string>();
-    for (const [callId, status] of backgroundAgents) {
-      if (status !== "running" && !revivalSuspects.has(callId)) continue;
-      const agentId = backgroundAgentIdFor(callId);
-      if (agentId) candidates.set(agentId, callId);
+    const seen = new Set<string>();
+    for (const [agentId, callId] of backgroundAgentCallByTaskId) {
+      if (seen.has(callId)) continue;
+      if (backgroundAgents.get(callId) !== "running" && !revivalSuspects.has(callId)) continue;
+      seen.add(callId);
+      candidates.set(agentId, callId);
     }
     return candidates;
   }
@@ -788,16 +786,16 @@ export function createClaudeAdapter(): AgentAdapter {
     if (!candidates.size && !heldTurnAwaitingRelease()) return;
     reconciling = true;
     try {
-      let snapshots: ClaudeSubagentSnapshot[] = [];
-      if (candidates.size) {
+      const snapshots: ClaudeSubagentSnapshot[] = [];
+      const ids = [...candidates.keys()];
+      for (let offset = 0; offset < ids.length; offset += RECONCILE_BATCH_SIZE) {
         try {
-          snapshots = await read(sessionId, [...candidates.keys()]);
+          snapshots.push(...await read(sessionId, ids.slice(offset, offset + RECONCILE_BATCH_SIZE)));
         } catch {
-          // A failed read is not evidence of anything. Try again later.
-          return;
+          // A failed read is not evidence of completion. Still check later batches.
         }
+        if (disposed || sessionId !== (claudeSessionId ?? ctx.launch.resumeId)) return;
       }
-      if (disposed) return;
       const now = Date.now();
       for (const snapshot of snapshots) {
         const callId = candidates.get(snapshot.agentId);

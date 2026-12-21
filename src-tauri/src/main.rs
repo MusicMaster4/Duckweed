@@ -166,7 +166,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 14] = [
+const DURABLE_SETTING_KEYS: [&str; 15] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
@@ -182,6 +182,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:cooldown-pools:v1",
     "duckweed:project-settings:v1",
     "duckweed:project-providers:v1",
+    "duckweed:thread-titles:v1",
     "duckweed:onboarding:v1",
     COMMAND_HISTORY_KEY,
 ];

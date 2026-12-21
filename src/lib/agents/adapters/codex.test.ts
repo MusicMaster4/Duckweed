@@ -2015,7 +2015,7 @@ describe("codex adapter", () => {
     );
     await h.handshake();
 
-    const childIds = ["thread_child_a", "thread_child_b", "thread_child_c"];
+    const childIds = Array.from({ length: 60 }, (_, index) => "thread_child_" + index);
     childIds.forEach((childThreadId, index) => {
       h.notify("item/started", {
         threadId: "thread_1",
@@ -2047,16 +2047,14 @@ describe("codex adapter", () => {
       }
     });
 
-    // The old path ran the reducer 360 times here, repeatedly copying three
-    // growing strings before its paint timer had a chance to help.
+    // The old path copied growing strings for all 7,200 token events.
     expect(childReductions).toBe(0);
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(childReductions).toBe(childIds.length);
 
+    const { items } = h.state();
     for (const [index, childThreadId] of childIds.entries()) {
-      const child = h
-        .state()
-        .items.find((item) => item.kind === "tool" && item.subagent?.threadId === childThreadId);
+      const child = items.find((item) => item.kind === "tool" && item.subagent?.threadId === childThreadId);
       expect(child?.subagent?.items).toContainEqual(
         expect.objectContaining({
           kind: "assistant",
@@ -2064,6 +2062,7 @@ describe("codex adapter", () => {
         }),
       );
     }
+    await h.adapter.dispose?.(h.ctx, { preserveWork: true });
   });
 
   test("links a spawn when the child thread id arrives in thread/started", async () => {
@@ -3319,6 +3318,8 @@ describe("codex adapter", () => {
       agentThreadId: "child", agentPath: "/root/reviewer",
     } });
     const probe = h.adapter.hasBackgroundTerminals!(h.ctx);
+    const overlapping = h.adapter.hasBackgroundTerminals!(h.ctx);
+    expect(h.sent.filter(msg => msg.method === "thread/backgroundTerminals/list")).toHaveLength(2);
     const requests = () => h.sent.filter(msg => msg.method === "thread/backgroundTerminals/list").slice(-2);
     const ids = requests().map(msg => msg.params.threadId);
     expect(ids).toEqual(["thread_1", "child"]);
@@ -3326,6 +3327,7 @@ describe("codex adapter", () => {
       h.feed({ id: msg.id, result: { data: msg.params.threadId === "child" ? [{ processId: "build" }] : [] } });
     }
     expect(await probe).toBeTrue();
+    expect(await overlapping).toBeTrue();
     const reading = h.adapter.refreshTasks!(h.ctx);
     for (const msg of requests()) h.feed({ id: msg.id, result: { data: [{ processId: "build" }] } });
     const tasks = await reading;
@@ -5466,6 +5468,123 @@ describe("codex adapter", () => {
       };
       return { pump, run, reads };
     }
+
+    test("shares four read slots across 60 children and terminal scans, loading detail on demand", async () => {
+      const h = harness({}, { childPollIntervalMs: 0, childStreamPublishMs: 125 });
+      await h.handshake();
+      for (let i = 0; i < 60; i++) {
+        rootActivity(h, "call-" + i, "started", "worker-" + i, "/root/w" + i);
+      }
+      const scan = h.adapter.refreshTasks!(h.ctx);
+      const answered = new Set<unknown>();
+      const pendingReads = () => h.sent.filter(message => !answered.has(message.id) &&
+        ["thread/read", "thread/turns/list", "thread/backgroundTerminals/list"].includes(String(message.method)));
+      expect(pendingReads()).toHaveLength(4);
+      // An incoming request must not wait behind background work.
+      h.feed({ id: "control", method: "unknown/request", params: {} });
+      expect(h.sent.at(-1)).toMatchObject({ id: "control", error: { code: -32601 } });
+      const terminals = new Set<string>();
+      const children = new Set<string>();
+      for (let step = 0; step < 100; step++) {
+        const batch = pendingReads();
+        if (!batch.length) break;
+        expect(batch.length).toBeLessThanOrEqual(4);
+        for (const message of batch) {
+          answered.add(message.id);
+          const { threadId } = message.params as { threadId: string };
+          if (message.method === "thread/read") {
+            children.add(threadId);
+            h.feed({ id: message.id, result: { thread: {
+              id: threadId, status: { type: "active" }, currentTurnId: "turn-" + threadId,
+            } } });
+          } else {
+            expect(message.method).toBe("thread/backgroundTerminals/list");
+            terminals.add(threadId);
+            h.feed({ id: message.id, result: { data: threadId === "worker-59" ? [{ processId: "build" }] : [] } });
+          }
+        }
+        for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+      }
+      expect(children.size).toBe(60);
+      expect(terminals.size).toBe(61);
+      expect(await scan).toHaveLength(1);
+      const inspected = h.adapter.inspectSubagent!("call-59", "worker-59", h.ctx);
+      h.feed({ id: pendingReads()[0].id, result: { thread: { status: { type: "active" } } } });
+      await Promise.resolve();
+      const page = pendingReads().at(-1)!;
+      expect(page).toMatchObject({
+        method: "thread/turns/list", params: { threadId: "worker-59", limit: 8, itemsView: "full" },
+      });
+      h.feed({ id: page.id, result: { data: [{ id: "turn", items: [
+        { type: "agentMessage", id: "answer", text: "Latest detail" },
+      ] }] } });
+      expect(await inspected).toBeTrue();
+      expect(row(h, "call-59")).toMatchObject({ subagent: { items: [{ text: "Latest detail" }] } });
+      await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+    });
+
+    test("rotates status checks through 48 quiet children and ignores stale reads", async () => {
+      jest.useFakeTimers();
+      const h = harness({}, { childPollIntervalMs: 2500 });
+      try {
+        await h.handshake();
+        const threads: Record<string, FakeThread> = {};
+        const server = serveThreads(h, threads);
+        for (let i = 0; i < 48; i++) {
+          threads["w" + i] = { status: "active", turnStatus: "inProgress" };
+          rootActivity(h, "call" + i, "started", "w" + i, "/root/w" + i);
+        }
+        async function drain() {
+          for (let round = 0; round < 40; round++) {
+            server.pump();
+            for (let tick = 0; tick < 6; tick++) await Promise.resolve();
+          }
+        }
+        await drain();
+        expect(h.sent.filter(m => m.method === "thread/turns/list")).toHaveLength(48);
+        expect(h.sent.find(m => m.method === "thread/turns/list")?.params)
+          .toMatchObject({ limit: 1, itemsView: "summary" });
+        for (const thread of Object.values(threads)) thread.status = "idle";
+        for (let i = 0; i < 6; i++) {
+          const before = server.reads.length;
+          jest.advanceTimersByTime(2500);
+          if (!i) h.notify("turn/started", { threadId: "w0", turn: { id: "new" } });
+          await drain();
+          expect(server.reads.length - before).toBe(8);
+        }
+        expect(row(h, "call0")).toMatchObject({ status: "running" });
+        expect(h.state().items.filter(item => item.kind === "tool" && item.status === "done")).toHaveLength(47);
+      } finally {
+        await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+        jest.useRealTimers();
+      }
+    });
+
+    test("a delayed child snapshot cannot erase newer streaming text", async () => {
+      const h = harness({}, { childPollIntervalMs: 0 });
+      await h.handshake();
+      rootActivity(h, "task", "started", "worker", "/root/worker");
+      const server = serveThreads(h, { worker: { status: "active", turnStatus: "inProgress" } });
+      server.pump();
+      await Promise.resolve();
+      h.notify("item/agentMessage/delta", { threadId: "worker", itemId: "text", delta: "Still here" });
+      server.pump();
+      await Promise.resolve();
+      expect(row(h, "task")).toMatchObject({ subagent: { items: [{ text: "Still here" }] } });
+      await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+    });
+
+    test("disconnect discards queued reads without sending them to the old proxy", async () => {
+      const h = harness({}, { childPollIntervalMs: 0 });
+      await h.handshake();
+      for (let i = 0; i < 50; i++) rootActivity(h, "call" + i, "started", "w" + i, "/root/w" + i);
+      const scan = h.adapter.refreshTasks!(h.ctx);
+      h.adapter.connectionLost!(h.ctx);
+      await expect(scan).rejects.toMatchObject({ code: "duckweed_closed" });
+      await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+      expect(h.sent.filter(m => m.method === "thread/read")).toHaveLength(4);
+      expect(h.sent.some(m => m.method === "thread/backgroundTerminals/list")).toBeFalse();
+    });
 
     test("settles siblings that messaged each other and then stops asking", async () => {
       // Recorded from a real run: every child had finished, but each child's
