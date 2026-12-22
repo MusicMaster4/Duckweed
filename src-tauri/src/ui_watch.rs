@@ -377,12 +377,12 @@ fn restart_renderer(app: &AppHandle) {
 fn replace_window(app: &AppHandle) -> std::io::Result<JoinHandle<Result<(), String>>> {
     let app = app.clone();
     std::thread::Builder::new().name("window-replacement".into()).spawn(move || {
-        // Output sent to a page that is gone is kept in memory forever.
-        if let Some(manager) = app.try_state::<crate::AgentProcManager>() {
-            manager.recover_renderer();
-        }
         #[cfg(windows)]
         {
+            // Output sent to a page that is gone is kept in memory forever.
+            if let Some(manager) = app.try_state::<crate::AgentProcManager>() {
+                manager.recover_renderer();
+            }
             main_window::end_browser();
             main_window::replace(&app)
         }
