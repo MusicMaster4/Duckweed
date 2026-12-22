@@ -5,7 +5,7 @@ import {
   CHOREOGRAPHY_FAMILIES,
   sampledChoreography,
 } from "./catalog";
-import { BOX, type Choreography, DOT } from "./kit";
+import { BOX, type Choreography, DOT, G, gridOff } from "./kit";
 
 const frac = (value: number) => value - Math.floor(value);
 /** Below this a dot is as good as invisible, so it may wrap or sit anywhere. */
@@ -21,7 +21,7 @@ describe("thinking choreographies", () => {
     expect(new Set(CHOREOGRAPHIES.map((entry) => entry.id)).size).toBe(
       CHOREOGRAPHIES.length,
     );
-    expect(CHOREOGRAPHY_FAMILIES.length).toBeGreaterThanOrEqual(45);
+    expect(CHOREOGRAPHY_FAMILIES.length).toBeGreaterThanOrEqual(15);
   });
 
   /**
@@ -114,6 +114,77 @@ describe("thinking choreographies", () => {
     expect(failures).toEqual([]);
   });
 
+  /**
+   * The indicator is the 3 by 3 matrix being handled, not nine dots drawing
+   * something else: clocks, waveforms and atoms were all tried and all read as
+   * foreign. So a movement either keeps every dot at its own cell, or brings
+   * the whole matrix back at least once a loop. In between, the figure stays
+   * close to a square lattice, turned and spaced however it likes.
+   */
+  test("every movement starts from the matrix and stays with it", () => {
+    const times = 96;
+    /** A dot this far from its cell is still clearly that cell's dot. */
+    const leash = G / 2;
+    const cells = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+    /** The matrix at every quarter-turn-wide angle and at a range of spacings. */
+    const lattices = Array.from({ length: 12 }, (_, step) => (step / 12) * (Math.PI / 2)).flatMap(
+      (angle) =>
+        [3.4, 4, G, 5.2, 5.8].map((spacing) =>
+          cells.map((cell) => {
+            const [x, y] = gridOff(cell, spacing);
+            return [
+              x * Math.cos(angle) - y * Math.sin(angle),
+              x * Math.sin(angle) + y * Math.cos(angle),
+            ] as const;
+          }),
+        ),
+    );
+    const matrix = cells.map((cell) => gridOff(cell));
+
+    /** Mean distance from each lattice point to the dot nearest to it. */
+    const distanceTo = (
+      lattice: readonly (readonly [number, number])[],
+      dots: readonly (readonly [number, number])[],
+    ) => {
+      let sum = 0;
+      for (const [x, y] of lattice) {
+        let nearest = Infinity;
+        for (const [dx, dy] of dots) {
+          nearest = Math.min(nearest, (dx - x) ** 2 + (dy - y) ** 2);
+        }
+        sum += Math.sqrt(nearest);
+      }
+      return sum / lattice.length;
+    };
+
+    const failures: string[] = [];
+    for (const [id, choreography] of built) {
+      let strayed = 0;
+      let closest = Infinity;
+      let mean = 0;
+
+      for (let step = 0; step < times; step += 1) {
+        const dots: (readonly [number, number])[] = [];
+        for (const dot of choreography.dots) {
+          const pose = dot.at(frac((step / times) * (dot.cycles ?? 1)));
+          const [hx, hy] = matrix[dot.cell]!;
+          const x = pose.x - BOX / 2;
+          const y = pose.y - BOX / 2;
+          strayed = Math.max(strayed, Math.hypot(x - hx, y - hy));
+          if ((pose.o ?? 1) > 0.15) dots.push([x, y]);
+        }
+        closest = Math.min(closest, distanceTo(matrix, dots));
+        mean += Math.min(...lattices.map((lattice) => distanceTo(lattice, dots))) / times;
+      }
+
+      if (strayed > leash && closest > 0.05) failures.push(`${id}: never returns to the matrix`);
+      if (mean > 1.75) failures.push(`${id}: strays ${mean.toFixed(2)}px from a square lattice`);
+    }
+
+    expect(failures).toEqual([]);
+  });
+
   test("neighbours in the catalog come from different families", () => {
     for (let index = 1; index < 200; index += 1) {
       expect(CHOREOGRAPHIES[index]!.family).not.toBe(CHOREOGRAPHIES[index - 1]!.family);
@@ -143,11 +214,10 @@ describe("thinking choreographies", () => {
       for (const dot of choreography.dots) {
         for (let step = 0; step < 300; step += 1) {
           const pose = dot.at(step / 300);
-          const scale = pose.s ?? 1;
           if ((pose.o ?? 1) <= HIDDEN) continue;
-          const reach = (DOT / 2) * Math.max(1, scale) - 0.05;
+          const reach = DOT / 2 - 0.05;
           if (
-            !Number.isFinite(pose.x + pose.y + scale) ||
+            !Number.isFinite(pose.x + pose.y) ||
             pose.x < reach ||
             pose.x > BOX - reach ||
             pose.y < reach ||
@@ -161,25 +231,6 @@ describe("thinking choreographies", () => {
     }
 
     expect([...new Set(escapes)]).toEqual([]);
-  });
-
-  /**
-   * Scale is a depth cue, never a way to draw a bigger dot: nothing may grow
-   * past 1.2 times the shared dot size.
-   */
-  test("no dot grows past the depth-cue ceiling", () => {
-    const oversized: string[] = [];
-
-    for (const [id, choreography] of built) {
-      for (const dot of choreography.dots) {
-        for (let step = 0; step < 120; step += 1) {
-          const scale = dot.at(step / 120).s ?? 1;
-          if (scale > 1.2 || scale < 0) oversized.push(id);
-        }
-      }
-    }
-
-    expect([...new Set(oversized)]).toEqual([]);
   });
 
   /**
@@ -315,10 +366,9 @@ describe("thinking choreographies", () => {
         const last = dot.frames[dot.frames.length - 1]!;
         expect(first.offset).toBe(0);
         expect(last.offset).toBe(1);
-        expect([last.x, last.y, last.scale, last.opacity]).toEqual([
+        expect([last.x, last.y, last.opacity]).toEqual([
           first.x,
           first.y,
-          first.scale,
           first.opacity,
         ]);
         expect(dot.durationMs).toBeGreaterThan(0);

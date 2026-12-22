@@ -58,7 +58,7 @@ export function ActivityPulse({
       const animation = mover.animate(
         dot.frames.map((frame) => ({
           offset: frame.offset,
-          transform: `translate(${frame.x}px, ${frame.y}px) scale(${frame.scale})`,
+          transform: `translate(${frame.x}px, ${frame.y}px)`,
           opacity: frame.opacity,
         })),
         { duration: dot.durationMs, iterations: Infinity },

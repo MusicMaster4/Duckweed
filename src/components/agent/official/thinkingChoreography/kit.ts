@@ -1,9 +1,13 @@
 /**
  * Building blocks for the thinking indicator's choreographies.
  *
- * A choreography moves nine dots, one per cell of the old 3 by 3 matrix, along
- * looping paths inside an 18 by 18 box. It only decides where a dot is; which
- * dot is lit, and when, still comes from the thinking pulse pattern.
+ * A choreography sets the 3 by 3 matrix in motion. Its nine dots, one per cell,
+ * start from the matrix, turn, trade, slide or ripple, and come back to it, all
+ * inside an 18 by 18 box. It never draws some other picture with the dots: at
+ * any moment the figure should still read as the matrix being handled.
+ *
+ * It only decides where a dot is; which dot is lit, and when, still comes from
+ * the thinking pulse pattern.
  */
 
 export const BOX = 18;
@@ -14,18 +18,15 @@ export const TAU = Math.PI * 2;
 export const DOT = 2.2;
 /** Resting positions: the 3 by 3 matrix a settled indicator shows. */
 export const REST = [5, 9, 13] as const;
-/** Grid spacing used by the grid based choreographies while they run. */
+/** Matrix spacing while a choreography runs, a touch wider than at rest. */
 export const G = 4.6;
 
 export type Vec2 = readonly [number, number];
-export type Vec3 = readonly [number, number, number];
 
 export interface Pose {
   x: number;
   y: number;
-  /** Depth cue only: near dots grow, far dots shrink. Defaults to 1. */
-  s?: number;
-  /** Depth or entrance fade. Defaults to 1. */
+  /** Fade while a dot wraps round an edge. Defaults to 1. */
   o?: number;
 }
 
@@ -97,7 +98,7 @@ export function easeOutBack(t: number): number {
   return 1 + (k + 1) * Math.pow(c - 1, 3) + k * Math.pow(c - 1, 2);
 }
 
-export function bounceOut(t: number): number {
+function bounceOut(t: number): number {
   let c = clamp01(t);
   const n = 7.5625;
   const d = 2.75;
@@ -107,32 +108,15 @@ export function bounceOut(t: number): number {
   return n * (c -= 2.625 / d) * c + 0.984375;
 }
 
-/** Triangle wave with period 1: 1 at v = 0, -1 at v = 0.5. */
-export const tri = (v: number) => 2 * Math.abs(2 * frac(v) - 1) - 1;
-
-/** 0 at both ends of p in 0..1, 1 in between. Hides a dot while it wraps. */
-export function fade(p: number, head = 0.12, tail = 0.14): number {
-  return smooth(p / head) * (1 - smooth((p - (1 - tail)) / tail));
-}
-
 /** One smooth bump of the given width at the start of p in 0..1, else 0. */
 export function bump(p: number, width: number): number {
   return p < width ? Math.sin((Math.PI * p) / width) ** 2 : 0;
-}
-
-/** Deterministic pseudo random value in 0..1 for an index. */
-export function hash(i: number, salt = 0): number {
-  const v = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
-  return v - Math.floor(v);
 }
 
 /* -- Layout -------------------------------------------------------------- */
 
 /** Matrix perimeter, clockwise from the top-left corner. */
 export const RING = [0, 1, 2, 5, 8, 7, 6, 3] as const;
-/** All nine cells, perimeter first and the centre last. */
-export const RING9 = [1, 2, 5, 8, 7, 6, 3, 0, 4] as const;
-
 /** Column and row of a cell, each -1, 0 or 1. */
 export const col = (cell: number) => (cell % 3) - 1;
 export const row = (cell: number) => Math.floor(cell / 3) - 1;
@@ -148,173 +132,115 @@ export const gridXY = (cell: number, spacing = G): Vec2 => [
   C + row(cell) * spacing,
 ];
 
-/** Angle of the k-th perimeter cell, as seen from the centre. */
-export const ringAngle = (k: number) => (-135 + 45 * k) * (Math.PI / 180);
-
-export const polar = (r: number, a: number): Vec2 => [
-  C + r * Math.cos(a),
-  C + r * Math.sin(a),
-];
-
+/** The hub: a dot that keeps the middle of the matrix. */
 export const still = (cell: number, x = C, y = C): Dot => ({
   cell,
   at: () => ({ x, y }),
 });
 
-/* -- Three dimensions ---------------------------------------------------- */
-
-export const rotX = ([x, y, z]: Vec3, a: number): Vec3 => [
-  x,
-  y * Math.cos(a) - z * Math.sin(a),
-  y * Math.sin(a) + z * Math.cos(a),
-];
-
-export const rotY = ([x, y, z]: Vec3, a: number): Vec3 => [
-  x * Math.cos(a) + z * Math.sin(a),
-  y,
-  -x * Math.sin(a) + z * Math.cos(a),
-];
-
-export const rotZ = ([x, y, z]: Vec3, a: number): Vec3 => [
-  x * Math.cos(a) - y * Math.sin(a),
-  x * Math.sin(a) + y * Math.cos(a),
-  z,
-];
-
-/**
- * Project a point given in units of `radius` px. z runs -1 (far) to 1 (near)
- * and only shows as size and brightness.
- */
-export function project([x, y, z]: Vec3, radius: number): Pose {
-  const depth = (clamp01((z + 1) / 2));
-  return {
-    x: C + x * radius,
-    y: C + y * radius,
-    // Far dots stay well visible: depth is a hint, not a fade to nothing.
-    s: 0.8 + 0.35 * depth,
-    o: 0.72 + 0.28 * depth,
-  };
-}
-
-/* -- Paths --------------------------------------------------------------- */
-
-/** Closed polyline walked at constant speed; p runs 0 to 1 around it. */
-export function polyPath(points: readonly Vec2[]): (p: number) => Vec2 {
-  const lengths: number[] = [];
-  let total = 0;
-  for (let i = 0; i < points.length; i += 1) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
-    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    lengths.push(length);
-    total += length;
-  }
-  return (p) => {
-    let distance = frac(p) * total;
-    for (let i = 0; i < points.length; i += 1) {
-      const length = lengths[i]!;
-      if (distance <= length || i === points.length - 1) {
-        const a = points[i]!;
-        const b = points[(i + 1) % points.length]!;
-        const t = length === 0 ? 0 : Math.min(1, distance / length);
-        return [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
-      }
-      distance -= length;
-    }
-    return points[0]!;
-  };
-}
-
-/** Sample a parametric closed curve into a polyline for constant speed travel. */
-export function curvePath(
-  curve: (t: number) => Vec2,
-  segments = 120,
-): (p: number) => Vec2 {
-  const points: Vec2[] = [];
-  for (let i = 0; i < segments; i += 1) points.push(curve(i / segments));
-  return polyPath(points);
-}
-
-/** Regular polygon or star outline around the centre. */
-export function polygon(
-  sides: number,
-  radius: number,
-  options: { skip?: number; inner?: number; turn?: number } = {},
-): Vec2[] {
-  const { skip = 1, inner, turn = -Math.PI / 2 } = options;
-  const points: Vec2[] = [];
-  const count = inner === undefined ? sides : sides * 2;
-  for (let i = 0; i < count; i += 1) {
-    const r = inner !== undefined && i % 2 === 1 ? inner : radius;
-    const a = turn + (i * skip * TAU) / count;
-    points.push(polar(r, a));
-  }
-  return points;
-}
-
 /* -- Engines ------------------------------------------------------------- */
 
-export type SwapArc = "alternate" | "clockwise";
+export type Ease = (t: number) => number;
+
+/** How a mechanical step lands: gliding in, overshooting, or clacking home. */
+export const EASES = {
+  glide: easeIO,
+  spring: easeOutBack,
+  clack: bounceOut,
+} as const satisfies Record<string, Ease>;
+
+export type EaseName = keyof typeof EASES;
+
+export interface Cycle {
+  /** Cells whose dots move on, each to the next one listed, the last to the first. */
+  cells: readonly number[];
+  /** Way round for a pair, where both ways are equally long. Clockwise is 1. */
+  way?: 1 | -1;
+}
+
+/** A pair of cells trading places. */
+export const pair = (a: number, b: number, way: 1 | -1 = 1): Cycle => ({ cells: [a, b], way });
+
+/** Every way round reversed: the move that undoes a phase. */
+const undo = (phase: readonly Cycle[]): Cycle[] =>
+  phase.map(({ cells, way }) => ({
+    cells: [...cells].reverse(),
+    way: way === undefined ? undefined : way === 1 ? -1 : 1,
+  }));
+
+/** A list of phases followed by its own undoing, so it always ends at home. */
+export const thereAndBack = (phases: readonly (readonly Cycle[])[]): Cycle[][] => [
+  ...phases.map((phase) => [...phase]),
+  ...[...phases].reverse().map(undo),
+];
+
+/** Phases beyond this make a loop too long to ever read as one. */
+const MAX_PHASES = 28;
 
 /**
- * Dots trade places in pairs, phase after phase. `phases` names positions, not
- * dots: each phase swaps whoever currently sits on the listed pairs. The list
- * repeats until every dot is home again, which is what makes the loop seamless.
+ * Dots move between cells in cycles, phase after phase, each cycle swinging
+ * round its own middle: a pair waltzes, a block of four turns like a cog. Cells
+ * name positions, not dots. The list repeats until every dot is home, which is
+ * what closes the loop.
  */
-export function swapDots(
-  home: readonly Vec2[],
-  cells: readonly number[],
-  phases: ReadonlyArray<ReadonlyArray<readonly [number, number]>>,
-  arc: SwapArc = "alternate",
+export function cycleDots(
+  phases: readonly (readonly Cycle[])[],
+  ease: Ease,
 ): { dots: Dot[]; phaseCount: number } {
-  const count = home.length;
-  const where = Array.from({ length: count }, (_, i) => i);
-  const before: number[][] = Array.from({ length: count }, () => []);
-  const partner: (number | null)[][] = Array.from({ length: count }, () => []);
-  let total = 0;
+  const where = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const before: number[][] = where.map(() => []);
+  const swings: ({ x: number; y: number; angle: number } | null)[][] = where.map(() => []);
+  let phaseCount = 0;
 
-  for (let repeat = 0; repeat < 24; repeat += 1) {
+  do {
     for (const phase of phases) {
-      for (let dot = 0; dot < count; dot += 1) {
-        before[dot]![total] = where[dot]!;
-        partner[dot]![total] = null;
+      const next = [...where];
+      for (let dot = 0; dot < 9; dot += 1) {
+        const from = where[dot]!;
+        before[dot]![phaseCount] = from;
+        swings[dot]![phaseCount] = null;
+        const cycle = phase.find(({ cells }) => cells.includes(from));
+        if (!cycle) continue;
+
+        const { cells, way = 1 } = cycle;
+        const to = cells[(cells.indexOf(from) + 1) % cells.length]!;
+        const points = cells.map((cell) => gridXY(cell));
+        const x = points.reduce((sum, point) => sum + point[0], 0) / points.length;
+        const y = points.reduce((sum, point) => sum + point[1], 0) / points.length;
+        const [fx, fy] = gridXY(from);
+        const [tx, ty] = gridXY(to);
+        let angle = Math.atan2(ty - y, tx - x) - Math.atan2(fy - y, fx - x);
+        if (cells.length === 2) angle = Math.PI * way;
+        else if (angle > Math.PI) angle -= TAU;
+        else if (angle < -Math.PI) angle += TAU;
+        swings[dot]![phaseCount] = { x, y, angle };
+        next[dot] = to;
       }
-      for (const [a, b] of phase) {
-        const dotA = where.indexOf(a);
-        const dotB = where.indexOf(b);
-        partner[dotA]![total] = b;
-        partner[dotB]![total] = a;
-        where[dotA] = b;
-        where[dotB] = a;
-      }
-      total += 1;
+      next.forEach((cell, dot) => {
+        where[dot] = cell;
+      });
+      phaseCount += 1;
     }
-    if (where.every((position, dot) => position === dot)) break;
+  } while (phaseCount < MAX_PHASES && where.some((cell, dot) => cell !== dot));
+
+  if (where.some((cell, dot) => cell !== dot)) {
+    throw new Error("cycleDots: the phases never bring every dot home");
   }
 
-  if (!where.every((position, dot) => position === dot)) {
-    throw new Error("swapDots: the phases never bring every dot home");
-  }
-
-  const phaseCount = total;
-  const dots = Array.from({ length: count }, (_, dot): Dot => ({
-    cell: cells[dot]!,
+  const dots = where.map((_, dot): Dot => ({
+    cell: dot,
     at(u) {
-      const phase = Math.floor(frac(u) * phaseCount) % phaseCount;
-      const from = home[before[dot]![phase]!]!;
-      const other = partner[dot]![phase];
-      if (other === null || other === undefined) return { x: from[0], y: from[1] };
-      const to = home[other]!;
-      const t = easeIO(frac(frac(u) * phaseCount) / 0.96);
-      const mx = (from[0] + to[0]) / 2;
-      const my = (from[1] + to[1]) / 2;
-      const sign = arc === "clockwise" || phase % 2 === 0 ? 1 : -1;
-      const angle = Math.PI * t * sign;
-      const dx = from[0] - mx;
-      const dy = from[1] - my;
+      const clock = frac(u) * phaseCount;
+      const phase = Math.floor(clock) % phaseCount;
+      const [x, y] = gridXY(before[dot]![phase]!);
+      const swing = swings[dot]![phase];
+      if (!swing) return { x, y };
+      const angle = swing.angle * ease(frac(clock) / 0.96);
+      const dx = x - swing.x;
+      const dy = y - swing.y;
       return {
-        x: mx + dx * Math.cos(angle) - dy * Math.sin(angle),
-        y: my + dx * Math.sin(angle) + dy * Math.cos(angle),
+        x: swing.x + dx * Math.cos(angle) - dy * Math.sin(angle),
+        y: swing.y + dx * Math.sin(angle) + dy * Math.cos(angle),
       };
     },
   }));
@@ -332,7 +258,10 @@ export interface ShiftMove {
  * Rows and columns slide one cell at a time; a dot pushed off one edge comes
  * back in on the opposite one. The move list repeats until the grid is whole.
  */
-export function shiftDots(moves: readonly ShiftMove[]): {
+export function shiftDots(
+  moves: readonly ShiftMove[],
+  ease: Ease,
+): {
   dots: Dot[];
   moveCount: number;
 } {
@@ -375,7 +304,7 @@ export function shiftDots(moves: readonly ShiftMove[]): {
       const from = horizontal ? c : r;
       if (dir === 0) return { x: slot(c), y: slot(r) };
 
-      const v = easeIO(frac(frac(u) * moveCount) / 0.96);
+      const v = ease(frac(frac(u) * moveCount) / 0.96);
       const raw = from + dir;
       let position: number;
       let size = 1;
