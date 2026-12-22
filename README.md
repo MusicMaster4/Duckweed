@@ -447,12 +447,16 @@ activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
 Click **Agents** in the thread header (or **Agent map** in the subagent list)
-to see delegation and direct messages for that thread. The map reads top-down:
-the lead agent sits at the top and each worker sits below the agent that
-delegated to it. Click outside the map to close it. Select a worker to read
+to see delegation and direct messages for that thread. The map is a staircase of
+desks: the lead agent sits on the top step and each worker sits one step below
+the agent that delegated to it, joined by an arrow in the delegator's color.
+An open laptop means the agent is working, a closed one that it finished, and an
+empty chair that it is queued. The paper stack grows with the steps taken. Only
+the latest message flies between desks. Click outside the map to close it. Select a worker to read
 its exchanges, open **Transcript**, or use **Open in thread** to focus it in the
-conversation with the agent list beside it. Select a line
-to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
+conversation with the agent list beside it. Selecting a worker also draws its
+direct messages and dims everyone outside its chain of delegation. Select an
+arrow or a message line to see just that pair's exchanges.
 The map shows the child's working folder when reported and otherwise identifies
 the thread's project. Some providers report delivery without message text or
 only expose a final result. Android shows the map for the current thread with

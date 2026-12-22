@@ -23,7 +23,7 @@
 .subagent-map :is(button, select):focus-visible,
 .subagent-map label:has(:focus-visible) { outline: 1px solid var(--accent); outline-offset: 2px; }
 .subagent-map > header, .map-summary, .map-summary > div, .map-detail-title > div, .map-entry > div,
-.map-detail-title nav, .map-controls, .map-key, .map-zoom, .map-key span, .agent-map-trigger {
+.map-detail-title nav, .map-controls, .map-zoom, .agent-map-trigger {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -44,7 +44,7 @@
 }
 .map-picker { border-radius: 6px; position: relative; }
 .map-picker select { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
-.map-thread, .map-summary strong, .map-detail-title strong, .map-entry > div button, .map-name {
+.map-thread, .map-summary strong, .map-detail-title strong, .map-entry > div button {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -87,105 +87,83 @@
   cursor: grab;
 }
 .map-viewport[data-panning=true] { cursor: grabbing; user-select: none; }
-.map-viewport[data-panning=true] :is(.map-node, .map-link) { cursor: grabbing; }
+.map-viewport[data-panning=true] [data-hit] { cursor: grabbing; }
 .map-bounds { margin: auto; flex: none; overflow: clip; }
 .map-plane { position: relative; transform-origin: 0 0; }
 .map-lines { position: absolute; inset: 0; overflow: visible; }
-.map-link { cursor: pointer; outline: none; --wire: color-mix(in srgb, var(--map-project) 42%, var(--text-faint)); }
-.map-link[data-peer=true] { --wire: #be9aee; }
-.map-trace { stroke: var(--wire); opacity: .58; transition: stroke-width .45s ease-in-out, opacity .25s; }
-.map-link:is([data-highlight=true], :hover, :focus-visible) .map-trace { opacity: 1; }
-.map-link[data-peer=true] .map-trace { opacity: .84; }
-.map-link:is([aria-pressed=true], :hover, :focus-visible) .map-trace { stroke: var(--text); }
-.map-pulse { pointer-events: none; stroke: var(--text); stroke-dasharray: 10 100; animation: map-send 850ms ease-in-out both; }
-@keyframes map-send { from { stroke-dashoffset: 12; } to { stroke-dashoffset: -101; } }
-.map-node {
-  position: absolute;
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  color: var(--node-color);
-}
-.map-node:first-of-type { width: 66px; height: 66px; }
-.map-node:focus-visible { z-index: 1; }
-.map-avatar {
-  display: grid;
-  place-items: center;
-  position: relative;
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  background: color-mix(in srgb, currentColor 10%, var(--bg));
-  border: 1px solid color-mix(in srgb, currentColor 48%, var(--bg));
-  transition: background .2s, transform .25s ease;
-}
-.map-node:hover .map-avatar, .map-node[aria-pressed=true] .map-avatar {
-  background: color-mix(in srgb, currentColor 19%, var(--bg));
-  transform: scale(1.07);
-}
-.map-node[aria-pressed=true] .map-avatar { outline: 1.5px solid currentColor; outline-offset: 4px; }
-.map-node[data-state=running] .map-avatar::before {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: 50%;
-  border: 2.5px solid transparent;
-  border-top-color: currentColor;
-  animation: map-work 2.6s linear infinite;
-}
-@keyframes map-work { to { transform: rotate(360deg); } }
-.map-node .agent-provider-icon { width: 29px; height: 29px; }
-.map-rosette { width: 28px; height: 28px; fill: currentColor; stroke: none; }
+.map-step rect { fill: #161b17; stroke: none; }
+.map-step path { stroke: #2b332c; stroke-width: 3; }
+.map-hit { stroke: transparent; stroke-width: 18; }
+.map-order, .map-desk, .map-talk > [role=button] { cursor: pointer; outline: none; }
+.map-order-line { stroke: currentColor; stroke-width: 5.5; transition: stroke .2s; }
+.map-order-tip { fill: currentColor; stroke: none; }
+.map-order[data-state=pending] .map-order-line { stroke-dasharray: 1 11; }
+.map-order:is([aria-pressed=true], :hover, :focus-visible) { color: var(--text) !important; }
+:is(.map-order, .map-desk, .map-name) { transition: opacity .2s; }
+:is(.map-order, .map-desk, .map-name)[data-faded=true] { opacity: .25; }
+
+/* Desks. Box sides are drawn left, right, top. */
+.desk-box path { stroke: none; }
+.desk-box.is-podium { --left: #1b211d; --right: #171c18; --top: #232a25; }
+.desk-box.is-chair { --left: #2a312b; --right: #222823; --top: #3b443d; }
+.desk-box.is-leg { --left: #465044; --right: #343c33; --top: #55604f; }
+.desk-box.is-board { --left: #515c4d; --right: #3f483c; --top: #6b7764; }
+.desk-box.is-paper { --left: #c9cabf; --right: #a5a79c; --top: #f1f1e8; }
+.desk-box.is-laptop { --left: #8d958f; --right: #747c76; --top: #c3cac5; }
+.desk-box path:nth-child(1) { fill: var(--left); }
+.desk-box path:nth-child(2) { fill: var(--right); }
+.desk-box path:nth-child(3) { fill: var(--top); }
+.desk-rug { fill: color-mix(in srgb, currentColor 13%, var(--bg)); stroke: color-mix(in srgb, currentColor 34%, var(--bg)); }
+.map-desk:is([data-active=true], :hover) .desk-rug { fill: color-mix(in srgb, currentColor 22%, var(--bg)); stroke: currentColor; stroke-width: 2; }
+.desk-person > path, .desk-rosette { fill: currentColor; stroke: none; }
+.desk-person > circle { fill: color-mix(in srgb, currentColor 22%, var(--bg)); stroke: currentColor; stroke-width: 2; }
+.desk-person .agent-provider-icon { width: 28px; height: 28px; }
+.desk-lid { fill: color-mix(in srgb, currentColor 75%, white); stroke: var(--bg); stroke-width: .8; }
+.desk[data-state=pending] { opacity: .55; }
+.desk[data-state=error] .desk-lid { fill: var(--rose); }
+.desk-mark circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.desk-mark path { stroke: #10130f; stroke-width: 2; }
+.desk[data-state=error] .desk-mark circle { fill: var(--rose); }
+.desk[data-state=unknown] .desk-mark circle { fill: var(--text-dim); }
+.desk[data-state=running] .desk-person { animation: desk-breathe 3s ease-in-out infinite; }
+@keyframes desk-breathe { 50% { transform: translateY(-1.5px); } }
+
 .map-name {
   position: absolute;
-  top: calc(100% + 9px);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  transform: translateX(-50%);
   width: max-content;
-  max-width: 150px;
-  white-space: normal;
-  overflow-wrap: anywhere;
   font-size: var(--map-label);
-  line-height: 1.22;
-  color: var(--text);
-  font-weight: 520;
-  pointer-events: none;
+  line-height: 1.2;
+  font-weight: 540;
 }
-/* The backdrop hugs each wrapped line and lets wires show through faintly. */
-.map-name > span {
-  pointer-events: auto;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--bg) 85%, transparent);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-.map-node[aria-pressed=true] .map-name { color: var(--node-color); }
-.map-avatar i {
-  display: grid;
-  place-items: center;
+.map-name[data-beside=true] { transform: none; text-align: left; }
+.map-name span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.map-name[data-beside=true] span { -webkit-line-clamp: 3; }
+.map-name:is(:hover, [aria-pressed=true]) { color: var(--tone); }
+
+.map-talk { pointer-events: none; }
+.map-talk > [role=button] { pointer-events: auto; }
+.map-flight { stroke: currentColor; stroke-width: 2.6; stroke-dasharray: 2 8; }
+.map-talk > [role=button]:is([aria-pressed=true], :hover, :focus-visible) .map-flight { stroke-width: 4; }
+.map-courier { offset-distance: 58%; animation: map-send 1.5s cubic-bezier(.3, 0, .2, 1) both; }
+.map-courier path { fill: currentColor; stroke: var(--bg); stroke-width: 1.5; }
+@keyframes map-send { from { offset-distance: 0%; } to { offset-distance: 58%; } }
+.map-note {
   position: absolute;
-  bottom: -2px;
-  right: -4px;
-  border-radius: 50%;
-  width: 18px;
-  height: 18px;
-  font: 600 12px system-ui;
-  color: var(--text);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  padding: .66em .9em;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone) 88%, white);
+  color: #10130f;
+  font-size: var(--map-label);
+  font-weight: 520;
+  line-height: 1.34;
+  text-align: left;
+  animation: map-arrive .3s 1.1s ease-out both;
 }
-.map-node[data-state=done] i { color: var(--accent); }
-.map-node[data-state=error] i { color: var(--rose); }
-.map-node[data-state=pending] i { color: var(--amber); }
+.map-note span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@keyframes map-arrive { from { opacity: 0; } }
 .map-controls { padding-block: 10px 15px; }
-.map-key { font-size: 11px; gap: 16px; }
-.map-key span::before { content: ""; width: 18px; height: 2px; background: var(--map-project); opacity: .7; }
-.map-key span + span::before { background: #be9aee; }
+.map-controls p { margin: 0; font-size: 11.5px; }
 .map-zoom { gap: 0; background: var(--bg-raised); padding: 2px; border-radius: 9px; }
 .map-zoom button { font-size: 19px; }
 .map-zoom button:disabled { opacity: .4; }
@@ -239,19 +217,14 @@
   .map-messages { overflow: visible; }
   .map-summary, .map-controls { padding: 4px 14px; }
   .map-summary > span { font-size: 11px; }
-  .map-key { gap: 8px; flex-wrap: wrap; }
-  .map-key span { gap: 4px; }
-  .map-key span::before { width: 12px; }
   .map-zoom button, .map-detail-title > div button, .map-picker, .subagent-map > header button { min-width: 36px; height: 36px; }
   .map-entry p { font-size: 14px; }
 }
 @media (max-height: 480px) and (min-width: 560px) {
   .map-body { grid-template-columns: minmax(0, 1fr) 45%; grid-template-rows: 100%; }
 }
-.subagent-map[data-offline=true] .map-avatar::before { animation: none; }
-.subagent-map[data-offline=true] .map-pulse { display: none; }
+.subagent-map[data-offline=true] :is(.desk-person, .map-courier, .map-note) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .map-node[data-state=running] .map-avatar::before { animation: none; }
-  .map-trace, .map-avatar { transition: none; }
-  .map-pulse { display: none; }
+  .desk[data-state=running] .desk-person, .map-courier, .map-note { animation: none; }
+  .map-order, .map-order-line, .map-desk, .map-name { transition: none; }
 }

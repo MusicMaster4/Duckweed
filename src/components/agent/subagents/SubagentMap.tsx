@@ -5,7 +5,8 @@ import type { SubagentInteraction } from "../../../lib/agents/subagentInteractio
 import { subagentFleetStatusLabel, subagentStatusLabel, type SubagentSummary } from "../../../lib/agents/subagents";
 import type { AgentSessionState } from "../../../lib/agents/types";
 import { ThreadIcon } from "../../ThreadIcon";
-import { AgentNetwork, agentTone } from "./AgentNetwork";
+import { agentTone } from "./AgentDesk";
+import { AgentNetwork } from "./AgentNetwork";
 import { SubagentFocus } from "./SubagentFocus";
 import "./SubagentMap.css";
 import { useBackdropDismiss } from "../../../lib/dialogBackdrop";
