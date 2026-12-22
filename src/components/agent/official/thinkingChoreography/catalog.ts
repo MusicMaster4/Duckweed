@@ -16,12 +16,16 @@ export const CHOREOGRAPHY_FAMILIES: readonly Family[] = [
  * would add a movement the catalog already has.
  */
 const SELF_MIRRORED = new Set<string>([
+  "blocks-a-b-c-clack",
+  "blocks-a-b-c-d-clack",
   "blocks-a-b-c-d-glide",
   "blocks-a-b-c-d-spring",
   "blocks-a-b-c-glide",
   "blocks-a-b-c-spring",
+  "blocks-a-bx-c-clack",
   "blocks-a-bx-c-glide",
   "blocks-a-bx-c-spring",
+  "blocks-a-c-b-d-clack",
   "blocks-a-c-b-d-glide",
   "blocks-a-c-b-d-spring",
   "knead-checker-knock",
@@ -32,7 +36,6 @@ const SELF_MIRRORED = new Set<string>([
   "knead-columns-pluck",
   "knead-columns-press",
   "knead-columns-swing",
-  "knead-diagonal-swing",
   "knead-inward-knock",
   "knead-inward-pluck",
   "knead-inward-press",
@@ -78,6 +81,7 @@ const SELF_MIRRORED = new Set<string>([
   "push-outward-pluck",
   "push-outward-press",
   "push-outward-swing",
+  "reel-dominoes-waltz",
   "reel-rows-waltz",
   "reel-staggered-waltz",
   "slant-checker-knock",
@@ -85,7 +89,6 @@ const SELF_MIRRORED = new Set<string>([
   "slant-checker-press",
   "slant-checker-swing",
   "slant-columns-swing",
-  "slant-diagonal-swing",
   "slant-inward-knock",
   "slant-inward-pluck",
   "slant-inward-press",
@@ -98,6 +101,9 @@ const SELF_MIRRORED = new Set<string>([
   "slide-alternating-clack",
   "slide-alternating-glide",
   "slide-alternating-spring",
+  "slide-brick-clack",
+  "slide-brick-glide",
+  "slide-brick-spring",
   "slide-contrary-clack",
   "slide-contrary-glide",
   "slide-contrary-spring",
@@ -116,11 +122,6 @@ const SELF_MIRRORED = new Set<string>([
   "stir-checker-eight",
   "stir-inward-eight",
   "stir-outward-eight",
-  "twist-checker-swing",
-  "twist-columns-swing",
-  "twist-diagonal-swing",
-  "twist-inward-swing",
-  "twist-outward-swing",
 ]);
 
 function mirrored(entry: ChoreographyEntry): ChoreographyEntry {

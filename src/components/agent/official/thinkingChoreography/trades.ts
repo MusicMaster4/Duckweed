@@ -51,7 +51,7 @@ const swapDance = family<{ path: readonly number[]; waltz: boolean; long: boolea
       const to = path[i + 1]!;
       const way = waltz && i % 2 === 1 ? -1 : 1;
       const clash = new Set([cell, to, 8 - cell, 8 - to]).size < 4;
-      return clash ? [pair(cell, to, way)] : [pair(cell, to, way), pair(8 - cell, 8 - to, way)];
+      return clash ? [pair(cell, to, way)] : [pair(cell, to, way), pair(8 - cell, 8 - to, way === 1 ? -1 : 1)];
     });
     const { dots, phaseCount } = cycleDots(thereAndBack(there), easeIO);
     return { loopMs: phaseCount * (long ? 520 : 400), samples: phaseCount * 14, dots };
@@ -66,20 +66,21 @@ const ROW_A: Pairs = [[0, 1], [3, 4], [6, 7]];
 const ROW_B: Pairs = [[1, 2], [4, 5], [7, 8]];
 const COL_A: Pairs = [[0, 3], [1, 4], [2, 5]];
 const COL_B: Pairs = [[3, 6], [4, 7], [5, 8]];
-const RING_A: Pairs = [[0, 1], [2, 5], [8, 7], [6, 3]];
-const RING_B: Pairs = [[1, 2], [5, 8], [7, 6], [3, 0]];
 const STAGGER_A: Pairs = [[0, 1], [4, 5], [6, 7]];
 const STAGGER_B: Pairs = [[1, 2], [3, 4], [7, 8]];
-const CORNERS: Pairs = [[0, 8], [2, 6]];
-const EDGES: Pairs = [[1, 7], [5, 3]];
+/** Four dominoes laid over the matrix, each leaving another cell bare. */
+const LAID_A: Pairs = [[0, 1], [2, 5], [3, 4], [6, 7]];
+const LAID_B: Pairs = [[1, 2], [0, 3], [4, 5], [7, 8]];
+const LAID_C: Pairs = [[1, 4], [3, 6], [5, 8]];
 
 const REELS: ReadonlyArray<readonly [string, readonly Pairs[]]> = [
   ["rows", [ROW_A, ROW_B]],
   ["staggered", [STAGGER_A, STAGGER_B]],
   ["rows-and-columns", [ROW_A, COL_A, ROW_B, COL_B]],
-  ["contra", [RING_A, RING_B]],
-  ["corners-and-edges", [CORNERS, EDGES]],
-  ["ring-and-corners", [RING_A, CORNERS, RING_B, EDGES]],
+  ["dominoes", [LAID_A, LAID_B]],
+  ["dominoes-turned", [LAID_A, LAID_C]],
+  ["dominoes-and-rows", [LAID_B, ROW_A]],
+  ["dominoes-and-columns", [LAID_C, COL_A]],
 ];
 
 const reel = family<{ phases: readonly Pairs[]; spin: "waltz" | "spinning" | "mirror" }>(
@@ -110,9 +111,9 @@ const TRACKS = {
   loop: [0, 1, 2, 5, 8, 7, 6, 3, 4],
 } as const;
 
-type March = "flow" | "step" | "spring" | "ripple" | "surge" | "two-step" | "sway" | "relay";
+type March = "flow" | "step" | "spring" | "surge" | "two-step" | "sway";
 const MARCHES: readonly March[] = [
-  "flow", "step", "spring", "ripple", "surge", "two-step", "sway", "relay",
+  "flow", "step", "spring", "surge", "two-step", "sway",
 ];
 
 const belt = family<{ track: readonly number[]; march: March }>(
@@ -123,8 +124,8 @@ const belt = family<{ track: readonly number[]; march: March }>(
   ),
   ({ track, march }) => {
     const count = track.length;
-    /** Cells advanced by the dot at `place`, over a loop of `count` cells. */
-    const advanced = (u: number, place: number): number => {
+    /** Cells the whole belt has moved on, over a loop of `count` cells. */
+    const advanced = (u: number): number => {
       const beat = u * count;
       const whole = Math.floor(beat);
       const f = beat - whole;
@@ -135,24 +136,19 @@ const belt = family<{ track: readonly number[]; march: March }>(
           return whole + easeIO(f / 0.94);
         case "spring":
           return whole + easeOutBack(f / 0.94);
-        case "ripple":
-          return whole + easeIO((f - 0.045 * place) / 0.6);
         case "surge":
           return beat + 0.5 * Math.sin(TAU * u * 2);
         case "two-step":
           // Two cells on, one back.
           return whole + (f < 0.62 ? 2 * easeIO(f / 0.6) : 2 - easeIO((f - 0.62) / 0.36));
-        case "sway":
-          return beat + 0.42 * Math.sin(TAU * beat);
         default:
-          // Odd places lead, even ones follow before the gap closes.
-          return whole + easeIO((f - (place % 2 ? 0 : 0.14)) / 0.8);
+          return beat + 0.42 * Math.sin(TAU * beat);
       }
     };
     const dots = track.map((cell, place): Dot => ({
       cell,
       at: (u) => {
-        const at = place + advanced(u, place) + count;
+        const at = place + advanced(u) + count;
         const from = gridXY(track[Math.floor(at) % count]!);
         const to = gridXY(track[(Math.floor(at) + 1) % count]!);
         const t = frac(at);
@@ -182,6 +178,7 @@ const SLIDES: ReadonlyArray<readonly [string, readonly ShiftMove[]]> = [
   ["diagonal", [rows(1, 1, 1), cols(1, 1, 1)]],
   ["pinwheel", [rows(1, 0, -1), cols(-1, 0, 1)]],
   ["split", [rows(1, 1, -1)]],
+  ["brick", [rows(1, 0, 1), rows(0, -1, 0)]],
 ];
 
 const slide = family<{ moves: readonly ShiftMove[]; ease: EaseName }>(

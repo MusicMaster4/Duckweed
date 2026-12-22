@@ -31,7 +31,7 @@ const SCATTER = [4, 0, 7, 2, 3, 8, 1, 6, 5];
 const LAGS: Record<string, (cell: number) => number> = {
   columns: (cell) => 0.22 * (col(cell) + 1),
   rows: (cell) => 0.22 * (row(cell) + 1),
-  diagonal: (cell) => 0.15 * (col(cell) + row(cell) + 2),
+  diagonal: (cell) => 0.12 * (col(cell) + row(cell) + 2),
   outward: (cell) => 0.24 * Math.hypot(col(cell), row(cell)),
   inward: (cell) => 0.24 * (Math.SQRT2 - Math.hypot(col(cell), row(cell))),
   clock: (cell) => (cell === 4 ? 0 : RING.indexOf(cell as 0) / 8),
@@ -63,10 +63,8 @@ const STROKES: Record<string, (cell: number) => Vec2> = {
     const reach = Math.hypot(col(cell), row(cell)) || 1;
     return [col(cell) / reach, row(cell) / reach];
   },
-  twist: (cell) => {
-    const reach = Math.hypot(col(cell), row(cell)) || 1;
-    return [-row(cell) / reach, col(cell) / reach];
-  },
+  /** Neighbours give way in turn, one along the row, the next along the column. */
+  weave: (cell) => (cell % 2 ? [0, 1] : [1, 0]),
   slant: () => [Math.SQRT1_2, -Math.SQRT1_2],
   /** Pulls wide while it presses flat, like squeezing a rubber tile. */
   knead: (cell) => {
@@ -75,11 +73,21 @@ const STROKES: Record<string, (cell: number) => Vec2> = {
   },
 };
 
-/** Strokes that look the same after a quarter turn sweep by columns only. */
-const ROUND_STROKES = new Set(["push", "twist", "knead"]);
+/**
+ * Orders each stroke leaves out. Push and knead look the same after a quarter
+ * turn, so rows would only repeat columns. The rest line the dots up, for an
+ * instant, as four bent arms, a figure this indicator must never draw.
+ */
+const SKIPPED: Record<string, readonly string[]> = {
+  lift: ["diagonal", "scatter"],
+  push: ["rows"],
+  weave: ["columns", "rows", "diagonal", "spiral", "scatter"],
+  slant: ["diagonal", "scatter"],
+  knead: ["rows", "diagonal"],
+};
 
 const strokeFamily = (stroke: string): Family => {
-  const lags = Object.keys(LAGS).filter((lag) => lag !== "rows" || !ROUND_STROKES.has(stroke));
+  const lags = Object.keys(LAGS).filter((lag) => !SKIPPED[stroke]!.includes(lag));
   const variants = Object.keys(TOUCHES).flatMap((touch) =>
     lags.map((lag) => [`${lag}-${touch}`, { lag, touch }] as const),
   );
@@ -213,6 +221,13 @@ const remold = family<readonly string[]>(
         (second) => [`${first}-${second}`, [first, second]] as const,
       ),
     ),
+    ...FORM_NAMES.flatMap((first, index) =>
+      FORM_NAMES.slice(index + 1).flatMap((second, offset) =>
+        FORM_NAMES.slice(index + offset + 2).map(
+          (third) => [`${first}-${second}-${third}`, [first, second, third]] as const,
+        ),
+      ),
+    ),
   ],
   (names) => {
     // Every other stage is the plain matrix.
@@ -252,7 +267,7 @@ const remold = family<readonly string[]>(
 export const WAVE_FAMILIES: Family[] = [
   strokeFamily("lift"),
   strokeFamily("push"),
-  strokeFamily("twist"),
+  strokeFamily("weave"),
   strokeFamily("slant"),
   strokeFamily("knead"),
   stir,

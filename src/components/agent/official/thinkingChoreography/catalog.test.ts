@@ -185,6 +185,80 @@ describe("thinking choreographies", () => {
     expect(failures).toEqual([]);
   });
 
+  /**
+   * Nine dots can fall into a swastika: a hub and four arms, every arm bent the
+   * same way. It happens whenever the corners turn a little against the edges,
+   * and one such movement did ship. No movement may pass through it, not even
+   * for an instant and not even roughly drawn.
+   *
+   * The eight outer dots, taken in order round the hub, split into two sets of
+   * four. The figure is there when each set is close to a square and the two
+   * sit at uneven angles: 45 degrees apart is the matrix, 0 is a plain plus,
+   * and anything between is four bent arms.
+   */
+  test("no movement ever draws a swastika", () => {
+    const times = 480;
+    /** How far, in px, dots may sit off a perfect square and still suggest one. */
+    const tolerance = 1.2;
+    const failures: string[] = [];
+
+    /** Angle and roughness of the square made by every other outer dot. */
+    const squareOf = (outer: readonly (readonly [number, number])[], first: number) => {
+      const turnedBack = [0, 1, 2, 3].map((quarter) => {
+        let [x, y] = outer[first + 2 * quarter]!;
+        for (let turn = 0; turn < quarter; turn += 1) [x, y] = [y, -x];
+        return [x, y] as const;
+      });
+      const mx = turnedBack.reduce((sum, [x]) => sum + x, 0) / 4;
+      const my = turnedBack.reduce((sum, [, y]) => sum + y, 0) / 4;
+      const spread = turnedBack.reduce((sum, [x, y]) => sum + (x - mx) ** 2 + (y - my) ** 2, 0);
+      return { roughness: Math.sqrt(spread / 4), angle: (Math.atan2(my, mx) * 180) / Math.PI };
+    };
+
+    const drawsIt = (dots: readonly (readonly [number, number])[]): boolean => {
+      if (dots.length !== 9) return false;
+      const [hub, ...rest] = [...dots].sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+      if (Math.hypot(...hub!) > 1.6) return false;
+      const outer = rest
+        .map(([x, y]) => [x - hub![0], y - hub![1]] as const)
+        .sort((a, b) => Math.atan2(a[1], a[0]) - Math.atan2(b[1], b[0]));
+      const even = squareOf(outer, 0);
+      const odd = squareOf(outer, 1);
+      if (even.roughness > tolerance || odd.roughness > tolerance) return false;
+      const apart = Math.abs(even.angle - odd.angle) % 90;
+      const gap = Math.min(apart, 90 - apart);
+      return gap > 6 && gap < 36;
+    };
+
+    // The check has to know the figure when it sees it, and the matrix when not.
+    const figure = (gap: number) => [
+      [0, 0] as const,
+      ...[0, 90, 180, 270].flatMap((arm) =>
+        ([[4.6, arm], [6.5, arm + gap]] as const).map(([reach, degrees]) => {
+          const angle = (degrees * Math.PI) / 180;
+          return [reach * Math.cos(angle), reach * Math.sin(angle)] as const;
+        }),
+      ),
+    ];
+    expect([20, 30, -25].map((gap) => drawsIt(figure(gap)))).toEqual([true, true, true]);
+    expect([45, 0].map((gap) => drawsIt(figure(gap)))).toEqual([false, false]);
+
+    for (const [id, choreography] of built) {
+      for (let step = 0; step < times; step += 1) {
+        const dots = choreography.dots
+          .map((dot) => dot.at(frac((step / times) * (dot.cycles ?? 1))))
+          .filter((pose) => (pose.o ?? 1) > 0.15)
+          .map((pose) => [pose.x - BOX / 2, pose.y - BOX / 2] as const);
+        if (drawsIt(dots)) {
+          failures.push(`${id} at ${(step / times).toFixed(3)}`);
+          break;
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
   test("neighbours in the catalog come from different families", () => {
     for (let index = 1; index < 200; index += 1) {
       expect(CHOREOGRAPHIES[index]!.family).not.toBe(CHOREOGRAPHIES[index - 1]!.family);
