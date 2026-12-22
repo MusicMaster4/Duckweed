@@ -1135,6 +1135,36 @@ describe("claude adapter", () => {
     expect(scan(230_000)).toMatchObject({ id: "job", status: "done" });
   });
 
+  test.each(["queue-operation", "attachment", "system", "TaskOutput"])(
+    "Claude's killed status settles only the matching command via %s", source => {
+      const h = harness();
+      for (const id of ["search", "build"]) {
+        h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: id });
+      }
+      const notification = [
+        "<task-notification>", "<task-id>search</task-id>", "<tool-use-id>call</tool-use-id>",
+        "<output-file>search.output</output-file>", "<status>killed</status>", "</task-notification>",
+      ].join("\n");
+      if (source === "system") {
+        h.feed({ type: "system", subtype: "task_notification", task_id: "search", status: "killed" });
+      } else if (source === "TaskOutput") {
+        h.feed({ type: "assistant", message: { content: [{
+          type: "tool_use", id: "check", name: "TaskOutput", input: { task_id: "search" },
+        }] } });
+        h.feed({ type: "user", toolUseResult: { task: { task_id: "search", status: "killed" } },
+          message: { content: [{ type: "tool_result", tool_use_id: "check", content: "[killed]" }] } });
+      } else if (source === "attachment") {
+        h.feed({ type: source, attachment: { prompt: notification } });
+      } else {
+        h.feed({ type: source, content: notification });
+      }
+      h.feed({ type: "system", subtype: "task_progress", task_type: "local_bash", task_id: "search" });
+      expect(h.state().runtimeTasks?.map(t => [t.id, t.status])).toEqual([
+        ["search", "stopped"], ["build", "running"],
+      ]);
+    },
+  );
+
   test("TaskOutput can confirm a command ended before the notification arrives", () => {
     const h = harness();
     h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job" });

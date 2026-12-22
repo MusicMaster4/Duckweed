@@ -403,6 +403,13 @@ const ENDED_GRACE_MS = 90_000;
 /** Quiet time before a turn held open for vanished background work is released. */
 const IDLE_TURN_GRACE_MS = 30_000;
 
+/** Claude reports its background timeout as "killed" in the task notification. */
+function terminalTaskStatus(value: unknown): "completed" | "failed" | "stopped" | null {
+  const status = asString(value)?.trim().toLowerCase();
+  if (status === "killed" || status === "cancelled" || status === "canceled") return "stopped";
+  return status === "completed" || status === "failed" || status === "stopped" ? status : null;
+}
+
 function taskNotification(text: string): {
   taskId: string;
   toolUseId?: string;
@@ -412,17 +419,12 @@ function taskNotification(text: string): {
 } | null {
   if (!text.includes("<task-notification>")) return null;
   const taskId = /<task-id>([^<]+)<\/task-id>/i.exec(text)?.[1]?.trim() ?? "";
-  const rawStatus = /<status>([^<]+)<\/status>/i.exec(text)?.[1]?.trim().toLowerCase();
-  if (
-    !taskId ||
-    (rawStatus !== "completed" && rawStatus !== "failed" && rawStatus !== "stopped")
-  ) {
-    return null;
-  }
+  const status = terminalTaskStatus(/<status>([^<]+)<\/status>/i.exec(text)?.[1]);
+  if (!taskId || !status) return null;
   return {
     taskId,
     toolUseId: /<tool-use-id>([^<]+)<\/tool-use-id>/i.exec(text)?.[1]?.trim(),
-    status: rawStatus,
+    status,
     summary: /<summary>([\s\S]*?)<\/summary>/i.exec(text)?.[1]?.trim() ?? "",
     result: /<result>([\s\S]*?)<\/result>/i.exec(text)?.[1]?.trim() ?? "",
   };
@@ -1695,8 +1697,8 @@ export function createClaudeAdapter(): AgentAdapter {
       if (!failed && known?.name.toLowerCase() === "taskoutput") {
         const task = asRecord(resultRecord?.task);
         const id = asString(task?.task_id) ?? asString(task?.taskId);
-        const status = asString(task?.status);
-        if (id && shellTasks.has(id) && (status === "completed" || status === "failed" || status === "stopped")) {
+        const status = terminalTaskStatus(task?.status);
+        if (id && shellTasks.has(id) && status) {
           finishShellTask(id, status === "completed" ? "done" : status === "failed" ? "error" : "stopped", ctx);
         }
       }
@@ -1895,8 +1897,8 @@ export function createClaudeAdapter(): AgentAdapter {
       const taskId = asString(frame.task_id);
       const toolUseId = asString(frame.tool_use_id);
       if (taskId && subtype === "task_notification") {
-        const status = asString(frame.status);
-        if (status === "completed" || status === "failed" || status === "stopped") {
+        const status = terminalTaskStatus(frame.status);
+        if (status) {
           handleTaskNotification({
             taskId,
             toolUseId: toolUseId ?? undefined,
