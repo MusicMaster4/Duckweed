@@ -55,6 +55,13 @@ describe("agent map drawing", () => {
     expect(count(html, 'data-faded="true"')).toBe(0);
   });
 
+  test("draws the arrow of an open delegation again above every other arrow", () => {
+    expect(draw(fleet)).not.toContain('class="map-order-lit"');
+    const html = draw(fleet, "root", pairId("root", "model"));
+    expect(count(html, 'class="map-order-lit"')).toBe(1);
+    expect(html.indexOf('class="map-order-lit"')).toBeGreaterThan(html.lastIndexOf('class="map-order"'));
+  });
+
   test("draws a lone lead, a silent delegate and a deep or large fleet", () => {
     const deep = Array.from({ length: 12 }, (_, i) => task("d" + i, "running", { parentCallId: i ? "d" + (i - 1) : undefined }));
     const wide = Array.from({ length: 60 }, (_, i) => task("w" + i, "running"));

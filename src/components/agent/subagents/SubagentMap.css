@@ -95,10 +95,11 @@
 .map-step path { stroke: #2b332c; stroke-width: 3; }
 .map-hit { stroke: transparent; stroke-width: 18; }
 .map-order, .map-desk, .map-talk > [role=button] { cursor: pointer; outline: none; }
-.map-order-line { stroke: currentColor; stroke-width: 5.5; transition: stroke .2s; }
+.map-order-line { stroke: currentColor; stroke-width: 5.5; }
 .map-order-tip { fill: currentColor; stroke: none; }
-.map-order[data-state=pending] .map-order-line { stroke-dasharray: 1 11; }
-.map-order:is([aria-pressed=true], :hover, :focus-visible) { color: var(--text) !important; }
+[data-state=pending] > .map-order-line { stroke-dasharray: 1 11; }
+.map-order-lit { color: var(--text); pointer-events: none; }
+.map-order-lit .map-order-line { stroke-width: 6.5; }
 :is(.map-order, .map-desk, .map-name) { transition: opacity .2s; }
 :is(.map-order, .map-desk, .map-name)[data-faded=true] { opacity: .25; }
 
@@ -226,5 +227,5 @@
 .subagent-map[data-offline=true] :is(.desk-person, .map-courier, .map-note) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .desk[data-state=running] .desk-person, .map-courier, .map-note { animation: none; }
-  .map-order, .map-order-line, .map-desk, .map-name { transition: none; }
+  .map-order, .map-desk, .map-name { transition: none; }
 }

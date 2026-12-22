@@ -59,6 +59,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   // Map point and screen offset to keep fixed through the next zoom render.
   const anchor = useRef<{ x: number; y: number; left: number; top: number }>();
   const [panning, setPanning] = useState(false);
+  const [pointed, setPointed] = useState<string>();
   function zoomTo(next: number, clientX?: number, clientY?: number) {
     const el = viewport.current!;
     const box = el.getBoundingClientRect();
@@ -142,6 +143,17 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   const besideTop = (id: string) => id === "root" ? -97 : -84;
   const label = Math.min(16, Math.max(12, 11 / scale));
 
+  const orders = [...graph.parents].flatMap(([id, boss]) => {
+    const link = graph.links.get(pairId(boss, id));
+    if (!link) return [];
+    const from = at(boss);
+    const to = head(id);
+    const y = to.y - DESK_HEAD_RADIUS - 3;
+    return [{ id, boss, link,
+      d: orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, { x: to.x, y: y - 9 }, y - 22),
+      tip: "M" + (to.x - 9) + " " + (y - 12) + "h18l-9 12Z" }];
+  });
+
   // Only the newest message flies, so talk never competes with delegation.
   // An open conversation, or those of the selected agent, are drawn as well.
   const last = graph.exchanges.at(-1);
@@ -178,21 +190,18 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
                 <AgentDesk index={i - 1} worker={worker} session={session} pile={taken.get(id)! / most}
                   status={worker?.status ?? (session.status === "working" ? "running" : session.status)} /></g>;
             })}
-            {[...graph.parents].map(([id, boss]) => {
-              const from = at(boss);
-              const to = head(id);
-              const tip = to.y - DESK_HEAD_RADIUS - 3;
-              const link = graph.links.get(pairId(boss, id));
-              if (!link) return null;
-              const d = orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, { x: to.x, y: tip - 9 }, tip - 22);
-              const text = name(boss) + " delegated to " + name(id);
-              return <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status} data-faded={faded(id)}
-                aria-pressed={pair === link} aria-label={text} style={{ color: tone(boss) }} {...pressable(() => connect(link.id))}>
-                <title>{text}</title>
-                <path className="map-hit" d={d} /><path className="map-order-line" d={d} />
-                <path className="map-order-tip" d={"M" + (to.x - 9) + " " + (tip - 12) + "h18l-9 12Z"} />
-              </g>;
-            })}
+            {orders.map(({ id, link, boss, d, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
+              data-faded={faded(id)} aria-pressed={pair === link} aria-label={name(boss) + " delegated to " + name(id)}
+              style={{ color: tone(boss) }} {...pressable(() => connect(link.id))}
+              onPointerEnter={() => setPointed(id)} onPointerLeave={() => setPointed(undefined)}
+              onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setPointed(id); }} onBlur={() => setPointed(undefined)}>
+              <path className="map-hit" d={d} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+            </g>)}
+            {/* Arrows share their trunk, so the lit ones are drawn again above all others. */}
+            {orders.filter(({ id, link }) => id === pointed || link === pair).map(({ id, d, tip }) =>
+              <g key={id} className="map-order-lit" data-state={graph.byId.get(id)!.status} aria-hidden>
+                <path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+              </g>)}
           </svg>
           {ids.map((id, i) => {
             const worker = graph.byId.get(id);
