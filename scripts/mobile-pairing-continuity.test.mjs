@@ -305,6 +305,14 @@ describe("mobile pairing continuity", () => {
     expect(desktop).toContain("agentSessions.submit(term, input.text, input.images,");
   });
 
+  test("a background wait under Running notifies the phone only when the work ends", () => {
+    const desktop = read("src/App.tsx");
+
+    expect(desktop).toContain("current.completionSeq > previous.completionSeq && !quietBackgroundWait");
+    expect(desktop).toContain("if (!previousWaits.has(id)) cancelPendingMobileCompletionsForTerm(id);");
+    expect(desktop).toContain("schedulePhoneCompletion(id, receipt, cue,");
+  });
+
   test("mobile primary navigation leaves connection and updates inside settings", () => {
     const layout = read("android/app/src/main/res/layout/activity_main.xml");
 
