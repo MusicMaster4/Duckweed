@@ -1102,6 +1102,39 @@ describe("claude adapter", () => {
     expect(h.state().status).toBe("idle");
   });
 
+  test.each([true, false])("Claude timeout text after output respects intentional backgrounding (%s)", (explicit) => {
+    const h = harness();
+    const command = "find / -type d -name package";
+    h.feed({ type: "assistant", message: { content: [{
+      type: "tool_use", id: "call", name: "Bash", input: { command, run_in_background: explicit },
+    }] } });
+    h.feed({ type: "user", message: { content: [{
+      type: "tool_result", tool_use_id: "call",
+      content: "Partial output\nCommand did not complete within its 120s timeout and was moved to the background (ID: job).",
+    }] } });
+    const shell = {
+      pid: 3, parent: 2, name: "bash.exe", command: "bash -c \"{ eval '" + command + "'; }\"",
+      started_at: Date.now() - 120_000, owner_started_at: 0, depth: 0, owner_kind: "agent" as const,
+      owner_id: "t1", activity: 15,
+    };
+    const port = { pid: 3, process: shell.name, owner_id: "t1", owner_kind: "agent" as const,
+      forward: null, address: "127.0.0.1", port: 8080 };
+    const scan = (at: number, listening = false) => {
+      h.adapter.observeProcesses!(h.state(), {
+        processes: [shell], ports: listening ? [port] : [], scanned_at: at,
+      }, h.ctx);
+      return h.state().runtimeTasks![0];
+    };
+    for (let i = 0; i <= 6; i++) expect(scan(i * 10_000, true).stalledPid).toBeUndefined();
+    expect(scan(70_000).stalledPid).toBeUndefined();
+    expect(scan(150_000).stalledPid).toBeUndefined();
+    for (let i = 16; i < 21; i++) scan(i * 10_000);
+    expect(scan(210_000).stalledPid).toBe(explicit ? undefined : 3);
+    expect(scan(220_000, true).stalledPid).toBeUndefined();
+    h.feed({ type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+    expect(scan(230_000)).toMatchObject({ id: "job", status: "done" });
+  });
+
   test("TaskOutput can confirm a command ended before the notification arrives", () => {
     const h = harness();
     h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "job" });

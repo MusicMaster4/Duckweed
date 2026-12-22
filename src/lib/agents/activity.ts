@@ -11,15 +11,16 @@ export function hasRuntimeWork(state: AgentSessionState): boolean {
 }
 
 /** Claude also publishes its checklist as tasks. A to-do is not a process. */
-export function hasBackgroundWork(state: AgentSessionState): boolean {
+export function hasBackgroundWork(state: AgentSessionState, includeStalled = true): boolean {
   return state.hasBackgroundProcess === true || !!state.runtimeTasks?.some(task =>
-    isActiveTask(task) && (task.kind === "terminal" || task.kind === "workflow" ||
+    isActiveTask(task) && (includeStalled || !task.stalledPid) && (task.kind === "terminal" || task.kind === "workflow" ||
       (task.kind === "task" && state.agent !== "claude")));
 }
 
 export function waitingForBackgroundWork(state: AgentSessionState | null): boolean {
   return state?.status === "idle" && !state.authenticationRequired &&
-    hasBackgroundWork(state) && !hasActiveSubagents(state.items);
+    // A stalled shell still needs close and suspension protection.
+    hasBackgroundWork(state, false) && !hasActiveSubagents(state.items);
 }
 
 /**

@@ -33,11 +33,12 @@ export function isAgentTooling(process: AppProcess, listening: boolean, items?: 
 export function backgroundProcessOwners(
   processes: readonly AppProcess[],
   items: (owner: string) => readonly AgentItem[] | undefined,
+  stalled: ReadonlySet<number> = new Set(),
 ): Set<string> {
   const owners = new Set<string>();
   for (const process of processes) {
     if (process.owner_kind !== "agent" || process.depth !== 0) continue;
-    if (!isAgentTooling(process, false, items(process.owner_id))) owners.add(process.owner_id);
+    if (!stalled.has(process.pid) && !isAgentTooling(process, false, items(process.owner_id))) owners.add(process.owner_id);
   }
   return owners;
 }

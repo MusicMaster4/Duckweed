@@ -44,10 +44,11 @@ const groups = groupProcesses(
   new Map([["one", "Checkout"]]),
 );
 
-function card(job: ProcessJob, query = "") {
+function card(job: ProcessJob, query = "", stalled = false) {
   return renderToStaticMarkup(
     <ProcessCard
       job={job}
+      stalled={stalled}
       scannedAt={100_000}
       query={query}
       threadOwners={["one"]}
@@ -93,6 +94,14 @@ describe("process discovery", () => {
     expect(match).toContain("vite --host");
     expect(match).toContain("Copy process ID 11");
     expect(match).toContain("is-match");
+  });
+
+  test("a stalled shell stays visible and can still be stopped", () => {
+    const job = groups[0].jobs.find((job) => job.pid === 10)!;
+    const html = card(job, "", true);
+    expect(html).toContain(">Stalled<");
+    expect(html).toContain(">Stop<");
+    expect(card(job)).not.toContain(">Stalled<");
   });
 
   test("the thread itself is protected and a shared helper exposes revocation", () => {

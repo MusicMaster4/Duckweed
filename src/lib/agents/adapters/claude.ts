@@ -15,6 +15,7 @@ import {
   goalResponseFailed,
 } from "../goal";
 import type { AgentLaunch } from "../launch";
+import { ClaudeShellWatch } from "./claudeShell";
 import { promptTextWithLocalSkills } from "../localSkills";
 import { fallbackModels } from "../slashCatalog";
 import { readSubagentMessage } from "../subagentInteractions";
@@ -101,6 +102,11 @@ interface ToolCall {
   /** Accumulated `input_json_delta` text, parsed once the block closes. */
   partialInput: string;
   runInBackground?: boolean;
+}
+
+interface ShellTimeout {
+  callId: string;
+  expectedStart: number;
 }
 
 interface TrackedTask {
@@ -615,7 +621,8 @@ export function createClaudeAdapter(): AgentAdapter {
   const backgroundAgents = new Map<string, ToolStatus>();
   // Unlike a delegated agent, a shell job can outlive a completed foreground
   // turn. Track it independently so the reply reaches the Inbox immediately.
-  const shellTasks = new Map<string, AgentRuntimeTask>();
+  const shellTasks = new Map<string, AgentRuntimeTask & { timeout?: ShellTimeout; inferredExit?: boolean }>();
+  const shellWatches = new Map<string, ClaudeShellWatch>();
   let foregroundReturned = false;
   /** Root tool calls waiting for a tool_result; settled on turn end or interrupt. */
   const openSyncTools = new Set<string>();
@@ -960,20 +967,28 @@ export function createClaudeAdapter(): AgentAdapter {
     });
   }
 
-  function startShellTask(taskId: string, title: string | null, ctx: AdapterContext) {
-    // The launch result can arrive after task_notification, or be repeated.
-    if (shellTasks.has(taskId)) return;
+  function startShellTask(taskId: string, title: string | null, ctx: AdapterContext, timeout?: ShellTimeout) {
+    // task_started can precede the result containing the automatic timeout.
+    const existing = shellTasks.get(taskId);
+    if (existing) {
+      if (existing.status === "running" && timeout) existing.timeout ??= timeout;
+      return;
+    }
     shellTasks.set(taskId, {
-      id: taskId, kind: "terminal", status: "running",
+      id: taskId, kind: "terminal", status: "running", timeout,
       title: title ? oneLine(title, 100) : "Background command",
     });
     emitRuntimeTasks(ctx);
   }
 
-  function finishShellTask(taskId: string, status: "done" | "error" | "stopped", ctx: AdapterContext) {
+  function finishShellTask(taskId: string, status: "done" | "error" | "stopped", ctx: AdapterContext, inferredExit = false) {
     const task = shellTasks.get(taskId);
-    if (task && task.status !== "running") return;
-    shellTasks.set(taskId, { id: taskId, kind: "terminal", title: "Background command", ...task, status });
+    // An authoritative result can arrive after the OS already observed exit.
+    if (task && task.status !== "running" && !task.inferredExit) return;
+    shellWatches.delete(taskId);
+    shellTasks.set(taskId, {
+      id: taskId, kind: "terminal", title: task?.title ?? "Background command", status, inferredExit,
+    });
     emitRuntimeTasks(ctx);
   }
 
@@ -1000,7 +1015,10 @@ export function createClaudeAdapter(): AgentAdapter {
         detail: workflow.summary || undefined,
       });
     }
-    tasks.push(...shellTasks.values());
+    for (const { timeout: _, inferredExit: _inferred, ...task } of shellTasks.values()) {
+      if (task.stalledPid) task.detail = "Timed out. Shell still open without recent activity.";
+      tasks.push(task);
+    }
     return tasks;
   }
 
@@ -1664,10 +1682,15 @@ export function createClaudeAdapter(): AgentAdapter {
         continue;
       }
       if (!failed && known && toolKind(known.name) === "execute") {
+        const moved = /(?:^|\n)Command did not complete within its ([\d.]+)s timeout and was moved to the background \(ID: ([\w-]+)\)/i.exec(output);
         const taskId = asString(resultRecord?.backgroundTaskId) ??
           asString(resultRecord?.background_task_id) ??
-          /^Command running in background with ID:\s*([\w-]+)/i.exec(output.trim())?.[1];
-        if (taskId) startShellTask(taskId, null, ctx);
+          /^Command running in background with ID:\s*([\w-]+)/i.exec(output.trim())?.[1] ?? moved?.[2];
+        const elapsed = Number(resultRecord?.timedOutAfterMs ?? resultRecord?.timed_out_after_ms ??
+          (moved && moved[2] === taskId ? Number(moved[1]) * 1000 : 0));
+        const timeout = !known.runInBackground && known.name.toLowerCase() === "bash" && elapsed > 0 && Number.isFinite(elapsed)
+          ? { callId, expectedStart: Date.now() - elapsed } : undefined;
+        if (taskId) startShellTask(taskId, null, ctx, timeout);
       }
       if (!failed && known?.name.toLowerCase() === "taskoutput") {
         const task = asRecord(resultRecord?.task);
@@ -2531,6 +2554,8 @@ export function createClaudeAdapter(): AgentAdapter {
       load(workflowsByCallId, saved.workflowsByCallId); load(workflowCallByTaskId, saved.workflowCallByTaskId);
       load(backgroundAgentCallByTaskId, saved.backgroundAgentCallByTaskId); load(backgroundAgents, saved.backgroundAgents);
       load(shellTasks, saved.shellTasks ?? []);
+      shellWatches.clear();
+      for (const task of shellTasks.values()) delete task.stalledPid;
       foregroundReturned = saved.foregroundReturned ?? false;
       load(goalToolUndo, saved.goalToolUndo); load(pendingPermissions, saved.pendingPermissions);
       load(pendingModelChanges, saved.pendingModelChanges); load(pendingAccessChanges, saved.pendingAccessChanges);
@@ -2642,6 +2667,29 @@ export function createClaudeAdapter(): AgentAdapter {
       lastFrameAt = Date.now();
       receiveFrame(line, ctx);
       scheduleReconcile(ctx);
+    },
+
+    observeProcesses: (state, snapshot, ctx) => {
+      for (const task of shellTasks.values()) {
+        if (task.status !== "running" || !task.timeout) continue;
+        let watch = shellWatches.get(task.id);
+        if (!watch) {
+          // Read the existing tool row so checkpoints never duplicate shell input.
+          const { callId, expectedStart } = task.timeout;
+          const tool = state.items.find(item => item.kind === "tool" && item.callId === callId);
+          if (tool?.kind !== "tool" || !tool.command) continue;
+          watch = new ClaudeShellWatch(tool.command, expectedStart);
+          shellWatches.set(task.id, watch);
+        }
+        const observed = watch.observe(state.termId, snapshot);
+        if (observed === "missing") continue;
+        if (observed === "exited") {
+          finishShellTask(task.id, "stopped", ctx, true);
+        } else if (task.stalledPid !== observed) {
+          task.stalledPid = observed;
+          emitRuntimeTasks(ctx);
+        }
+      }
     },
 
     reattached: (ctx, items) => {

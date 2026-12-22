@@ -10,7 +10,7 @@ import { Tooltip } from "./Tooltip";
 import { WorktreesTool, type WorktreeThread } from "./WorktreesTool";
 import * as checklist from "../lib/checklist";
 import * as powerWatch from "../lib/powerWatch";
-import type { AppPort, Worktree } from "../lib/ipc";
+import type { ProcessSnapshot, Worktree } from "../lib/ipc";
 import type { EditorReveal, ProjectInfo, ProjectSearchTarget } from "../lib/types";
 
 interface Props {
@@ -41,7 +41,7 @@ interface Props {
   /** Process owners in the project's other threads. */
   otherOwners: ReadonlyMap<string, string>;
   /** Keep app-wide activity chrome current when the Processes tool scans or acts. */
-  onPortsSnapshot: (ports: readonly AppPort[]) => void;
+  onProcessSnapshot: (snapshot: ProcessSnapshot) => ReadonlySet<number> | undefined;
   /** Owned by App: the dock unmounts while Settings is up, and the tool the
       user was reading has to still be there when they come back. */
   section: SectionId;
@@ -167,7 +167,7 @@ export function ToolsPanel({
   onShowOwner,
   ownerNames,
   otherOwners,
-  onPortsSnapshot,
+  onProcessSnapshot,
   section,
   onSection,
 }: Props) {
@@ -291,7 +291,7 @@ export function ToolsPanel({
           <ProcessesTool
             ownerNames={ownerNames}
             otherOwners={otherOwners}
-            onSnapshot={onPortsSnapshot}
+            onSnapshot={onProcessSnapshot}
             onShowOwner={onShowOwner}
           />
         )}

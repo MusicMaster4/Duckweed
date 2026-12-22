@@ -79,6 +79,7 @@ pub struct ProcessEntry {
     pub command: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub started_at: Option<u64>,
+    pub activity: Option<u64>,
     pub owner_id: String,
     pub owner_kind: String,
     /// When the thread's own shell or agent started. A helper an agent brings
@@ -1609,6 +1610,7 @@ pub fn processes(
                     name: entry.process.name,
                     command: detail.command,
                     started_at: detail.started_at,
+                    activity: detail.activity,
                     owner_id: entry.owner.id,
                     owner_kind: entry.owner.kind.to_string(),
                     owner_started_at: details

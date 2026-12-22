@@ -139,6 +139,7 @@ import {
   takeLaunchIntent,
   watchProject,
   type AppPort,
+  type ProcessSnapshot,
   type LaunchIntent,
   type MobileScheduledCompletionDelivery,
   type MobileRejectedCommand,
@@ -3553,6 +3554,12 @@ export default function App() {
     setSharedPortActive(ports.some((port) => port.forward !== null));
   }, []);
 
+  const observeProcessPanel = useCallback((snapshot: ProcessSnapshot) => {
+    const stalled = agentSessions.observeProcesses(snapshot);
+    if (stalled) observePorts(snapshot.ports);
+    return stalled;
+  }, [observePorts]);
+
   useEffect(() => {
     if (!TAURI_RUNTIME) return;
     let disposed = false;
@@ -4301,7 +4308,7 @@ export default function App() {
               }}
               onShowOwner={(termId) => bus.emit("term:reveal", { termId })}
               ownerNames={portOwnerNames} otherOwners={otherPortOwners}
-              onPortsSnapshot={observePorts}
+              onProcessSnapshot={observeProcessPanel}
               section={toolsSection}
               onSection={setToolsSection}
             />

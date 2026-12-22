@@ -616,10 +616,21 @@ export function hibernatedState(termId: string): AgentSessionState | null {
 
 // The periodic scan and the pre-suspension scan can finish out of order.
 let lastProcessScan = 0;
-export function observeProcesses(snapshot: ProcessSnapshot): void {
+export function observeProcesses(snapshot: ProcessSnapshot): ReadonlySet<number> | undefined {
   if (snapshot.scanned_at < lastProcessScan) return;
   lastProcessScan = snapshot.scanned_at;
-  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items);
+  const stalled = new Set<number>();
+  for (const session of sessions.values()) {
+    if (session.disposed || !session.adapter.observeProcesses) continue;
+    session.adapter.observeProcesses(session.state, snapshot, session.context);
+    for (const task of session.state.runtimeTasks ?? []) {
+      if (task.stalledPid && snapshot.processes.some(p =>
+        p.pid === task.stalledPid && p.owner_id === session.termId && p.owner_kind === "agent")) {
+        stalled.add(task.stalledPid);
+      }
+    }
+  }
+  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items, stalled);
   for (const session of sessions.values()) {
     const active = owners.has(session.termId);
     if (session.disposed || !!session.state.hasBackgroundProcess === active) continue;
@@ -627,6 +638,7 @@ export function observeProcesses(snapshot: ProcessSnapshot): void {
     session.lastActivityAt = Date.now();
     notifyNow(session);
   }
+  return stalled;
 }
 
 /** Check daemon-owned jobs that a local process-tree snapshot cannot see. */
