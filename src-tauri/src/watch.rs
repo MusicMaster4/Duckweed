@@ -93,7 +93,7 @@ pub fn start_monitor(app: AppHandle) -> Result<(), String> {
         .name("project-watch-monitor".into())
         .spawn(move || loop {
             std::thread::sleep(MONITOR_TICK);
-            if app.get_webview_window("main").is_none() {
+            if crate::main_window::get(&app).is_none() {
                 break;
             }
             let Some(manager) = app.try_state::<ProjectWatchManager>() else {
