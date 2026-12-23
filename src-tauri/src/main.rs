@@ -34,6 +34,7 @@ mod sound;
 mod terminal_shell_integration;
 mod ui_watch;
 mod watch;
+mod window_picture;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1148,8 +1149,8 @@ fn home_path() -> PathBuf {
 /// The page's answer to a ping from the interface watch. Reaching this at
 /// all is the signal: the page ran a task and its IPC still works.
 #[tauri::command]
-async fn renderer_pulse(heap_mb: Option<u64>, frame_ms: Option<u64>) -> Result<(), String> {
-    ui_watch::pulse(heap_mb, frame_ms);
+async fn renderer_pulse(heap_mb: Option<u64>, frame_ms: Option<u64>, drawn: Option<bool>) -> Result<(), String> {
+    ui_watch::pulse(heap_mb, frame_ms, drawn.unwrap_or(false));
     Ok(())
 }
 

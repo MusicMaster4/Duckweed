@@ -12,6 +12,10 @@
 //! does not bring it back, or the browser process behind the page is gone, the
 //! window itself is replaced, for as many attempts as it takes. Agents are not
 //! touched and reattach to the new page.
+//!
+//! A page can also be healthy behind a window that shows nothing. Its pixels
+//! are checked for that, and it is made to paint again without waiting for a
+//! click that would land on something the user cannot see.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -21,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::main_window;
+use crate::{main_window, window_picture};
 
 const BEAT: Duration = Duration::from_secs(1);
 /// Windows marks a window as not responding after the same delay.
@@ -54,6 +58,14 @@ const STUCK_BEATS: u32 = 45;
 const START_BEATS: u32 = 15;
 /// How long a frame may stay unpainted after the GPU process was lost.
 const FRAME_LOST_MS: u64 = 30_000;
+/// Beats after the GPU process was lost during which the picture is checked on
+/// every beat instead of with every ping.
+const WATCHFUL_BEATS: u32 = 60;
+/// Blank pictures in a row, each followed by an attempt to paint again, before
+/// the window is replaced.
+const BLANK_PICTURES: u32 = 10;
+/// Reading the picture takes milliseconds. The watch does not wait longer.
+const PICTURE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Self-contained, so it works in whatever document is current without
 /// anything installed by the app. Runs as an ordinary task on the page's main
@@ -61,12 +73,16 @@ const FRAME_LOST_MS: u64 = 30_000;
 ///
 /// `frameMs` is how long the page has been waiting to paint. It is only
 /// reported while the user is looking, since hidden pages do not paint.
-const PING: &str = "(function(){try{var w=window,t=w.__TAURI_INTERNALS__;if(!t||!t.invoke)return;var n=performance.now(),a=w.__duckweedFrameAsked||0,s=document.visibilityState==='visible'&&document.hasFocus();if(!a){w.__duckweedFrameAsked=n;requestAnimationFrame(function(){w.__duckweedFrameAsked=0})}t.invoke('renderer_pulse',{heapMb:Math.round(((performance.memory||{}).usedJSHeapSize||0)/1048576),frameMs:s?Math.round(a?n-a:0):null}).catch(function(){})}catch(e){}})()";
+///
+/// `drawn` is whether the page has an interface that should be on screen, so
+/// that a page still loading is not taken for a window that went black.
+const PING: &str = "(function(){try{var w=window,t=w.__TAURI_INTERNALS__;if(!t||!t.invoke)return;var n=performance.now(),a=w.__duckweedFrameAsked||0,s=document.visibilityState==='visible'&&document.hasFocus();if(!a){w.__duckweedFrameAsked=n;requestAnimationFrame(function(){w.__duckweedFrameAsked=0})}t.invoke('renderer_pulse',{heapMb:Math.round(((performance.memory||{}).usedJSHeapSize||0)/1048576),frameMs:s?Math.round(a?n-a:0):null,drawn:document.visibilityState==='visible'&&!!document.querySelector('#root button')}).catch(function(){})}catch(e){}})()";
 
 /// What to do about a page, decided from its answers alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Wait,
+    Redraw,
     RestartRenderer,
     ReplaceWindow,
 }
@@ -96,6 +112,13 @@ struct Watch {
     gpu_lost: bool,
     painted: u32,
     unpainted: u32,
+    /// Beats left in which the picture is checked every time.
+    watchful: u32,
+    /// Blank pictures in a row.
+    blank: u32,
+    /// The window was already replaced for being blank and still is. Another
+    /// new window would not help, but painting again still might.
+    blank_replaced: bool,
 }
 
 impl Watch {
@@ -109,6 +132,9 @@ impl Watch {
             gpu_lost: false,
             painted: 0,
             unpainted: 0,
+            watchful: 0,
+            blank: 0,
+            blank_replaced: false,
         }
     }
 
@@ -163,6 +189,32 @@ impl Watch {
         self.gpu_lost = true;
         self.painted = 0;
         self.unpainted = 0;
+        self.watchful = WATCHFUL_BEATS;
+    }
+
+    /// One beat passed. Whether to look at the picture now. Only a page that
+    /// answers is expected to have one, silence is dealt with on its own.
+    fn picture_due(&mut self, with_ping: bool) -> bool {
+        let watchful = self.watchful > 0 || self.blank > 0;
+        self.watchful = self.watchful.saturating_sub(1);
+        self.page == Page::Live && self.silent == 0 && (watchful || with_ping)
+    }
+
+    fn pictured(&mut self, blank: bool) -> Step {
+        if !blank {
+            self.blank = 0;
+            self.blank_replaced = false;
+            return Step::Wait;
+        }
+        self.blank += 1;
+        if self.blank > BLANK_PICTURES && !self.blank_replaced {
+            self.blank_replaced = true;
+            Step::ReplaceWindow
+        } else if self.blank <= BLANK_PICTURES || self.blank % WATCHFUL_BEATS == 0 {
+            Step::Redraw
+        } else {
+            Step::Wait
+        }
     }
 
     /// Ask for a replacement once the pause after earlier attempts is over.
@@ -194,6 +246,7 @@ impl Watch {
         self.silent = 0;
         self.steady = 0;
         self.gpu_lost = false;
+        self.blank = 0;
     }
 }
 
@@ -205,6 +258,10 @@ static HEAP_MB: AtomicU64 = AtomicU64::new(0);
 /// How long the page has been waiting to paint, `NOT_LOOKING` when unknown.
 static FRAME_MS: AtomicU64 = AtomicU64::new(NOT_LOOKING);
 const NOT_LOOKING: u64 = u64::MAX;
+/// The page last reported an interface that should be on screen.
+static DRAWN: AtomicBool = AtomicBool::new(false);
+/// A picture is being read. One that never returns must not be joined by more.
+static READING: AtomicBool = AtomicBool::new(false);
 /// Set when the renderer process is known to have ended, so the next page
 /// gets the time a fresh one needs before its silence means anything.
 static RESTARTED: AtomicBool = AtomicBool::new(false);
@@ -245,15 +302,17 @@ pub fn during<T>(command: &str, run: impl FnOnce() -> T) -> T {
 }
 
 /// The page answered a ping.
-pub fn pulse(heap_mb: Option<u64>, frame_ms: Option<u64>) {
+pub fn pulse(heap_mb: Option<u64>, frame_ms: Option<u64>, drawn: bool) {
     HEAP_MB.store(heap_mb.unwrap_or(0), Ordering::Relaxed);
     FRAME_MS.store(frame_ms.unwrap_or(NOT_LOOKING), Ordering::Relaxed);
+    DRAWN.store(drawn, Ordering::Relaxed);
     PULSES.fetch_add(1, Ordering::Release);
 }
 
 /// The renderer process ended and a new page is on its way.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn renderer_restarted() {
+    DRAWN.store(false, Ordering::Relaxed);
     RESTARTED.store(true, Ordering::Release);
 }
 
@@ -312,6 +371,26 @@ fn recovers() -> bool {
         Ok("1") => true,
         _ => !cfg!(debug_assertions),
     }
+}
+
+/// Whether the window is blank on screen, or nothing when that is unknown. Read
+/// on a thread of its own, because it needs the UI thread, which may stall.
+fn blank_picture(app: &AppHandle) -> Option<bool> {
+    if !DRAWN.load(Ordering::Relaxed) || READING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let app = app.clone();
+    let (answer, wait) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new().name("window-picture".into()).spawn(move || {
+        let blank = main_window::get(&app).and_then(|window| window_picture::is_blank(&window));
+        READING.store(false, Ordering::Release);
+        let _ = answer.send(blank);
+    });
+    if reader.is_err() {
+        READING.store(false, Ordering::Release);
+        return None;
+    }
+    wait.recv_timeout(PICTURE_TIMEOUT).ok().flatten()
 }
 
 /// End the page's renderer process. WebView2 reports that as a renderer exit,
@@ -471,6 +550,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             let mut pulses = PULSES.load(Ordering::Acquire);
             let mut watch = Watch::new();
             let mut replacing: Option<Replacement> = None;
+            let mut blank_since: Option<Instant> = None;
             loop {
                 std::thread::sleep(BEAT);
                 if let Some(replacement) = replacing.as_mut().filter(|it| !it.job.is_finished()) {
@@ -537,12 +617,38 @@ pub fn start(app: AppHandle) -> Result<(), String> {
                 }
 
                 beats += 1;
+                if GPU_EXITED.swap(false, Ordering::AcqRel) {
+                    watch.gpu_exited();
+                }
+                if watch.picture_due(beats % PING_EVERY == 0) {
+                    if let Some(blank) = blank_picture(&app) {
+                        let recover = recovers();
+                        let step = watch.pictured(blank);
+                        if !blank {
+                            if let Some(since) = blank_since.take() {
+                                record(&app, &log, "window_painted", since.elapsed(), None, None);
+                            }
+                        } else if blank_since.is_none() {
+                            blank_since = Some(Instant::now());
+                            let action = if recover { "redraw" } else { "record_only" };
+                            record(&app, &log, "window_blank", Duration::ZERO, Some(action), None);
+                        }
+                        match step {
+                            _ if !recover => {}
+                            Step::Redraw => window_picture::redraw(&window),
+                            Step::ReplaceWindow => {
+                                let since = blank_since.map_or(Duration::ZERO, |since| since.elapsed());
+                                record(&app, &log, "window_blank", since, Some("replace_window"), None);
+                                watch.schedule_replacement();
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if beats % PING_EVERY == 0 {
                     if RESTARTED.swap(false, Ordering::AcqRel) {
                         watch.restarted();
-                    }
-                    if GPU_EXITED.swap(false, Ordering::AcqRel) {
-                        watch.gpu_exited();
                     }
                     let now = PULSES.load(Ordering::Acquire);
                     let (event, step) = if now != pulses {
@@ -672,6 +778,44 @@ mod tests {
         let mut hangs = new();
         for _ in 0..STUCK_BEATS - 1 { assert!(!hangs.is_lost(Some(true))); }
         assert!(hangs.is_lost(Some(true)));
+    }
+
+    /// 2026-12-23: after a graphics driver reset the page went on behind a black
+    /// window that only a click painted again.
+    #[test]
+    fn a_blank_window_is_painted_again_and_replaced_once_if_that_fails() {
+        let mut watch = Watch::new();
+        assert!(!watch.picture_due(true), "a page that is still loading has no picture");
+        watch.answered(None);
+        assert!(watch.picture_due(true));
+        assert!(!watch.picture_due(false));
+        watch.gpu_exited();
+        for _ in 0..WATCHFUL_BEATS { assert!(watch.picture_due(false)); }
+        assert!(!watch.picture_due(false));
+
+        for _ in 0..BLANK_PICTURES { assert_eq!(watch.pictured(true), Step::Redraw); }
+        assert!(watch.picture_due(false), "a blank window is checked on every beat");
+        assert_eq!(watch.pictured(true), Step::ReplaceWindow);
+        watch.replaced();
+        assert!(!watch.picture_due(true));
+        watch.answered(None);
+        let steps: Vec<_> = (0..300).map(|_| watch.pictured(true)).collect();
+        assert!(!steps.contains(&Step::ReplaceWindow));
+        assert_eq!(steps[BLANK_PICTURES as usize..].iter().filter(|step| **step == Step::Redraw).count(), 5);
+
+        // Once it has shown something, the next time counts from the start.
+        assert_eq!(watch.pictured(false), Step::Wait);
+        for _ in 0..BLANK_PICTURES { assert_eq!(watch.pictured(true), Step::Redraw); }
+        assert_eq!(watch.pictured(true), Step::ReplaceWindow);
+    }
+
+    #[test]
+    fn a_page_that_stops_answering_is_not_judged_by_its_picture() {
+        let mut watch = Watch::new();
+        watch.answered(None);
+        watch.gpu_exited();
+        watch.silence();
+        assert!(!watch.picture_due(true));
     }
 
     #[test]
