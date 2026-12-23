@@ -98,29 +98,34 @@
 .cx-orbit[data-phase="starting"] .cx-orbit-arc {
   stroke: var(--agent-accent);
   animation: cx-spin 1.6s linear infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-orbit[data-phase="thinking"] .cx-orbit-arc,
 .cx-orbit[data-phase="writing"] .cx-orbit-arc {
   stroke: var(--cx-cool);
   animation: cx-spin 2.4s linear infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 /* The scan is the "reading something" tell — it only runs while reasoning. */
 .cx-orbit[data-phase="thinking"] .cx-orbit-scan {
   stroke: color-mix(in srgb, var(--cx-cool) 55%, transparent);
   animation: cx-scan 2.6s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-orbit[data-phase="tool"] .cx-orbit-arc {
   stroke: var(--cx-run);
   animation: cx-spin 1.05s linear infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-orbit[data-phase="tool"] .cx-orbit-core,
 .cx-orbit[data-phase="starting"] .cx-orbit-core {
   fill: var(--cx-run);
   animation: cx-breathe 1.3s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-orbit[data-phase="writing"] .cx-orbit-core,
@@ -245,6 +250,7 @@
 .cx-hud[data-busy]::before {
   opacity: 0.9;
   animation: cx-sweep 2.8s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes cx-sweep {
@@ -462,6 +468,7 @@
 .cx-track-tick.is-running {
   background: var(--cx-run);
   animation: cx-breathe 1.3s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-track-count {
@@ -595,6 +602,7 @@
   border: 1px solid var(--cx-run);
   border-radius: 50%;
   animation: cx-ping 1.6s ease-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-node.is-activity[data-live] .cx-mark::after {
@@ -652,6 +660,7 @@
   vertical-align: text-bottom;
   background: var(--agent-accent);
   animation: cx-caret 1s steps(2, start) infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 @keyframes cx-caret {
@@ -915,6 +924,7 @@ button.cx-row-head:hover {
   border-radius: 1px;
   background: var(--cx-run);
   animation: cx-shuttle 1.4s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .cx-status.is-pending .cx-status-scan span {
@@ -1039,6 +1049,7 @@ button.cx-sub-head:hover {
   border-color: var(--oc-ink);
   background: color-mix(in srgb, var(--oc-ink) 30%, transparent);
   animation: oc-blink 1.2s steps(2, start) infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 /* ── Lanes ── */
@@ -1184,6 +1195,7 @@ button.cx-sub-head:hover {
   vertical-align: text-bottom;
   background: var(--oc-ink);
   animation: oc-blink 1s steps(2, start) infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .oc-notice {
@@ -1491,6 +1503,7 @@ button.oc-row-head:hover {
   border-radius: 1px;
   background: var(--oc-ink);
   animation: oc-step 1.2s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .oc-status-dots span:nth-child(2) {
@@ -1722,6 +1735,7 @@ button.oc-sub-head:hover {
 
 .oc-think-loader.is-active > span {
   animation: oc-think-pulse 1.15s ease-in-out infinite;
+  animation-play-state: var(--agent-motion, running);
 }
 
 .oc-think-loader.is-active > span:nth-child(2) {

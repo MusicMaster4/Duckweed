@@ -63,6 +63,7 @@
       background-clip: text;
       color: transparent;
       animation: thread-title-shimmer 2.1s linear infinite;
+      animation-play-state: var(--agent-motion, running);
     }
   }
 }

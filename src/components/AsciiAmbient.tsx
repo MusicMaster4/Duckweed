@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useAsciiFrame } from "../hooks/useAsciiFrame";
 
 import {
   ASCII_SCENES,
@@ -61,24 +61,7 @@ export function AsciiAmbient({
 }) {
   const factory = ASCII_SCENES[scene];
   const { paint, origin } = assignmentFor(surfaceId, scene, factory);
-  const [frame, setFrame] = useState(() => paint((performance.now() - origin) / 1000));
-  const frameMs = 1000 / Math.max(1, fps);
-
-  useEffect(() => {
-    setFrame(paint((performance.now() - origin) / 1000));
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    let handle = 0;
-    let last = 0;
-    const tick = (now: number) => {
-      handle = window.requestAnimationFrame(tick);
-      if (now - last < frameMs) return;
-      last = now;
-      setFrame(paint((now - origin) / 1000));
-    };
-    handle = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(handle);
-  }, [paint, origin, frameMs]);
+  const frame = useAsciiFrame(paint, origin, fps);
 
   return (
     <div className={`ascii-ambient${className ? ` ${className}` : ""}`} aria-hidden="true">

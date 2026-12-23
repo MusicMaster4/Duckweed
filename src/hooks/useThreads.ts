@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useReducer } from "react";
 import * as agents from "../lib/agents/session";
-import { waitingForBackgroundWork } from "../lib/agents/activity";
-import { leaves } from "../lib/layout";
+import { leaves, uidTime } from "../lib/layout";
 import * as terminals from "../lib/terminals";
-import { threadActivity } from "../lib/threadActivity";
+import { agentRowFields, sameAgentRow } from "../lib/agents/sidebar";
 import { projectKey, threadTitle, type Thread } from "../lib/threads";
 import type { ScheduledSend, TimedSend } from "../lib/scheduledSend";
 import type { Tab } from "../lib/types";
@@ -18,45 +17,47 @@ export interface ThreadSource {
   timed: ReadonlyMap<string, TimedSend[]>;
 }
 
+export function agentRow(term: string) {
+  const state = agents.get(term) ?? agents.hibernatedState(term);
+  return state ? agentRowFields(state, agents.listedStatus(term), agents.hasDraft(term)) : null;
+}
+
 function readThreads({ tabs, unread, reviews, working, scheduled, timed }: ThreadSource): Thread[] {
   const occurrences = new Map<string, number>();
   return tabs.flatMap(tab => leaves(tab.root).map((node): Thread => {
     const term = node.term;
-    const liveSession = agents.get(term);
-    const savedSession = liveSession ? null : agents.hibernatedState(term);
-    const session = liveSession ?? savedSession;
+    const session = agentRow(term);
     const meta = terminals.getMeta(term);
     const savedPane = !meta && !session ? workspaceRecovery.get(term) : undefined;
     const shellLabel = meta?.shellLabel || savedPane?.shell || undefined;
-    const first = session?.items.find(item => item.kind === "user");
-    const title = threadTitle(tab, first?.text, session?.label ?? meta?.agent, shellLabel);
+    const title = threadTitle(tab, session?.firstPrompt, session?.label ?? meta?.agent, shellLabel);
     // Several fresh shells or agents often have identical automatic labels.
     // Keep their rows distinct until a prompt or a manual name takes over.
     const key = projectKey(tab.project?.path ?? "") + "\0" + title;
     const number = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, number);
-    const status = agents.listedStatus(term) ?? savedSession?.status ??
+    const status = session?.status ??
       (meta?.exited ? "exited" : working.has(term) || (meta?.busy && !meta.agent) ? "working" : "idle");
-    const sleeping = !liveSession && (Boolean(savedSession) || !meta);
+    const sleeping = session?.sleeping ?? !meta;
     return {
       term, leaf: node.id, tab, title: number > 1 ? `${title} (${number})` : title, project: tab.project?.path ?? "",
       program: session?.program,
       agent: session?.agent ?? meta?.agentUi ?? null,
       rawAgent: meta?.agent,
       label: session?.label ?? meta?.agent ?? shellLabel ?? "Terminal",
-      status: liveSession?.authenticationRequired ? "waiting" : status,
+      status,
       unread: unread.has(term),
       reviewed: reviews?.has(term),
-      backgroundWait: waitingForBackgroundWork(liveSession),
-      at: session?.items.at(-1)?.at ?? meta?.processStartedAt ?? 0,
-      activeAt: threadActivity(term, node.id),
+      backgroundWait: session?.backgroundWait ?? false,
+      at: session?.at ?? meta?.processStartedAt ?? 0,
+      activeAt: Math.max(session?.lastPromptAt ?? meta?.processStartedAt ?? 0, uidTime(node.id)),
       sessionId: session?.sessionId ?? null,
       draftThreadId: session?.draftThreadId,
-      draft: session ? agents.hasDraft(term) : terminals.hasDraft(term),
+      draft: session?.draft ?? terminals.hasDraft(term),
       scheduled: timed.get(term) ?? [],
       after: scheduled.get(term) ?? null,
-      pending: session?.pending.length ?? 0,
-      hasContext: !!first,
+      pending: session?.pending ?? 0,
+      hasContext: session?.firstPrompt !== undefined,
       sleeping,
     };
   }));
@@ -72,8 +73,18 @@ export function useThreads(source: ThreadSource) {
     const invalidate = () => {
       if (!timer) timer = window.setTimeout(() => { timer = 0; refresh(); }, 160);
     };
-    const off = key.split("\0").map(id => terminals.subscribeSession(id, invalidate));
-    off.push(agents.subscribeAll(invalidate));
+    const off = key.split("\0").flatMap(id => {
+      let previous = agentRow(id);
+      return [
+        terminals.subscribeSession(id, invalidate),
+        agents.subscribe(id, () => {
+          const next = agentRow(id);
+          if (sameAgentRow(previous, next)) return;
+          previous = next;
+          invalidate();
+        }),
+      ];
+    });
     const clock = window.setInterval(refresh, 30_000);
     invalidate();
     return () => {

@@ -1,17 +1,9 @@
 import * as agents from "./agents/session";
-import type { AgentItem } from "./agents/types";
+import { lastUserMessage } from "./agents/sidebar";
 import { leaves, uidTime } from "./layout";
 import * as terminals from "./terminals";
 import type { Tab } from "./types";
 import { workspaceRecovery } from "./workspaceRecovery";
-
-function lastUserMessage(items: readonly AgentItem[] | undefined): number {
-  if (!items) return 0;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].kind === "user") return items[i].at ?? 0;
-  }
-  return 0;
-}
 
 /**
  * When the user last acted on a thread: the last message they sent (or the

@@ -2127,13 +2127,21 @@ export default function App() {
     };
 
     syncWorkingAgents();
-    const unsubscribeAgents = agentSessions.subscribeAll(syncWorkingAgents);
-    const unsubscribeTerms = termIds.map((termId) =>
-      terminals.subscribeSession(termId, syncWorkingAgents),
-    );
+    // Most notifications are streaming text. Check just the pane that
+    // changed before reconciling scheduled sends and workspace-wide sets.
+    const subscriptions = termIds.flatMap(id => {
+      const checkActivity = () => {
+        const status = agentSessions.listedStatus(id);
+        const working = status ? agentHasUnfinishedWork(status) : terminals.hasPendingAgentTurn(id);
+        if (working !== previousWorking.has(id) ||
+            waitingForBackgroundWork(agentSessions.get(id)) !== previousWaits.has(id)) {
+          syncWorkingAgents();
+        }
+      };
+      return [agentSessions.subscribe(id, checkActivity), terminals.subscribeSession(id, checkActivity)];
+    });
     return () => {
-      unsubscribeAgents();
-      for (const unsubscribe of unsubscribeTerms) unsubscribe();
+      for (const unsubscribe of subscriptions) unsubscribe();
     };
     // Tab metadata changes must not rebuild activity subscriptions.
     // eslint-disable-next-line react-hooks/exhaustive-deps

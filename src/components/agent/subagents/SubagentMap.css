@@ -126,7 +126,7 @@
 .desk-mark path { stroke: #10130f; stroke-width: 2; }
 .desk[data-state=error] .desk-mark circle { fill: var(--rose); }
 .desk[data-state=unknown] .desk-mark circle { fill: var(--text-dim); }
-.desk[data-state=running] .desk-person { animation: desk-breathe 3s ease-in-out infinite; }
+.desk[data-state=running] .desk-person { animation: desk-breathe 3s ease-in-out infinite; animation-play-state: var(--agent-motion, running); }
 @keyframes desk-breathe { 50% { transform: translateY(-1.5px); } }
 
 .map-name {

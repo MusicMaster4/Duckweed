@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { NativeTitleTooltips } from "./components/Tooltip";
 import { AppErrorBoundary, RecoveryScreen } from "./components/AppErrorBoundary";
 import { restoreDurableStorage } from "./lib/durableStorage";
+import { observeAnimationActivity } from "./lib/animationActivity";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
@@ -11,6 +12,10 @@ document.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("dragstart", (e) => e.preventDefault());
 
 async function start() {
+  // Decorative motion only. Session events and timers must keep running.
+  observeAnimationActivity(active => {
+    document.documentElement.style.setProperty("--agent-motion", active ? "running" : "paused");
+  });
   // Do this before importing App: command history and settings are read during
   // module initialization, so recovery must finish first after an update.
   await restoreDurableStorage();
