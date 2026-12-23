@@ -1807,7 +1807,9 @@ export default function App() {
           };
           try {
             if (!applied.has(key)) {
-              if (command.kind === "refresh") {
+              if (command.missingImages) {
+                reject("Some images did not reach the desktop. Send the message again.");
+              } else if (command.kind === "refresh") {
                 if (command.terminalId) {
                   mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
                   if ((!terminals.getMeta(command.terminalId) || agentSessions.isHibernated(command.terminalId)) &&

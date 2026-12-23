@@ -63,17 +63,23 @@ export function mobileConversationTimeline(
   return { visibleItems, outgoing };
 }
 
+function imageCount(messages: MobileOutgoingMessage[]): number {
+  return messages.reduce((total, message) => total + (message.images?.length ?? 0), 0);
+}
+
 /** One status line for local sends the desktop has not confirmed yet. */
 export function mobileDeliveryNotice(outgoing: MobileOutgoingMessage[]): { text: string; failed: boolean } | null {
   const failed = outgoing.filter(message => message.state === "failed");
   const pending = outgoing.filter(message => message.state !== "failed");
   if (failed.length > 0) {
-    const image = failed.some(message => message.images?.length);
-    return { text: `${image ? "Image" : "Message"} not sent. Use Retry message to send it again.`, failed: true };
+    const images = imageCount(failed);
+    const subject = images > 1 ? "Images" : images === 1 ? "Image" : "Message";
+    return { text: `${subject} not sent. Use Retry message to send ${images > 1 ? "them" : "it"} again.`, failed: true };
   }
   if (pending.length === 0) return null;
-  const image = pending.some(message => message.images?.length);
+  const images = imageCount(pending);
+  const noun = images > 1 ? "images" : images === 1 ? "image" : "message";
   const received = pending.every(message => message.state === "received");
-  if (received) return { text: `Desktop received your ${image ? "image" : "message"}. Adding it to the chat...`, failed: false };
-  return { text: image ? "Sending image to desktop..." : "Sending to desktop...", failed: false };
+  if (received) return { text: `Desktop received your ${noun}. Adding ${images > 1 ? "them" : "it"} to the chat...`, failed: false };
+  return { text: images > 0 ? `Sending ${noun} to desktop...` : "Sending to desktop...", failed: false };
 }

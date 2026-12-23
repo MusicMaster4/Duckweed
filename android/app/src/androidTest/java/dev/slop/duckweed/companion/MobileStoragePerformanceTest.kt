@@ -154,6 +154,36 @@ class MobileStoragePerformanceTest {
     }
 
     @Test
+    fun aFullSetOfImagesStaysReadableUntilDelivery() {
+        // Together these exceed the 2 MB that Android can read from one row.
+        val images = (0 until MobileImageParts.MAX_PROMPT_IMAGES).map {
+            MobileImageAttachment("img-$it", "$it.jpg", "image/jpeg", "data:image/jpeg;base64," + "A".repeat(157_000), 115 * 1024)
+        }
+        val outgoing = CompletionRecord(
+            id = "images", pairId = pairId, terminalId = terminalId, sentAt = 100L,
+            agent = "You", project = "Test", kind = "user", response = "",
+            durationMs = null, deliveryState = "sending", expectedMode = "conversation", attachments = images,
+        )
+        fun rows(store: MessageStore) = store.readableDatabase
+            .rawQuery("SELECT COUNT(*) FROM message_images WHERE message_id = ?", arrayOf(outgoing.id))
+            .use { it.moveToFirst(); it.getInt(0) }
+        MessageStore(context).use { store ->
+            store.put(outgoing)
+            store.updateOutgoingState(outgoing.id, "sent")
+            assertEquals(images, store.message(outgoing.id)!!.attachments)
+            assertEquals(images.size, rows(store))
+            store.updateOutgoingState(outgoing.id, "delivered")
+            assertTrue(store.message(outgoing.id)!!.attachments.all { it.dataUrl == null })
+            assertEquals(0, rows(store))
+        }
+        val draft = ConversationDraft("Look", images)
+        DraftStore(context).save(pairId, terminalId, draft)
+        assertEquals(draft, DraftStore(context).load(pairId, terminalId))
+        DraftStore(context).clear(pairId, terminalId)
+        assertFalse(DraftStore(context).hasDraft(pairId, terminalId))
+    }
+
+    @Test
     fun approvalRefreshSelectsOnlyActiveAttentionMessagesIncludingLegacyRows() {
         MessageStore(context).use { store ->
             fun put(id: String, kind: String) = store.put(CompletionRecord(

@@ -303,6 +303,8 @@ export interface MobileRemoteCommand {
     dataUrl: string;
     size: number;
   }>;
+  /** Some images never reached the desktop. The prompt must be refused, not sent without them. */
+  missingImages?: boolean;
   /**
    * Actions for `agent_control`, plus `settle` and `unread` for `inbox`.
    * `side` sends `text` to the side chat and `close_side` closes it.

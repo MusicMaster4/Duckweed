@@ -26,6 +26,9 @@ describe("mobile desktop experience", () => {
     const [user] = mobileAgentExperience({ ...session, items }, true).items;
     expect(user.kind === "user" && user.images).toEqual([{ id: "phone-image", name: "shot.png", mimeType: "image/png", dataUrl: "", size: 37_000 }]);
     expect(items[0].images[0].dataUrl.length).toBeGreaterThan(50_000);
+    const full = [{ ...items[0], images: Array.from({ length: 10 }, (_, index) => ({ ...image, id: `image-${index}` })) }];
+    const [sent] = mobileAgentExperience({ ...session, items: full }, true).items;
+    expect(sent.kind === "user" && sent.images?.length).toBe(10);
   });
   test("bounds long UTF-8 transcripts without mutating the desktop", () => {
     const items = Array.from({ length: 90 }, (_, index) => ({ kind: "assistant" as const, id: `a${index}`, at: index, text: "??".repeat(12_000), streaming: index === 89 }));

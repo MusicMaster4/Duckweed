@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -36,6 +36,10 @@ const MAX_PREVIEW_CIPHERTEXT: usize = 3_000;
 // limit, with room for AES-GCM overhead and the JSON request envelope.
 const MAX_WORKSPACE_PLAINTEXT_BYTES: usize = 225_000;
 const MAX_EXPERIENCE_HISTORY_CHUNK_BYTES: usize = 190_000;
+// Same limit as the desktop composer (MAX_PROMPT_IMAGES in agentComposer.ts).
+const MAX_PROMPT_IMAGES: usize = 10;
+const IMAGE_PARTS_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_IMAGE_PART_GROUPS: usize = 16;
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(30);
 const ACTIVE_SYNC_TICK_MS: u64 = 300;
 const IDLE_SYNC_TICK_MS: u64 = 1_200;
@@ -47,6 +51,7 @@ static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 static SCHEDULED_COMPLETIONS: OnceLock<Mutex<ScheduledCompletionRegistry>> = OnceLock::new();
 static SECRET_CACHE: OnceLock<Mutex<HashMap<String, DeviceSecret>>> = OnceLock::new();
 static DEVICE_GZIP_CAPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static IMAGE_PARTS: OnceLock<Mutex<ImageParts>> = OnceLock::new();
 static LAST_MOBILE_ACTIVITY_MS: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +423,9 @@ struct PlainWorkspace<'a> {
     usage_limits: &'a [WorkspaceUsageQuota],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rejected_commands: Vec<&'a WorkspaceRejection>,
+    /// Images the phone may attach to one prompt. Older desktops omit it and
+    /// only understand a single inline image.
+    max_images: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -455,6 +463,12 @@ struct PlainRemoteCommand {
     agent: Option<String>,
     #[serde(default)]
     images: Vec<RemoteImageAttachment>,
+    /// Images that arrived earlier in `image_part` commands, in prompt order.
+    #[serde(default)]
+    image_ids: Vec<String>,
+    /// The prompt command an `image_part` belongs to.
+    #[serde(default)]
+    parent_id: Option<String>,
     #[serde(default)]
     action: Option<String>,
     #[serde(default)]
@@ -521,9 +535,86 @@ impl RemoteImageAttachment {
     }
 }
 
+/// Prompt images received ahead of their prompt. One relay envelope only fits
+/// a single phone image, so larger sets arrive as separate commands first.
+#[derive(Default)]
+struct ImageParts {
+    groups: HashMap<(String, String), ImagePartGroup>,
+}
+
+struct ImagePartGroup {
+    touched: Instant,
+    images: HashMap<String, RemoteImageAttachment>,
+}
+
+impl ImageParts {
+    fn add(&mut self, device: &str, parent: &str, images: Vec<RemoteImageAttachment>, now: Instant) {
+        self.groups
+            .retain(|_, group| now.saturating_duration_since(group.touched) < IMAGE_PARTS_TTL);
+        let key = (device.to_string(), parent.to_string());
+        if !self.groups.contains_key(&key) && self.groups.len() >= MAX_IMAGE_PART_GROUPS {
+            let oldest = self
+                .groups
+                .iter()
+                .min_by_key(|(_, group)| group.touched)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.groups.remove(&oldest);
+            }
+        }
+        let group = self.groups.entry(key).or_insert_with(|| ImagePartGroup {
+            touched: now,
+            images: HashMap::new(),
+        });
+        group.touched = now;
+        for image in images {
+            if group.images.len() < MAX_PROMPT_IMAGES || group.images.contains_key(&image.id) {
+                group.images.insert(image.id.clone(), image);
+            }
+        }
+    }
+
+    /// The images in prompt order, or None when any of them is missing. They
+    /// stay stored until the prompt is acknowledged, because a prompt that
+    /// waits for its agent is polled again.
+    fn resolve(&self, device: &str, parent: &str, ids: &[String]) -> Option<Vec<RemoteImageAttachment>> {
+        let group = self.groups.get(&(device.to_string(), parent.to_string()))?;
+        ids.iter().map(|id| group.images.get(id).cloned()).collect()
+    }
+
+    fn remove(&mut self, device: &str, parent: &str) {
+        self.groups.remove(&(device.to_string(), parent.to_string()));
+    }
+}
+
+fn image_parts() -> std::sync::MutexGuard<'static, ImageParts> {
+    IMAGE_PARTS
+        .get_or_init(|| Mutex::new(ImageParts::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl PlainRemoteCommand {
+    fn has_images(&self) -> bool {
+        !self.images.is_empty() || !self.image_ids.is_empty()
+    }
+
+    fn images_are_valid(&self) -> bool {
+        self.images.len() + self.image_ids.len() <= MAX_PROMPT_IMAGES
+            && self.images.iter().all(RemoteImageAttachment::is_valid)
+            && self.image_ids.iter().all(|id| !id.trim().is_empty())
+    }
+
     fn is_valid(&self) -> bool {
         match self.kind.as_str() {
+            "image_part" => {
+                self.parent_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                    && !self.images.is_empty()
+                    && self.image_ids.is_empty()
+                    && self.images_are_valid()
+            }
             "refresh" => true,
             "agent_control" => {
                 self.terminal_id
@@ -538,9 +629,8 @@ impl PlainRemoteCommand {
                                 .text
                                 .as_deref()
                                 .is_some_and(|text| !text.trim().is_empty() && text.len() <= 16_000)
-                                || !self.images.is_empty())
-                                && self.images.len() <= 1
-                                && self.images.iter().all(RemoteImageAttachment::is_valid)
+                                || self.has_images())
+                                && self.images_are_valid()
                         }
                         Some("model" | "effort" | "resume") => self
                             .value
@@ -552,9 +642,8 @@ impl PlainRemoteCommand {
                                     .text
                                     .as_deref()
                                     .is_some_and(|text| !text.trim().is_empty())
-                                    || !self.images.is_empty())
-                                && self.images.len() <= 1
-                                && self.images.iter().all(RemoteImageAttachment::is_valid)
+                                    || self.has_images())
+                                && self.images_are_valid()
                         }
                         _ => false,
                     }
@@ -591,9 +680,8 @@ impl PlainRemoteCommand {
                         .text
                         .as_deref()
                         .is_some_and(|value| !value.trim().is_empty())
-                        || !self.images.is_empty())
-                    && self.images.len() <= 1
-                    && self.images.iter().all(RemoteImageAttachment::is_valid)
+                        || self.has_images())
+                    && self.images_are_valid()
             }
             "approval" => {
                 self.terminal_id
@@ -641,6 +729,8 @@ pub struct RemoteCommand {
     pub answers: Vec<RemoteQuestionAnswer>,
     pub agent: Option<String>,
     pub images: Vec<RemoteImageAttachment>,
+    /// Some of the prompt's images never arrived, so it must not run without them.
+    pub missing_images: bool,
     pub action: Option<String>,
     pub value: Option<String>,
     pub scheduled_at: Option<i64>,
@@ -1478,6 +1568,7 @@ fn send_workspace_to_device(
         projects: &snapshot.projects,
         usage_limits: &snapshot.usage_limits,
         rejected_commands: snapshot.rejections_for(&device.id),
+        max_images: MAX_PROMPT_IMAGES,
     })
     .map_err(|error| error.to_string())?;
     let wire_plain = if device_supports_gzip(device) {
@@ -2006,6 +2097,7 @@ fn poll_commands_blocking(app: &AppHandle) -> Result<Vec<RemoteCommand>, String>
 fn poll_device_commands(device: &MobileDevice) -> Result<(Vec<RemoteCommand>, bool), String> {
     let mut commands = Vec::new();
     let mut saw_gzip = false;
+    let mut stored_parts = Vec::new();
     // A temporary keyring failure must not turn into an implicit unpair.
     // Sending and polling can recover as soon as the credential store does.
     let secret = load_secret(&device.id)?;
@@ -2044,6 +2136,20 @@ fn poll_device_commands(device: &MobileDevice) -> Result<(Vec<RemoteCommand>, bo
         if !command.is_valid() {
             continue;
         }
+        if command.kind == "image_part" {
+            let parent = command.parent_id.unwrap_or_default();
+            image_parts().add(&device.id, &parent, command.images, Instant::now());
+            stored_parts.push(remote.command_id);
+            continue;
+        }
+        let (images, missing_images) = if command.image_ids.is_empty() {
+            (command.images, false)
+        } else {
+            match image_parts().resolve(&device.id, &remote.command_id, &command.image_ids) {
+                Some(images) => (images, false),
+                None => (Vec::new(), true),
+            }
+        };
         let supports_gzip = command.caps.iter().any(|cap| cap == "gzip");
         if supports_gzip {
             saw_gzip = true;
@@ -2064,12 +2170,27 @@ fn poll_device_commands(device: &MobileDevice) -> Result<(Vec<RemoteCommand>, bo
             completion_seq: command.completion_seq,
             answers: command.answers,
             agent: command.agent,
-            images: command.images,
+            images,
+            missing_images,
             action: command.action,
             value: command.value,
             scheduled_at: command.scheduled_at,
             target_terminal_id: command.target_terminal_id,
             supports_gzip: supports_gzip || device_supports_gzip(device),
+        });
+    }
+    if !stored_parts.is_empty() {
+        // The prompt follows its images, so keep polling quickly. Clear the
+        // stored parts from the relay so later polls do not download them again.
+        mark_mobile_activity();
+        std::thread::scope(|scope| {
+            for part in &stored_parts {
+                scope.spawn(move || {
+                    if let Err(error) = ack_command_blocking(&device.id, part) {
+                        eprintln!("mobile image part: {error}");
+                    }
+                });
+            }
         });
     }
     Ok((commands, saw_gzip))
@@ -2088,6 +2209,7 @@ fn ack_command_blocking(device_id: &str, command_id: &str) -> Result<(), String>
         )
         .map_err(|error| request_error("could not acknowledge mobile command", &error))?,
     )?;
+    image_parts().remove(device_id, command_id);
     Ok(())
 }
 
@@ -2269,8 +2391,10 @@ mod tests {
         bounded_preview_plaintext, client, decrypt, encrypt, encrypt_with_nonce,
         encrypted_ciphertext_len, pairing_is_gone, pairing_proof, stored_pairing_status,
         truncate_utf8, workspace_collapse_key, PlainRemoteCommand, ScheduledCompletionRegistry,
-        WorkspaceUsageLimit, MAX_PREVIEW_CIPHERTEXT, MAX_WORKSPACE_PLAINTEXT_BYTES,
+        ImageParts, RemoteImageAttachment, WorkspaceUsageLimit, IMAGE_PARTS_TTL, MAX_IMAGE_PART_GROUPS,
+        MAX_PREVIEW_CIPHERTEXT, MAX_PROMPT_IMAGES, MAX_WORKSPACE_PLAINTEXT_BYTES,
     };
+    use std::time::{Duration, Instant};
 
     #[test]
     fn selected_activity_cancels_only_selected_mobile_completions() {
@@ -2625,6 +2749,87 @@ mod tests {
         )
         .unwrap();
         assert!(!unsupported.is_valid());
+    }
+
+    fn remote_image(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "name": "shot.png", "mimeType": "image/png",
+            "dataUrl": "data:image/png;base64,AA", "size": 1
+        })
+    }
+
+    #[test]
+    fn prompts_accept_as_many_images_as_the_desktop_composer() {
+        let valid = |fields: serde_json::Value| {
+            serde_json::from_value::<PlainRemoteCommand>(fields)
+                .unwrap()
+                .is_valid()
+        };
+        let ids = |count: usize| (0..count).map(|index| format!("image-{index}")).collect::<Vec<_>>();
+        let input = |count: usize| {
+            serde_json::json!({
+                "version": 1, "id": "prompt", "kind": "input", "terminalId": "term", "imageIds": ids(count)
+            })
+        };
+        assert!(valid(input(MAX_PROMPT_IMAGES)));
+        assert!(!valid(input(MAX_PROMPT_IMAGES + 1)));
+        assert!(!valid(input(0)));
+
+        let mut schedule = input(MAX_PROMPT_IMAGES);
+        schedule["kind"] = "agent_control".into();
+        schedule["action"] = "schedule".into();
+        schedule["scheduledAt"] = 1.into();
+        assert!(valid(schedule));
+
+        let mut part = serde_json::json!({
+            "version": 1, "id": "part", "kind": "image_part", "parentId": "prompt", "images": [remote_image("image-0")]
+        });
+        assert!(valid(part.clone()));
+        part["parentId"] = "".into();
+        assert!(!valid(part.clone()));
+        part["parentId"] = "prompt".into();
+        part["images"] = serde_json::json!([]);
+        assert!(!valid(part));
+    }
+
+    #[test]
+    fn image_parts_rebuild_the_prompt_in_order_or_report_a_gap() {
+        let image = |id: &str| serde_json::from_value::<RemoteImageAttachment>(remote_image(id)).unwrap();
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let start = Instant::now();
+        let mut parts = ImageParts::default();
+        parts.add("phone", "prompt", vec![image("b")], start);
+        parts.add("phone", "prompt", vec![image("a"), image("c")], start);
+        // A resent part replaces its earlier copy.
+        parts.add("phone", "prompt", vec![image("c")], start);
+
+        let order = ids(&["a", "b", "c"]);
+        // A prompt that waits for its agent resolves again on the next poll.
+        for _ in 0..2 {
+            let found = parts.resolve("phone", "prompt", &order).unwrap();
+            assert_eq!(found.iter().map(|image| image.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        }
+        assert!(parts.resolve("phone", "prompt", &ids(&["a", "missing"])).is_none());
+        assert!(parts.resolve("other-phone", "prompt", &order).is_none());
+
+        parts.remove("phone", "prompt");
+        assert!(parts.resolve("phone", "prompt", &order).is_none());
+    }
+
+    #[test]
+    fn abandoned_image_parts_expire_and_stay_bounded() {
+        let image = || serde_json::from_value::<RemoteImageAttachment>(remote_image("a")).unwrap();
+        let start = Instant::now();
+        let mut parts = ImageParts::default();
+        for index in 0..=MAX_IMAGE_PART_GROUPS {
+            let at = start + Duration::from_secs(index as u64);
+            parts.add("phone", &format!("prompt-{index}"), vec![image()], at);
+        }
+        assert_eq!(parts.groups.len(), MAX_IMAGE_PART_GROUPS);
+        assert!(parts.resolve("phone", "prompt-0", &["a".to_string()]).is_none());
+
+        parts.add("phone", "later", vec![image()], start + IMAGE_PARTS_TTL * 2);
+        assert_eq!(parts.groups.len(), 1);
     }
 
     #[test]

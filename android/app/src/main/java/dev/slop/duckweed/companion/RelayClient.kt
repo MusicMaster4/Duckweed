@@ -150,7 +150,6 @@ object RelayClient {
         expectedMode: String,
     ): SentCommand {
         require(expectedMode == "conversation" || expectedMode == "terminal")
-        require(attachments.size <= 1) { "Only one image can be sent at a time." }
         return sendEncryptedCommand(
             credentials,
             JSONObject()
@@ -159,23 +158,7 @@ object RelayClient {
                 .put("projectId", projectId)
                 .put("terminalId", terminalId)
                 .put("text", text)
-                .put(
-                    "images",
-                    JSONArray().apply {
-                        attachments.forEach { attachment ->
-                            val dataUrl = attachment.dataUrl
-                                ?: error("The selected image is no longer available.")
-                            put(
-                                JSONObject()
-                                    .put("id", attachment.id)
-                                    .put("name", attachment.name)
-                                    .put("mimeType", attachment.mimeType)
-                                    .put("dataUrl", dataUrl)
-                                    .put("size", attachment.size),
-                            )
-                        }
-                    },
-                ),
+                .withImages(credentials, terminalId, attachments, commandId),
             commandId,
             sentAt,
         )
@@ -285,15 +268,41 @@ object RelayClient {
     fun agentControl(
         credentials: PairCredentials, terminalId: String, action: String, value: String? = null,
         text: String? = null, scheduledAt: Long? = null, targetTerminalId: String? = null,
-        attachment: MobileImageAttachment? = null,
+        attachments: List<MobileImageAttachment> = emptyList(),
+        commandId: String = UUID.randomUUID().toString(),
     ): SentCommand = sendEncryptedCommand(credentials, JSONObject()
         .put("kind", "agent_control").put("terminalId", terminalId)
         .put("action", action).put("value", value).put("text", text)
         .put("scheduledAt", scheduledAt).put("targetTerminalId", targetTerminalId)
-        .put("images", JSONArray().apply {
-            if (attachment != null) put(JSONObject().put("id", attachment.id).put("name", attachment.name)
-                .put("mimeType", attachment.mimeType).put("dataUrl", attachment.dataUrl).put("size", attachment.size))
-        }))
+        .withImages(credentials, terminalId, attachments, commandId), commandId)
+
+    /**
+     * A single image travels inside its prompt. More than one would not fit in
+     * a relay envelope, so they go first and the prompt only names them. The
+     * desktop refuses the prompt if any of them is missing.
+     */
+    private fun JSONObject.withImages(
+        credentials: PairCredentials,
+        terminalId: String,
+        attachments: List<MobileImageAttachment>,
+        commandId: String,
+    ): JSONObject {
+        require(attachments.size <= MobileImageParts.MAX_PROMPT_IMAGES) {
+            "You can attach up to ${MobileImageParts.MAX_PROMPT_IMAGES} images."
+        }
+        if (attachments.size <= 1) return put("images", MobileImageParts.write(attachments))
+        MobileImageParts.split(attachments).forEach { part ->
+            sendEncryptedCommand(
+                credentials,
+                JSONObject()
+                    .put("kind", "image_part")
+                    .put("terminalId", terminalId)
+                    .put("parentId", commandId)
+                    .put("images", MobileImageParts.write(part)),
+            )
+        }
+        return put("images", JSONArray()).put("imageIds", JSONArray(attachments.map { it.id }))
+    }
 
     private fun clientCaps(): JSONArray = JSONArray().put("gzip").put("history")
 

@@ -203,6 +203,7 @@ class WorkspaceStore(private val context: Context) {
             .put("presenceAt", presenceAt)
             .put("projects", projects)
             .put("usageLimits", usageLimits)
+            .put("maxImages", snapshot.maxImages)
             .put("rejectedCommands", JSONArray().apply {
                 snapshot.rejectedCommands.forEach { rejected ->
                     put(JSONObject().put("deviceId", rejected.deviceId)
@@ -255,6 +256,7 @@ class WorkspaceStore(private val context: Context) {
                 projects = Crypto.parseRemoteProjects(projectsJson, json.optLong("updatedAt")),
                 usageLimits = UsageLimitsJson.parse(json.optJSONArray("usageLimits")),
                 rejectedCommands = Crypto.parseRejectedCommands(json.getString("pairId"), json),
+                maxImages = MobileImageParts.limit(json),
                 presenceAt = if (json.has("presenceAt") && !json.isNull("presenceAt")) {
                     json.optLong("presenceAt")
                 } else {

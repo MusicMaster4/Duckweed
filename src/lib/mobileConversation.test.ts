@@ -94,6 +94,10 @@ describe("mobile conversation order", () => {
     expect(mobileDeliveryNotice([{ ...send("a", 1), state: "received" }])?.text).toContain("Desktop received your message");
     expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: image }]))
       .toEqual({ text: "Image not sent. Use Retry message to send it again.", failed: true });
+    const several = [...image, photo("second", "data:image/jpeg;base64,BBBB")];
+    expect(mobileDeliveryNotice([{ ...send("a", 1), images: several }])?.text).toBe("Sending images to desktop...");
+    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: several }])?.text)
+      .toBe("Images not sent. Use Retry message to send them again.");
   });
 });
 

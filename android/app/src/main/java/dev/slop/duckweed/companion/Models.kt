@@ -61,6 +61,8 @@ data class WorkspaceSnapshot(
     val usageLimits: List<RemoteUsageQuota> = emptyList(),
     val presenceAt: Long? = null,
     val rejectedCommands: List<RejectedCommand> = emptyList(),
+    /** Images this desktop accepts in one prompt. */
+    val maxImages: Int = 1,
 ) {
     val lastSeenAt: Long get() = presenceAt ?: updatedAt
 }

@@ -37,14 +37,14 @@ class MobileRedesignTest {
         SecretStore.loadAll(context).forEach { WorkspaceStore(context).remove(it.pairId) }
         context.deleteDatabase("duckweed-messages.db")
         SecretStore.save(context, PairCredentials(pairId, "https://127.0.0.1:1", "A".repeat(43), "B".repeat(43), "redesign", "Test desktop"))
-        DraftStore(context).save(pairId, terminalId, ConversationDraft("", null))
+        DraftStore(context).save(pairId, terminalId, ConversationDraft(""))
         WorkspaceStore(context).put(snapshot("codex"))
     }
 
     @After fun removeFixture() {
         WorkspaceStore(context).remove(pairId)
         SecretStore.remove(context, pairId)
-        DraftStore(context).save(pairId, terminalId, ConversationDraft("", null))
+        DraftStore(context).save(pairId, terminalId, ConversationDraft(""))
     }
 
     private fun snapshot(provider: String, text: String = "Reviewing the synchronization paths.", at: Long = now): WorkspaceSnapshot {

@@ -1,3 +1,4 @@
+import { MAX_PROMPT_IMAGES } from "./agentComposer";
 import type { AgentImageAttachment, AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
 import { truncateUtf8, utf8ByteLength } from "./mobileWorkspace";
 
@@ -20,7 +21,7 @@ export type MobileAgentExperience = Pick<AgentSessionState,
  * identity so the phone can show the copy it sent, or a placeholder.
  */
 function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAttachment[] {
-  return (images ?? []).slice(0, 8).map(image => ({
+  return (images ?? []).slice(0, MAX_PROMPT_IMAGES).map(image => ({
     id: image.id,
     name: truncateUtf8(image.name, 120),
     mimeType: image.mimeType,

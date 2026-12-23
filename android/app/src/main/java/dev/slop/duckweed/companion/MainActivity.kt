@@ -115,8 +115,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var conversationSend: ImageButton
     private lateinit var conversationAttach: ImageButton
     private lateinit var conversationAttachmentPreview: View
-    private lateinit var conversationAttachmentImage: ImageView
-    private lateinit var conversationAttachmentName: TextView
+    private lateinit var conversationAttachmentStrip: LinearLayout
     private lateinit var conversationExperience: AgentExperienceView
     private var experienceUnavailable = false
     private var historyRequestedFor: Triple<String, String, String>? = null
@@ -209,8 +208,8 @@ class MainActivity : AppCompatActivity() {
     private val questionControls = mutableListOf<View>()
     private var questionSendButton: Button? = null
     private var questionSubmitting = false
-    private var selectedDraftAttachment: MobileImageAttachment? = null
-    /** Thread whose picked image is still being read and compressed. */
+    private var selectedDraftAttachments: List<MobileImageAttachment> = emptyList()
+    /** Thread whose picked images are still being read and compressed. */
     private var preparingImageFor: Pair<String, String>? = null
     private val deliveryChecks = mutableSetOf<String>()
     private val draftPersistRunnable = Runnable { writeCurrentDraft() }
@@ -306,43 +305,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri ?: return@registerForActivityResult
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { picked ->
+        if (picked.isEmpty()) return@registerForActivityResult
         val target = selectedTarget ?: return@registerForActivityResult
+        val limit = imageLimit(target)
+        val uris = picked.take((limit - selectedDraftAttachments.size).coerceAtLeast(0))
+        if (uris.size < picked.size) showImageLimit(limit)
+        if (uris.isEmpty()) return@registerForActivityResult
         val key = target.pairId to target.terminal.id
         preparingImageFor = key
         conversationAttach.isEnabled = false
-        findViewById<TextView>(R.id.conversation_status).text = "Preparing image"
+        findViewById<TextView>(R.id.conversation_status).text =
+            if (uris.size == 1) "Preparing image" else "Preparing images"
         updateComposerActions()
         executor.execute {
-            runCatching { MobileImageTools.read(this, uri) }
-                .onSuccess { attachment ->
-                    runOnUiThread {
-                        if (preparingImageFor == key) preparingImageFor = null
-                        conversationAttach.isEnabled = true
-                        val current = selectedTarget
-                        if (current?.pairId != key.first || current.terminal.id != key.second) {
-                            // Never move an image into a different thread.
-                            showNotice("Image not attached. You switched threads.")
-                            updateComposerActions()
-                            return@runOnUiThread
-                        }
-                        selectedDraftAttachment = attachment
-                        persistCurrentDraft()
-                        renderDraftAttachment()
-                        refreshConversation()
-                        conversationInput.requestFocus()
-                    }
+            // One unreadable image must not discard the others.
+            val results = uris.map { uri -> runCatching { MobileImageTools.read(this, uri) } }
+            val attachments = results.mapNotNull { it.getOrNull() }
+            val error = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+            runOnUiThread {
+                if (preparingImageFor == key) preparingImageFor = null
+                conversationAttach.isEnabled = true
+                val current = selectedTarget
+                if (attachments.isNotEmpty() && (current?.pairId != key.first || current.terminal.id != key.second)) {
+                    // Never move an image into a different thread.
+                    showNotice("${if (uris.size == 1) "Image" else "Images"} not attached. You switched threads.")
+                    updateComposerActions()
+                    return@runOnUiThread
                 }
-                .onFailure { error ->
-                    runOnUiThread {
-                        if (preparingImageFor == key) preparingImageFor = null
-                        conversationAttach.isEnabled = true
-                        updateComposerActions()
-                        showNotice(error.message ?: "Could not attach this image.")
-                        refreshConversation()
-                    }
-                }
+                if (attachments.isNotEmpty()) {
+                    selectedDraftAttachments = (selectedDraftAttachments + attachments).take(limit)
+                    persistCurrentDraft()
+                    renderDraftAttachments()
+                    conversationInput.requestFocus()
+                } else updateComposerActions()
+                if (error != null) showNotice(error.message ?: "Could not attach this image.")
+                refreshConversation()
+            }
         }
     }
 
@@ -429,8 +428,7 @@ class MainActivity : AppCompatActivity() {
         conversationSend = findViewById(R.id.conversation_send)
         conversationAttach = findViewById(R.id.conversation_attach)
         conversationAttachmentPreview = findViewById(R.id.conversation_attachment_preview)
-        conversationAttachmentImage = findViewById(R.id.conversation_attachment_image)
-        conversationAttachmentName = findViewById(R.id.conversation_attachment_name)
+        conversationAttachmentStrip = findViewById(R.id.conversation_attachment_strip)
         conversationExperience = findViewById(R.id.conversation_experience)
         conversationExperience.onSideSubmit = ::sendSideMessage
         conversationExperience.onSideClose = { sendAgentControl("close_side", quiet = true) }
@@ -610,13 +608,9 @@ class MainActivity : AppCompatActivity() {
         }
         conversationAttach.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-            imagePicker.launch("image/*")
-        }
-        findViewById<View>(R.id.conversation_attachment_remove).setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-            selectedDraftAttachment = null
-            persistCurrentDraft()
-            renderDraftAttachment()
+            val limit = selectedTarget?.let(::imageLimit) ?: return@setOnClickListener
+            if (selectedDraftAttachments.size >= limit) showImageLimit(limit)
+            else imagePicker.launch("image/*")
         }
         conversationInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -872,7 +866,7 @@ class MainActivity : AppCompatActivity() {
         val previousPage = selectedPage
         selectedProject = null
         selectedTarget = null
-        selectedDraftAttachment = null
+        selectedDraftAttachments = emptyList()
         legacyResponse = null
         MobileNotificationVisibility.hideConversation()
         if (!experienceUnavailable) conversationExperience.pauseConversation()
@@ -1964,12 +1958,12 @@ class MainActivity : AppCompatActivity() {
         terminalShouldStickToBottom = true
         conversationTerminal.scrollTo(0, 0)
         val generation = ++draftGeneration
-        selectedDraftAttachment = null
+        selectedDraftAttachments = emptyList()
         conversationInput.text.clear()
         val cachedDraft = draftStore.peek(target.pairId, target.terminal.id)
         if (cachedDraft != null) {
             draftLoading = false
-            selectedDraftAttachment = cachedDraft.attachment.takeIf { target.terminal.mode == "conversation" }
+            selectedDraftAttachments = cachedDraft.attachments.takeIf { target.terminal.mode == "conversation" }.orEmpty()
             conversationInput.setText(cachedDraft.text)
             conversationInput.setSelection(conversationInput.text.length)
             conversationInput.isEnabled = true
@@ -1989,17 +1983,17 @@ class MainActivity : AppCompatActivity() {
                         selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } != true
                     ) return@runOnUiThread
                     draftLoading = false
-                    selectedDraftAttachment = draft.attachment.takeIf { target.terminal.mode == "conversation" }
+                    selectedDraftAttachments = draft.attachments.takeIf { target.terminal.mode == "conversation" }.orEmpty()
                     conversationInput.setText(draft.text)
                     conversationInput.setSelection(conversationInput.text.length)
                     conversationInput.isEnabled = true
                     conversationAttach.isEnabled = true
-                    renderDraftAttachment()
+                    renderDraftAttachments()
                     refreshConversationAvailability()
                 }
             }
         }
-        renderDraftAttachment()
+        renderDraftAttachments()
         projectDetail.visibility = View.GONE
         setDetailChrome(true)
         refreshConversation()
@@ -2026,7 +2020,7 @@ class MainActivity : AppCompatActivity() {
         if (!experienceUnavailable) conversationExperience.pauseConversation()
         MobileNotificationVisibility.hideConversation()
         selectedTarget = null
-        selectedDraftAttachment = null
+        selectedDraftAttachments = emptyList()
         legacyResponse = null
         animateDetailOut(conversationDetail)
         if (conversationReturnsToProject && selectedProject != null) {
@@ -2308,7 +2302,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun experienceImagesJson(attachments: List<MobileImageAttachment>): JSONArray = JSONArray().apply {
         attachments.forEach { attachment ->
-            val source = MobileImageTools.displayDataUrl(attachment) ?: return@forEach
+            // Every update carries these images, so several at once use their
+            // small copies. A lone unsent image keeps its full detail.
+            val source = attachment.thumbnailDataUrl.takeIf { attachments.size > 1 }
+                ?: MobileImageTools.displayDataUrl(attachment) ?: return@forEach
             put(JSONObject()
                 .put("id", attachment.id)
                 .put("name", attachment.name)
@@ -3382,7 +3379,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showScheduleMessage() {
         if (draftLoading) return
-        if (conversationInput.text.isBlank() && selectedDraftAttachment == null) {
+        if (conversationInput.text.isBlank() && selectedDraftAttachments.isEmpty()) {
             showNotice("Write the message first.")
             return
         }
@@ -3444,9 +3441,10 @@ class MainActivity : AppCompatActivity() {
         val credentials = SecretStore.load(this, target.pairId) ?: return
         if (!isDesktopOnline(target.pairId)) { showDesktopOffline(); return }
         val text = if (action == "schedule") conversationInput.text.toString() else message
-        val attachment = if (action == "schedule") selectedDraftAttachment else null
+        val attachments = if (action == "schedule") selectedDraftAttachments else emptyList()
+        if (attachments.size > imageLimit(target)) { showImageLimit(imageLimit(target)); return }
         commandExecutor.execute {
-            val result = runCatching { RelayClient.agentControl(credentials, target.terminal.id, action, value, text, scheduledAt, targetTerminalId, attachment) }
+            val result = runCatching { RelayClient.agentControl(credentials, target.terminal.id, action, value, text, scheduledAt, targetTerminalId, attachments) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 result.onSuccess { command ->
@@ -3456,7 +3454,7 @@ class MainActivity : AppCompatActivity() {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
-                    if (action == "schedule") clearScheduledDraft(target, command.id, ConversationDraft(text.orEmpty(), attachment))
+                    if (action == "schedule") clearScheduledDraft(target, command.id, ConversationDraft(text.orEmpty(), attachments))
                     if (!quiet) showNotice(if (action == "schedule") "Scheduling" else "Sent to desktop", 2_000L)
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
@@ -3480,11 +3478,11 @@ class MainActivity : AppCompatActivity() {
         while (scheduledDrafts.size > 16) scheduledDrafts.remove(scheduledDrafts.keys.first())
         val current = selectedTarget
         if (current?.pairId == target.pairId && current.terminal.id == target.terminal.id &&
-            conversationInput.text.toString() == draft.text && selectedDraftAttachment == draft.attachment) {
+            conversationInput.text.toString() == draft.text && selectedDraftAttachments == draft.attachments) {
             conversationInput.removeCallbacks(draftPersistRunnable)
-            selectedDraftAttachment = null
+            selectedDraftAttachments = emptyList()
             conversationInput.text.clear()
-            renderDraftAttachment()
+            renderDraftAttachments()
         }
         DraftStore.io.execute {
             if (draftStore.load(target.pairId, target.terminal.id) == draft) draftStore.clear(target.pairId, target.terminal.id)
@@ -3496,18 +3494,18 @@ class MainActivity : AppCompatActivity() {
         val pairId = key.first
         val current = selectedTarget
         if (current?.pairId == pairId && current.terminal.id == terminalId) {
-            if (conversationInput.text.isEmpty() && selectedDraftAttachment == null) {
-                selectedDraftAttachment = draft.attachment
+            if (conversationInput.text.isEmpty() && selectedDraftAttachments.isEmpty()) {
+                selectedDraftAttachments = draft.attachments
                 conversationInput.setText(draft.text)
                 conversationInput.setSelection(conversationInput.text.length)
-                renderDraftAttachment()
+                renderDraftAttachments()
                 writeCurrentDraft()
             }
             return
         }
         DraftStore.io.execute {
             val saved = draftStore.load(pairId, terminalId)
-            if (saved.text.isBlank() && saved.attachment == null) draftStore.save(pairId, terminalId, draft)
+            if (saved.text.isBlank() && saved.attachments.isEmpty()) draftStore.save(pairId, terminalId, draft)
         }
     }
 
@@ -3983,15 +3981,19 @@ class MainActivity : AppCompatActivity() {
     private fun sendConversationMessage() {
         val target = selectedTarget ?: return
         if (isPreparingImage(target)) {
-            // Sending now would deliver the text without the picked image.
-            showNotice("The image is still being prepared.")
+            // Sending now would deliver the text without the picked images.
+            showNotice("Your images are still being prepared.")
             return
         }
         val text = conversationInput.text.toString().trim().take(32_000)
-        val attachments = listOfNotNull(selectedDraftAttachment)
+        val attachments = selectedDraftAttachments
         if (text.isEmpty() && attachments.isEmpty()) return
         if (attachments.isNotEmpty() && target.terminal.mode != "conversation") {
             showNotice("Only agent threads accept images.")
+            return
+        }
+        if (attachments.size > imageLimit(target)) {
+            showImageLimit(imageLimit(target))
             return
         }
         if (!isDesktopOnline(target.pairId)) {
@@ -4024,9 +4026,9 @@ class MainActivity : AppCompatActivity() {
         outgoingMessages[commandId] = outgoing
         conversationInput.removeCallbacks(draftPersistRunnable)
         DraftStore.io.execute { draftStore.clear(target.pairId, target.terminal.id) }
-        selectedDraftAttachment = null
+        selectedDraftAttachments = emptyList()
         conversationInput.text.clear()
-        renderDraftAttachment()
+        renderDraftAttachments()
         conversationShouldStickToBottom = true
         refreshConversation(reloadHistory = false)
         if (target.terminal.mode == "terminal") {
@@ -4066,7 +4068,7 @@ class MainActivity : AppCompatActivity() {
                             findViewById<TextView>(R.id.conversation_status).text =
                                 "Sent"
                         } else if (inboxOrder != null && foreground && conversationInput.text.isEmpty() &&
-                            selectedDraftAttachment == null && current.terminal.permission == null &&
+                            selectedDraftAttachments.isEmpty() && current.terminal.permission == null &&
                             current.terminal.completionSeq == target.terminal.completionSeq) {
                             val next = WorkspaceFilter.nextInbox(visibleInbox, current, inboxOrder)
                             if (next == null) closeConversation()
@@ -4110,7 +4112,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (message.attachments.any { it.dataUrl == null } || (message.attachments.isNotEmpty() && target.terminal.mode != "conversation")) {
-            showNotice("The image is gone. Attach it again.", 5_000L)
+            showNotice(if (message.attachments.size == 1) "The image is gone. Attach it again." else "The images are gone. Attach them again.", 5_000L)
+            return
+        }
+        if (message.attachments.size > imageLimit(target)) {
+            showImageLimit(imageLimit(target))
             return
         }
         val text = message.response.orEmpty()
@@ -4120,7 +4126,9 @@ class MainActivity : AppCompatActivity() {
         val shell = target.terminal.mode == "terminal"
         confirm(
             if (shell) "Send to this terminal?" else "Retry message?",
-            listOfNotNull(message.deliveryError, text.ifBlank { "Image attachment" }).joinToString("\n\n"),
+            listOfNotNull(message.deliveryError, text.ifBlank {
+                if (message.attachments.size == 1) "Image attachment" else "${message.attachments.size} images"
+            }).joinToString("\n\n"),
             if (shell) "Send" else "Retry",
         ) {
             val live = selectedTarget
@@ -4256,20 +4264,48 @@ class MainActivity : AppCompatActivity() {
         if (!::draftStore.isInitialized || !::conversationInput.isInitialized) return
         if (draftLoading) return
         val target = selectedTarget ?: return
-        val draft = ConversationDraft(conversationInput.text.toString(), selectedDraftAttachment)
+        val draft = ConversationDraft(conversationInput.text.toString(), selectedDraftAttachments)
         DraftStore.io.execute { draftStore.save(target.pairId, target.terminal.id, draft) }
     }
 
-    private fun renderDraftAttachment() {
+    private fun imageLimit(target: ConversationTarget): Int =
+        cachedSnapshots.firstOrNull { it.pairId == target.pairId }?.maxImages ?: 1
+
+    private fun showImageLimit(limit: Int) = showNotice(
+        if (limit > 1) "You can attach up to $limit images."
+        else "Update Duckweed on the desktop to attach more than one image.",
+    )
+
+    private fun renderDraftAttachments() {
         if (!::conversationAttachmentPreview.isInitialized) return
-        val attachment = selectedDraftAttachment
-        if (attachment == null) {
-            setAnimatedVisibility(conversationAttachmentPreview, false)
-            conversationAttachmentImage.setImageDrawable(null)
-        } else {
-            conversationAttachmentName.text = attachment.name
-            conversationAttachmentImage.setImageBitmap(MobileImageTools.decodePreview(attachment))
-            setAnimatedVisibility(conversationAttachmentPreview, true)
+        val attachments = selectedDraftAttachments
+        val added = attachments.size > conversationAttachmentStrip.childCount
+        conversationAttachmentStrip.removeAllViews()
+        attachments.forEachIndexed { index, attachment ->
+            val chip = layoutInflater.inflate(R.layout.item_draft_attachment, conversationAttachmentStrip, false)
+            chip.findViewById<ImageView>(R.id.draft_attachment_image).apply {
+                setImageBitmap(MobileImageTools.decodePreview(attachment))
+                contentDescription = if (attachments.size == 1) "Selected image preview"
+                    else "Selected image ${index + 1} of ${attachments.size}"
+            }
+            chip.findViewById<TextView>(R.id.draft_attachment_name).apply {
+                text = attachment.name
+                visibility = if (attachments.size == 1) View.VISIBLE else View.GONE
+            }
+            chip.findViewById<View>(R.id.draft_attachment_remove).apply {
+                contentDescription = "Remove ${attachment.name}"
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    selectedDraftAttachments = selectedDraftAttachments.filterNot { row -> row.id == attachment.id }
+                    persistCurrentDraft()
+                    renderDraftAttachments()
+                }
+            }
+            conversationAttachmentStrip.addView(chip)
+        }
+        setAnimatedVisibility(conversationAttachmentPreview, attachments.isNotEmpty())
+        if (added) conversationAttachmentPreview.post {
+            conversationAttachmentPreview.scrollTo(conversationAttachmentStrip.width, 0)
         }
         updateComposerActions()
     }
@@ -4284,10 +4320,10 @@ class MainActivity : AppCompatActivity() {
             target.terminal.permission == null &&
             isDesktopOnline(target.pairId) &&
             !isPreparingImage(target) &&
-            (conversationInput.text.isNotBlank() || selectedDraftAttachment != null)
+            (conversationInput.text.isNotBlank() || selectedDraftAttachments.isNotEmpty())
         // One slot: an empty box while the agent works offers Stop, anything typed offers Send.
         val stop = target != null && target.terminal.mode == "conversation" && target.terminal.isWorking &&
-            conversationInput.text.isBlank() && selectedDraftAttachment == null
+            conversationInput.text.isBlank() && selectedDraftAttachments.isEmpty()
         conversationStop.visibility = if (stop) View.VISIBLE else View.GONE
         conversationSend.visibility = if (stop) View.GONE else View.VISIBLE
     }
@@ -4397,7 +4433,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_PAGE_HISTORY = "page-history"
         private const val CONNECTION_FRESH_MS = 75_000L
         private const val PENDING_ALPHA = 0.48f
-        private const val MAX_LOCAL_CHAT_IMAGES = 16
+        private const val MAX_LOCAL_CHAT_IMAGES = 30
         private const val APP_LOCK_PREFERENCES = "app-lock"
         private const val APP_LOCK_ENABLED = "enabled"
         private val APP_LOCK_AUTHENTICATORS =

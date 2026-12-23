@@ -979,44 +979,22 @@
                 android:background="@drawable/composer_background"
                 android:orientation="vertical">
 
-                <LinearLayout
+                <HorizontalScrollView
                     android:id="@+id/conversation_attachment_preview"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
                     android:layout_marginStart="8dp"
                     android:layout_marginTop="8dp"
                     android:layout_marginEnd="8dp"
-                    android:background="@drawable/attachment_surface"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="6dp"
+                    android:scrollbars="none"
                     android:visibility="gone">
 
-                    <ImageView
-                        android:id="@+id/conversation_attachment_image"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
-                        android:background="@drawable/attachment_surface"
-                        android:contentDescription="Selected image preview"
-                        android:scaleType="centerCrop" />
-
-                    <TextView
-                        android:id="@+id/conversation_attachment_name"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:layout_weight="1"
-                        android:ellipsize="middle"
-                        android:maxLines="1"
-                        android:textColor="@color/duckweed_text_dim"
-                        android:textSize="13sp" />
-
-                    <ImageButton
-                        android:id="@+id/conversation_attachment_remove"
-                        style="@style/Duckweed.IconButton"
-                        android:contentDescription="Remove selected image"
-                        android:src="@drawable/ic_close" />
-                </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/conversation_attachment_strip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
                 <!-- The message and its controls. A terminal has no controls, so
                      the activity lays both out on one line there. -->

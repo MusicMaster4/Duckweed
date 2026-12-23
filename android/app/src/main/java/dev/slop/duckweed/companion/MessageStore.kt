@@ -9,7 +9,7 @@ import org.json.JSONArray
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
-class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messages.db", null, 7) {
+class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messages.db", null, 8) {
     override fun onConfigure(database: SQLiteDatabase) {
         super.onConfigure(database)
         database.enableWriteAheadLogging()
@@ -38,6 +38,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             "CREATE TABLE conversation_reads (pair_id TEXT NOT NULL, terminal_id TEXT NOT NULL, read_at INTEGER NOT NULL, completion_seq INTEGER, PRIMARY KEY(pair_id, terminal_id))",
         )
         createPendingReadSyncs(database)
+        createMessageImages(database)
     }
 
     override fun onUpgrade(database: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -66,6 +67,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         if (oldVersion < 6) createPendingReadSyncs(database)
         if (oldVersion < 7) database.execSQL("ALTER TABLE conversation_reads ADD COLUMN completion_seq INTEGER")
         if (oldVersion < 7) database.execSQL("ALTER TABLE messages ADD COLUMN completion_seq INTEGER")
+        if (oldVersion < 8) createMessageImages(database)
     }
 
     fun put(message: CompletionRecord, previewOnly: Boolean = false) {
@@ -111,6 +113,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             valuesFor(message, state.notifiedAt, readAt),
             SQLiteDatabase.CONFLICT_REPLACE,
         )
+        storeImages(writableDatabase, message)
         prune(writableDatabase)
     }
 
@@ -147,7 +150,6 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                                 .put("id", attachment.id)
                                 .put("name", attachment.name)
                                 .put("mimeType", attachment.mimeType)
-                                .put("dataUrl", attachment.dataUrl)
                                 .put("thumbnailDataUrl", attachment.thumbnailDataUrl)
                                 .put("size", attachment.size),
                         )
@@ -638,6 +640,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                     JSONObject(String(SecretStore.decryptLocal(cursor.getString(0)), Charsets.UTF_8))
                 }.getOrNull()?.let { json ->
                     val attachmentsJson = json.optJSONArray("attachments") ?: JSONArray()
+                    val images = if (attachmentsJson.length() > 0) storedImages(json.getString("id")) else emptyMap()
                     messages += CompletionRecord(
                         id = json.getString("id"),
                         pairId = if (json.isNull("pairId")) null else json.optString("pairId").takeIf { it.isNotBlank() },
@@ -658,11 +661,14 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
                             val name = attachment.optString("name")
                             val mimeType = attachment.optString("mimeType")
                             if (name.isBlank() || mimeType.isBlank()) return@mapNotNull null
+                            val id = attachment.optString("id", "image-$index")
                             MobileImageAttachment(
-                                id = attachment.optString("id", "image-$index"),
+                                id = id,
                                 name = name,
                                 mimeType = mimeType,
-                                dataUrl = if (attachment.isNull("dataUrl")) null else attachment.optString("dataUrl"),
+                                // Versions before the image table kept the data here.
+                                dataUrl = images[id]
+                                    ?: if (attachment.isNull("dataUrl")) null else attachment.optString("dataUrl"),
                                 size = attachment.optInt("size"),
                                 thumbnailDataUrl = attachment.optString("thumbnailDataUrl")
                                     .takeIf { it.startsWith("data:image/") },
@@ -687,6 +693,53 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
             }
         }
         return messages
+    }
+
+    /**
+     * Android cannot read a row larger than 2 MB, so each unsent image keeps a
+     * row of its own. The data of an image id never changes, which lets the
+     * frequent delivery state updates skip images that are already stored.
+     */
+    private fun storeImages(database: SQLiteDatabase, message: CompletionRecord) {
+        val pending = message.attachments.filter { !it.dataUrl.isNullOrBlank() }.associateBy { it.id }
+        val stored = mutableSetOf<String>()
+        database.query(
+            "message_images", arrayOf("image_id"), "message_id = ?", arrayOf(message.id), null, null, null,
+        ).use { cursor -> while (cursor.moveToNext()) stored += cursor.getString(0) }
+        (stored - pending.keys).forEach { id ->
+            database.delete("message_images", "message_id = ? AND image_id = ?", arrayOf(message.id, id))
+        }
+        (pending - stored).forEach { (id, attachment) ->
+            database.insertWithOnConflict(
+                "message_images",
+                null,
+                ContentValues().apply {
+                    put("message_id", message.id)
+                    put("image_id", id)
+                    put("encrypted_data", SecretStore.encryptLocal(attachment.dataUrl!!.toByteArray(Charsets.UTF_8)))
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+    }
+
+    private fun storedImages(messageId: String): Map<String, String> {
+        val images = mutableMapOf<String, String>()
+        readableDatabase.query(
+            "message_images", arrayOf("image_id", "encrypted_data"), "message_id = ?", arrayOf(messageId), null, null, null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                runCatching { String(SecretStore.decryptLocal(cursor.getString(1)), Charsets.UTF_8) }
+                    .onSuccess { images[cursor.getString(0)] = it }
+            }
+        }
+        return images
+    }
+
+    private fun createMessageImages(database: SQLiteDatabase) {
+        database.execSQL(
+            "CREATE TABLE message_images (message_id TEXT NOT NULL, image_id TEXT NOT NULL, encrypted_data TEXT NOT NULL, PRIMARY KEY(message_id, image_id))",
+        )
     }
 
     private data class StoredDeliveryState(val notifiedAt: Long?, val readAt: Long?)
@@ -714,6 +767,7 @@ class MessageStore(context: Context) : SQLiteOpenHelper(context, "duckweed-messa
         database.execSQL(
             "DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY sent_at DESC LIMIT 500)",
         )
+        database.execSQL("DELETE FROM message_images WHERE message_id NOT IN (SELECT id FROM messages)")
     }
 
     private fun createPendingReadSyncs(database: SQLiteDatabase) {

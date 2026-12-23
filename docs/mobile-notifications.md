@@ -112,9 +112,14 @@ sending it.
 Sending `codex`, `claude`, or another installed agent command to an idle terminal
 starts it through the desktop in the same way as a local terminal submission.
 Conversation drafts are encrypted locally and survive navigation or an app
-restart. Agent conversations accept one PNG, JPEG, GIF, or WebP image per
-message; large images are resized on the phone before the complete prompt is
-encrypted. Outgoing bubbles distinguish sending, relay acceptance, desktop
+restart. Agent conversations accept up to 10 PNG, JPEG, GIF, or WebP images per
+message, the same limit as the desktop composer. Large images are resized on the
+phone before encryption. A single image travels inside its prompt. Several
+images go first in their own encrypted `image_part` commands, because one relay
+envelope only fits one of them, and the prompt then lists their ids. The desktop
+rebuilds the prompt and refuses it if an image is missing. Desktops that do not
+report `maxImages` in their workspace snapshot keep the previous limit of one
+image. Outgoing bubbles distinguish sending, relay acceptance, desktop
 receipt, and failure. A retry after a network failure keeps the original
 command ID to avoid duplicate delivery. If the desktop explicitly rejects a
 command, only the requesting phone receives the reason. Retrying that message
