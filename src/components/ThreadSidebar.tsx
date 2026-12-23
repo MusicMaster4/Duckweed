@@ -49,6 +49,7 @@ function projectTint(color?: string) {
 
 function stateText(row: Thread) {
   if (row.status === "waiting") return "Needs you";
+  if (row.interrupted && row.status !== "working" && row.status !== "error") return "Interrupted";
   if (row.status === "starting") return "Starting";
   if (row.status === "working") return row.pending ? `Running +${row.pending}` : "Running";
   if (row.status === "error") return "Error";
@@ -284,9 +285,9 @@ export function ThreadSidebar(props: Props) {
               {expanded && group.map(row => {
                 const active = row.term === props.active;
                 const until = props.reviews?.get(row.term);
-                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle" && !row.backgroundWait;
-                const status = timer || row.backgroundWait ? "" : stateText(row);
-                const label = row.backgroundWait ? "Waiting for background work (suspension paused)" : status;
+                const timer = filter === "Inbox" && until !== undefined && !row.unread && row.status === "idle" && !row.backgroundWait && !row.interrupted;
+                const status = timer || (row.backgroundWait && !row.interrupted) ? "" : stateText(row);
+                const label = row.backgroundWait && !row.interrupted ? "Waiting for background work (suspension paused)" : status;
                 const description = row.unread ? `${label || "Completed"}, unread` : label;
                 const scheduled = inFilter(row, "Scheduled");
                 const conversation = row.agent
@@ -301,6 +302,7 @@ export function ThreadSidebar(props: Props) {
                   <div className="thread-entry" key={row.term} style={projectTint(rowColor ?? undefined)}
                     data-highlight={props.highlighted === row.term} data-state={row.status} data-unread={row.unread}
                     data-sleeping={row.sleeping || undefined}
+                    data-interrupted={status === "Interrupted" || undefined}
                     data-settle={settle || undefined}>
                     <button className="thread-row" data-thread-term={row.term} ref={active ? selected : undefined}
                       aria-current={active ? "page" : undefined}

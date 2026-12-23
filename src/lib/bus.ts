@@ -8,6 +8,8 @@ type Events = {
   "thread:schedule": { termId: string; right: number; bottom: number };
   "thread:provider": { termId: string; agent: import("./agents/types").AgentId };
   "thread:sent": { termId: string };
+  /** Ask an interrupted thread to pick its work back up. */
+  "thread:continue": { termId: string };
   "thread:search": undefined;
   /** Start editing the title of the thread shown in the header. */
   "thread:rename": { termId: string };

@@ -205,9 +205,11 @@ export function mobileInboxMembership(thread: {
   backgroundWait: boolean;
   unread: boolean;
   reviewed: boolean;
+  interrupted?: boolean;
   backgroundWaitInInbox: boolean;
 }): boolean {
   if (thread.status === "waiting" || thread.status === "error") return true;
+  if (thread.interrupted && thread.status !== "working") return true;
   if (thread.status === "working" || thread.status === "starting") return false;
   if (thread.backgroundWait && thread.status !== "exited") return thread.backgroundWaitInInbox;
   return thread.unread || thread.reviewed;

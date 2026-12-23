@@ -702,6 +702,12 @@ export const agentProcHealth = (id: string) =>
 export const agentProcLiveIds = () =>
   invoke<string[]>("agent_proc_live_ids");
 
+/** True once when the previous run ended in a crash, power cut or forced close. */
+export const unexpectedExitTake = () => invoke<boolean>("unexpected_exit_take");
+
+/** Announce an exit the native side cannot see coming, or take it back. */
+export const exitExpected = (expected: boolean) => invoke<void>("exit_expected", { expected });
+
 /**
  * Agent commands run off the native UI thread, where two calls made back to
  * back can finish in either order. Where the last value must win, each call
