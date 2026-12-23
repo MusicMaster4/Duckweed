@@ -106,19 +106,11 @@ class ConversationAdapter(
                 marginEnd = 0
                 bubble.layoutParams = this
             }
-            author.text = when {
-                outgoing -> "You"
-                message.streaming -> "${message.agent} · Writing"
-                else -> message.agent
-            }
-            author.setTextColor(
-                ContextCompat.getColor(
-                    itemView.context,
-                    if (outgoing) R.color.duckweed_text else R.color.duckweed_accent,
-                ),
-            )
-            val body = message.response
-                ?: "This terminal session did not expose a structured final response."
+            // The side and the surface already say who wrote it.
+            author.visibility = if (outgoing) View.GONE else View.VISIBLE
+            author.text = message.agent
+            author.setGlyphs(Glyphs.agent(message.agent)?.let { itemView.context.glyph(it, 15) })
+            val body = message.response ?: "Finished"
             if (outgoing) {
                 text.text = body
             } else {
@@ -135,30 +127,22 @@ class ConversationAdapter(
             attachmentImage.setImageBitmap(preview)
             attachmentImage.visibility = if (preview == null) View.GONE else View.VISIBLE
             time.text = relativeTime(message.sentAt)
-            time.setTextColor(ContextCompat.getColor(
-                itemView.context, if (outgoing) R.color.duckweed_text else R.color.duckweed_text_faint,
-            ))
             val deliveryState = if (outgoing) message.deliveryState else null
             val pending = deliveryState == "sending" ||
                 deliveryState == "sent" || deliveryState == "received"
             bubble.alpha = 1f
-            delivery.visibility = if (deliveryState == null) View.GONE else View.VISIBLE
+            delivery.visibility = if (deliveryState == null || deliveryState == "delivered") View.GONE else View.VISIBLE
             delivery.text = when (deliveryState) {
-                "sending" -> "Sending securely..."
-                "sent" -> "Sent. Waiting for desktop..."
-                "received" -> "Received by desktop"
-                "delivered" -> "Updated on desktop"
+                "sending" -> "Sending"
+                "sent" -> "Sent"
+                "received" -> "Received"
                 "failed" -> (message.deliveryError ?: "Message not sent.") + " Tap to retry"
                 else -> deliveryState
             }
             delivery.setTextColor(
                 ContextCompat.getColor(
                     itemView.context,
-                    when {
-                        deliveryState == "failed" -> R.color.duckweed_error
-                        outgoing -> R.color.duckweed_text
-                        else -> R.color.duckweed_text_faint
-                    },
+                    if (deliveryState == "failed") R.color.duckweed_error else R.color.duckweed_text_faint,
                 ),
             )
             val retryable = outgoing && deliveryState == "failed"
@@ -201,9 +185,9 @@ class ConversationAdapter(
             val hasDiff = activity.changes.isNotEmpty()
             icon.setImageResource(
                 when {
-                    reasoning -> R.drawable.ic_reasoning_activity
-                    hasDiff -> R.drawable.ic_diff_activity
-                    else -> R.drawable.ic_tool_activity
+                    reasoning -> R.drawable.ic_pulse
+                    hasDiff -> R.drawable.ic_diff
+                    else -> R.drawable.ic_commands
                 },
             )
             val tint = ContextCompat.getColor(
@@ -215,7 +199,7 @@ class ConversationAdapter(
                 },
             )
             icon.imageTintList = ColorStateList.valueOf(tint)
-            title.text = if (reasoning) "Reasoning..." else activity.title
+            title.text = if (reasoning) "Thinking" else activity.title
             status.text = when (activity.status) {
                 "running" -> "Running"
                 "pending" -> "Queued"

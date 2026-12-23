@@ -1,9 +1,9 @@
 package dev.slop.duckweed.companion
 
-import android.text.format.DateUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -63,46 +63,36 @@ class MessageAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val message = messages[position]
-        holder.itemView.setBackgroundResource(
-            if (message.readAt == null) R.drawable.message_card_unread else R.drawable.message_card,
-        )
-        holder.agent.text = if (message.kind == "attention") {
-            "${message.agent} · needs attention"
-        } else {
-            message.agent
-        }
-        holder.agent.setTextColor(
-            ContextCompat.getColor(
-                holder.itemView.context,
-                if (message.kind == "attention") R.color.duckweed_attention else R.color.duckweed_accent,
-            ),
-        )
+        val context = holder.itemView.context
+        val attention = message.kind == "attention"
+        val mark = Glyphs.agent(message.agent)
+        holder.agent.setImageResource(mark ?: R.drawable.ic_terminal)
+        holder.agent.imageTintList = if (mark != null) null
+            else ContextCompat.getColorStateList(context, R.color.duckweed_text_dim)
         holder.project.text = message.project
-        holder.time.text = DateUtils.getRelativeTimeSpanString(
-            message.sentAt,
-            System.currentTimeMillis(),
-            DateUtils.MINUTE_IN_MILLIS,
-        )
+        holder.project.setTextColor(ContextCompat.getColor(context, when {
+            attention -> R.color.duckweed_attention
+            message.readAt == null -> R.color.duckweed_unread
+            else -> R.color.duckweed_text
+        }))
+        holder.time.text = shortAge(message.sentAt)
         holder.markdown.setMarkdown(
             holder.response,
             message.response
-                ?: "This terminal-only session did not expose a structured final response.",
+                ?: if (attention) "Needs you" else "Finished",
         )
-        holder.response.maxLines = 5
-        holder.expand.visibility = View.VISIBLE
-        holder.expand.text = "Open conversation  ›"
         holder.itemView.setOnClickListener { onOpen(message) }
         holder.itemView.contentDescription = buildString {
             if (message.readAt == null) append("Unread response. ")
+            if (attention) append("Needs attention. ")
             append("${message.agent}, ${message.project}")
         }
     }
 
     class Holder(view: View, val markdown: Markwon) : RecyclerView.ViewHolder(view) {
-        val agent: TextView = view.findViewById(R.id.message_agent)
+        val agent: ImageView = view.findViewById(R.id.message_agent)
         val project: TextView = view.findViewById(R.id.message_project)
         val time: TextView = view.findViewById(R.id.message_time)
         val response: TextView = view.findViewById(R.id.message_response)
-        val expand: TextView = view.findViewById(R.id.message_expand)
     }
 }

@@ -3,7 +3,9 @@ package dev.slop.duckweed.companion
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -30,12 +32,27 @@ class PromptTemplateAdapter(private val onView: (RemotePromptTemplate) -> Unit,
         holder.view.contentDescription = "View ${template.title}"
         holder.copy.contentDescription = "Copy ${template.title}"
         holder.view.setOnClickListener { onView(template) }
-        holder.copy.setOnClickListener { onCopy(template) }
+        showCopied(holder, false)
+        holder.copy.setOnClickListener {
+            onCopy(template)
+            showCopied(holder, true)
+        }
     }
-    class Holder(view: View) : RecyclerView.ViewHolder(view) {
+
+    // The icon answers in place, like the desktop's copy button.
+    private fun showCopied(holder: Holder, copied: Boolean) {
+        holder.copy.removeCallbacks(holder.restore)
+        holder.copy.setImageResource(if (copied) R.drawable.ic_check else R.drawable.ic_copy)
+        holder.copy.imageTintList = ContextCompat.getColorStateList(holder.copy.context,
+            if (copied) R.color.duckweed_accent else R.color.duckweed_text_dim)
+        if (copied) holder.copy.postDelayed(holder.restore, 1_600L)
+    }
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
         val title: TextView = view.findViewById(R.id.prompt_title)
         val preview: TextView = view.findViewById(R.id.prompt_preview)
         val view: View = view.findViewById(R.id.prompt_view)
-        val copy: View = view.findViewById(R.id.prompt_copy)
+        val copy: ImageButton = view.findViewById(R.id.prompt_copy)
+        val restore = Runnable { showCopied(this, false) }
     }
 }

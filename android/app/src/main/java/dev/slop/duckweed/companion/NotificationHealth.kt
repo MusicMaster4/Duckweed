@@ -30,9 +30,9 @@ object NotificationHealth {
     fun describe(context: Context): String = buildList {
         val manager = context.getSystemService(NotificationManager::class.java)
         when {
-            !NotificationPreference.isEnabled(context) -> add("Alerts are off in Duckweed. Enable Notifications in Activity.")
+            !NotificationPreference.isEnabled(context) -> add("Alerts are off.")
             !NotificationManagerCompat.from(context).areNotificationsEnabled() ->
-                add("Android is blocking notifications. Open notification settings to allow alerts.")
+                add("Android is blocking alerts. Allow them in Alert settings.")
             else -> {
                 val quietChannels = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     manager.notificationChannels.count {
@@ -40,39 +40,38 @@ object NotificationHealth {
                             (it.importance < NotificationManager.IMPORTANCE_DEFAULT || it.sound == null)
                     }
                 } else 0
-                add(if (quietChannels > 0) "$quietChannels sound channels are muted or disabled. Review notification settings."
+                add(if (quietChannels > 0) "$quietChannels sound channels are muted. Check Alert settings."
                     else "Android notifications are allowed.")
             }
         }
         val audio = context.getSystemService(AudioManager::class.java)
         if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL || audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) == 0) {
-            add("Notification sound is muted by the phone's sound settings.")
+            add("The phone's notification volume is muted.")
         }
         if (manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
             manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
-            add("Do Not Disturb is active and may silence alerts.")
+            add("Do Not Disturb is on.")
         }
         val power = context.getSystemService(PowerManager::class.java)
         val restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
         when {
-            restricted -> add("Android restricts Duckweed in the background. Open battery settings and allow background use.")
+            restricted -> add("Android restricts Duckweed in the background. Allow it in Battery use.")
             !power.isIgnoringBatteryOptimizations(context.packageName) ->
-                add("Battery optimization is enabled. If alerts arrive only after waking the phone, allow unrestricted battery use for Duckweed.")
-            else -> add("Duckweed is exempt from Android battery optimization.")
+                add("Battery optimization can delay alerts. Allow unrestricted use if they arrive late.")
         }
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val last = preferences.getLong("last_alert_at", 0L)
         if (last > 0) {
             val time = DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS)
-            add("Last alert push received $time.")
+            add("Last alert arrived $time.")
             if (preferences.getBoolean("last_alert_delayed", false)) {
-                add("Firebase lowered the last alert's delivery priority. Delivery can wait until the phone wakes.")
+                add("It had low priority, so delivery can wait until the phone wakes.")
             }
         } else {
-            add("No alert push recorded yet. Use Send test in desktop Mobile notifications to check delivery.")
+            add("No alert yet. Send a test from the desktop's Mobile notifications.")
         }
-    }.joinToString("\n\n")
+    }.joinToString("\n")
 
     fun openNotificationSettings(activity: Activity) {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

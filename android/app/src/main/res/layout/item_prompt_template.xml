@@ -1,21 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:layout_marginBottom="10dp" android:background="@drawable/message_card"
-    android:orientation="vertical" android:padding="16dp">
-    <TextView android:id="@+id/prompt_title" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:fontFamily="sans-serif-medium"
-        android:textColor="@color/duckweed_text" android:textSize="16sp" />
-    <TextView android:id="@+id/prompt_preview" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:layout_marginTop="8dp"
-        android:maxLines="4" android:ellipsize="end" android:textColor="@color/duckweed_text_dim" android:textSize="14sp" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="end" android:layout_marginTop="12dp">
-        <Button android:id="@+id/prompt_view" android:layout_width="wrap_content" android:layout_height="48dp"
-            android:background="@drawable/button_secondary" android:paddingStart="16dp" android:paddingEnd="16dp"
-            android:text="View" android:textAllCaps="false" android:textColor="@color/duckweed_text" />
-        <Button android:id="@+id/prompt_copy" android:layout_width="wrap_content" android:layout_height="48dp"
-            android:layout_marginStart="10dp" android:background="@drawable/button_primary"
-            android:paddingStart="16dp" android:paddingEnd="16dp" android:text="Copy prompt"
-            android:textAllCaps="false" android:textColor="@color/duckweed_accent_ink" />
+    android:id="@+id/prompt_view"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="6dp"
+    android:background="@drawable/message_card"
+    android:clickable="true"
+    android:focusable="true"
+    android:foreground="@drawable/icon_button"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="13dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="4dp"
+    android:paddingBottom="6dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingTop="5dp"
+        android:paddingBottom="6dp">
+
+        <TextView
+            android:id="@+id/prompt_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
+            android:textColor="@color/duckweed_text"
+            android:textSize="14.5sp" />
+
+        <TextView
+            android:id="@+id/prompt_preview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/duckweed_text_faint"
+            android:textSize="13sp" />
     </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/prompt_copy"
+        style="@style/Duckweed.IconButton"
+        android:layout_marginStart="4dp"
+        android:src="@drawable/ic_copy" />
 </LinearLayout>

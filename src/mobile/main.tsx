@@ -6,6 +6,7 @@ import { AgentGoalIndicator } from "../components/agent/AgentGoalIndicator";
 import { AgentSideChat } from "../components/agent/AgentSideQuestion";
 import { PlanTracker } from "../components/agent/official/OfficialShared";
 import { MobileAgentMap } from "./MobileAgentMap";
+import { ThreadIcon } from "../components/ThreadIcon";
 import { SubagentUiProvider } from "../components/agent/subagents/SubagentUiContext";
 import { SubagentFocus } from "../components/agent/subagents/SubagentFocus";
 import { subagentForCallId, subagentRosters } from "../lib/agents/subagents";
@@ -347,7 +348,7 @@ function Conversation() {
     if (id) setClosedSide(id);
   }, [update?.experience.sideConversation?.id]);
 
-  if (!update) return <div className="mobile-loading" role="status">Opening conversation...</div>;
+  if (!update) return <div className="mobile-loading" role="status">Opening</div>;
   const deliveryNotice = mobileDeliveryNotice(outgoing);
   const experience = update.experience;
   const session: AgentSessionState = {
@@ -369,16 +370,17 @@ function Conversation() {
           {session.goal && <AgentGoalIndicator goal={session.goal} />}
           {!child && hiddenCount > 0 && (
             <button type="button" className="mobile-history-pill" onClick={() => revealEarlier(WINDOW_STEP * 2)}>
-              Show earlier messages ({hiddenCount})
+              {hiddenCount} earlier
             </button>
           )}
           {!child && hiddenCount === 0 && remoteOlderRemaining > 0 && (
             <div className="mobile-history-loading" role="status">
-              Loading full history ({remoteOlderRemaining} earlier)...
+              Loading {remoteOlderRemaining} earlier
             </div>
           )}
           {child ? <>
-            <button className="mobile-back" onClick={() => setFocused(null)}>Back to conversation</button>
+            <button className="mobile-back" aria-label="Back to conversation" onClick={() => setFocused(null)}>
+              <ThreadIcon name="back" />{session.label}</button>
             <SubagentFocus subagent={child} agent={session.agent} parentLabel={session.label} parentWorking={session.status === "working"} now={Date.now()} onBack={() => setFocused(null)} showBack={false} />
           </> : <MemoAgentTimeline session={session} items={windowedItems}
             termId={session.termId} agent={session.agent} status={session.status} started={session.started}
@@ -387,9 +389,9 @@ function Conversation() {
       </div>
       {deliveryNotice && <div className={`mobile-delivery${deliveryNotice.failed ? " is-failed" : ""}`}
         role="status">{deliveryNotice.text}</div>}
-      {jump && <button className="mobile-jump" onClick={() => {
+      {jump && <button className="mobile-jump" aria-label="Jump to latest" onClick={() => {
         pinned.current = true; setJump(false); scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: "smooth" });
-      }}>Jump to latest</button>}
+      }}><ThreadIcon name="chevron" /></button>}
       {!child && plan && <PlanTracker item={plan} variant={variant} />}
       {!child && side.conversation && <div className="mobile-side-dock">
         <AgentSideChat conversation={side.conversation} onDismiss={closeSide} onSubmit={sendSide}

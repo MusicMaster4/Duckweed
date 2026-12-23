@@ -1,16 +1,15 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_pressed="true">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/duckweed_hover">
+    <item android:id="@android:id/mask">
         <shape android:shape="rectangle">
-            <corners android:radius="12dp" />
-            <solid android:color="#29302A" />
-            <stroke android:width="1dp" android:color="#526052" />
+            <corners android:radius="8dp" />
+            <solid android:color="#FFFFFFFF" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <corners android:radius="12dp" />
-            <solid android:color="#171C18" />
-            <stroke android:width="1dp" android:color="#303A31" />
+            <corners android:radius="8dp" />
+            <solid android:color="@color/duckweed_hover" />
+            <stroke android:width="1dp" android:color="@color/duckweed_border" />
         </shape>
     </item>
-</selector>
+</ripple>

@@ -1,0 +1,10 @@
+<!-- Pressed state only. The row copies it from the list item that handles the tap. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="8dp" />
+            <solid android:color="@color/duckweed_hover" />
+        </shape>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

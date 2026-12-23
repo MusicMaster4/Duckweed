@@ -26,6 +26,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.InputFilter
@@ -51,7 +52,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.biometric.BiometricManager
@@ -110,6 +110,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var conversationCommands: LinearLayout
     private lateinit var conversationComposer: View
     private lateinit var conversationUnavailable: TextView
+    private lateinit var conversationStop: View
     private lateinit var conversationInput: EditText
     private lateinit var conversationSend: ImageButton
     private lateinit var conversationAttach: ImageButton
@@ -151,6 +152,8 @@ class MainActivity : AppCompatActivity() {
         onOpen = { openConversation(it, false, fromInbox = conversationFilter == ConversationFilter.INBOX) },
         onClose = ::showThreadRowActions,
         onPending = ::showPendingNotice,
+        onProject = { target -> projectRow(target)?.let(::openProject) },
+        onNew = { target -> projectRow(target)?.let { showAgentPicker(it, returnToProject = false) } },
     )
     private val conversationAdapter = ConversationAdapter(
         ::retryConversationMessage,
@@ -168,6 +171,11 @@ class MainActivity : AppCompatActivity() {
     private var conversationHistoryReloadPending = false
     private var cachedExperienceHistoryKey: Triple<String, String, Long>? = null
     private var cachedExperienceHistoryJson: String? = null
+    /** Every synced project in list order, for actions that start from a thread or the header. */
+    private var projectRows: List<ProjectRow> = emptyList()
+    private var openSheet: MobileSheet? = null
+    /** Shown while the desktop reads its saved conversations. */
+    private var historySheet: MobileSheet? = null
     private val outgoingMessages = mutableMapOf<String, CompletionRecord>()
     private val retrying = mutableSetOf<String>()
     @Volatile private var rejectedCommands: Map<Pair<String, String>, String> = emptyMap()
@@ -304,7 +312,7 @@ class MainActivity : AppCompatActivity() {
         val key = target.pairId to target.terminal.id
         preparingImageFor = key
         conversationAttach.isEnabled = false
-        findViewById<TextView>(R.id.conversation_status).text = "Preparing image..."
+        findViewById<TextView>(R.id.conversation_status).text = "Preparing image"
         updateComposerActions()
         executor.execute {
             runCatching { MobileImageTools.read(this, uri) }
@@ -315,7 +323,7 @@ class MainActivity : AppCompatActivity() {
                         val current = selectedTarget
                         if (current?.pairId != key.first || current.terminal.id != key.second) {
                             // Never move an image into a different thread.
-                            showNotice("The image was not attached because you switched threads.", 5_000L)
+                            showNotice("Image not attached. You switched threads.")
                             updateComposerActions()
                             return@runOnUiThread
                         }
@@ -331,11 +339,7 @@ class MainActivity : AppCompatActivity() {
                         if (preparingImageFor == key) preparingImageFor = null
                         conversationAttach.isEnabled = true
                         updateComposerActions()
-                        Toast.makeText(
-                            this,
-                            error.message ?: "Could not attach this image.",
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        showNotice(error.message ?: "Could not attach this image.")
                         refreshConversation()
                     }
                 }
@@ -420,6 +424,7 @@ class MainActivity : AppCompatActivity() {
         (conversationCommandsScroll as MaxHeightScrollView).maxHeightPx = dp(220)
         conversationComposer = findViewById(R.id.conversation_composer)
         conversationUnavailable = findViewById(R.id.conversation_unavailable)
+        conversationStop = findViewById(R.id.conversation_stop)
         conversationInput = findViewById(R.id.conversation_input)
         conversationSend = findViewById(R.id.conversation_send)
         conversationAttach = findViewById(R.id.conversation_attach)
@@ -448,12 +453,19 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.conversation_model).setOnClickListener { showAgentChoice("model") }
         findViewById<View>(R.id.conversation_effort).setOnClickListener { showAgentChoice("effort") }
-        findViewById<View>(R.id.conversation_stop).setOnClickListener { sendAgentControl("interrupt") }
-        findViewById<View>(R.id.conversation_more).setOnClickListener {
-            // Everything but the map changes the desktop thread, so it needs the desktop.
-            val target = selectedTarget
-            showConversationActions(mapOnly = target != null &&
-                (!isDesktopOnline(target.pairId) || target.terminal.status == "exited"))
+        conversationStop.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            sendAgentControl("interrupt", quiet = true)
+        }
+        findViewById<View>(R.id.conversation_more).setOnClickListener { showConversationActions() }
+        // The model gives way to the effort, so neither label pushes the send button out.
+        findViewById<View>(R.id.conversation_controls).addOnLayoutChangeListener { controls, left, _, right, _, _, _, _, _ ->
+            val model = findViewById<Button>(R.id.conversation_model)
+            val effort = findViewById<Button>(R.id.conversation_effort)
+            val wanted = effort.paint.measureText(effort.text.toString()).toInt() + 1 +
+                effort.compoundPaddingLeft + effort.compoundPaddingRight
+            val room = (right - left - wanted).coerceAtLeast(dp(64))
+            if (model.maxWidth != room) controls.post { model.maxWidth = room }
         }
         conversationList = findViewById(R.id.conversation_list)
         conversationLatest = findViewById(R.id.conversation_latest)
@@ -497,7 +509,7 @@ class MainActivity : AppCompatActivity() {
             tuneListMotion(this)
         }
         findViewById<RecyclerView>(R.id.project_list).apply {
-            layoutManager = AdaptiveGridLayoutManager(this@MainActivity, minCellWidthDp = 154)
+            layoutManager = AdaptiveGridLayoutManager(this@MainActivity, minCellWidthDp = 100)
             adapter = projectAdapter
             tuneListMotion(this)
         }
@@ -551,6 +563,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.project_back).setOnClickListener { navigateBack() }
         findViewById<View>(R.id.project_new_terminal).setOnClickListener { showCreateTerminalDialog() }
         findViewById<View>(R.id.quick_terminal).setOnClickListener { showQuickTerminal() }
+        findViewById<View>(R.id.new_thread).setOnClickListener { showNewThread() }
+        findViewById<View>(R.id.header_back).setOnClickListener { if (!navigateBack()) showPage(Page.CONVERSATIONS) }
         findViewById<View>(R.id.conversation_back).setOnClickListener { navigateBack() }
         conversationPlanHead.setOnClickListener { view ->
             displayedPlan ?: return@setOnClickListener
@@ -701,6 +715,7 @@ class MainActivity : AppCompatActivity() {
         if (isAppLockEnabled() && !appLockPromptVisible && !isChangingConfigurations) {
             appUnlocked = false
             appRoot.visibility = View.INVISIBLE
+            openSheet?.dismissNow()
         }
         if (receiverRegistered) {
             unregisterReceiver(messagesChanged)
@@ -911,41 +926,71 @@ class MainActivity : AppCompatActivity() {
         }
         selectedPage = page
         navigation.forEach { (candidate, id) -> findViewById<View>(id).isSelected = candidate == page }
-        findViewById<View>(R.id.settings_button).isSelected = page == Page.SETTINGS
+        val settings = page == Page.SETTINGS
+        findViewById<View>(R.id.settings_button).visibility = if (settings) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.header_back).visibility = if (settings) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.header_mark).visibility = if (settings) View.GONE else View.VISIBLE
+        findViewById<TextView>(R.id.header_title).text = when (page) {
+            Page.CONVERSATIONS -> getString(R.string.app_name)
+            Page.PROJECTS -> "Projects"
+            Page.PROMPTS -> "Prompts"
+            Page.ACTIVITY -> "Activity"
+            Page.SETTINGS -> "Settings"
+        }
     }
 
     private fun refreshPrompts() {
         val rows = PromptTemplatesJson.search(cachedPrompts, promptQuery)
         promptAdapter.submit(rows)
-        findViewById<TextView>(R.id.prompts_empty).apply {
-            visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-            text = when {
-                promptQuery.isNotBlank() -> "No matching templates. Try another word from the title or prompt text."
-                SecretStore.loadAll(this@MainActivity).isEmpty() -> "Connect your desktop in Settings to sync prompt templates."
-                else -> "Create a prompt template in Duckweed on your desktop. It will sync here automatically. If you already have templates, update Duckweed on your desktop and pull to refresh."
-            }
+        bindEmpty(R.id.prompts_empty, rows.isEmpty(), when {
+            promptQuery.isNotBlank() -> "No matching prompts."
+            SecretStore.loadAll(this).isEmpty() -> "No desktop connected."
+            else -> "No prompts yet. Add one on your desktop."
+        })
+    }
+
+    /** An empty page is one line under its scene, and at most one action. */
+    private fun bindEmpty(id: Int, visible: Boolean, text: String, actionId: Int = 0, action: String? = null, run: () -> Unit = {}) {
+        val container = findViewById<ViewGroup>(id)
+        container.visibility = if (visible) View.VISIBLE else View.GONE
+        (0 until container.childCount).map(container::getChildAt).first { it is TextView && it !is Button }
+            .let { (it as TextView).text = text }
+        if (actionId == 0) return
+        findViewById<Button>(actionId).apply {
+            visibility = if (action == null) View.GONE else View.VISIBLE
+            this.text = action
+            setOnClickListener { run() }
         }
     }
 
     private fun copyPromptTemplate(template: RemotePromptTemplate) {
         val clipboard = getSystemService(android.content.ClipboardManager::class.java)
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText(template.title, template.content))
-        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Prompt copied", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT < 33) showNotice("Copied", 1_600L)
     }
 
     private fun viewPromptTemplate(template: RemotePromptTemplate) {
-        val density = resources.displayMetrics.density
-        val body = TextView(this).apply {
-            text = template.content
-            textSize = 15f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text))
-            setPadding((24 * density).toInt(), (12 * density).toInt(), (24 * density).toInt(), (12 * density).toInt())
-            setTextIsSelectable(true)
+        sheet(template.title) {
+            heading(template.title)
+            message(template.content, selectable = true)
+            button("Copy") { copyPromptTemplate(template) }
         }
-        val scroll = android.widget.ScrollView(this).apply { addView(body) }
-        AlertDialog.Builder(this).setTitle(template.title).setView(scroll)
-            .setPositiveButton("Copy prompt") { _, _ -> copyPromptTemplate(template) }
-            .setNegativeButton("Close", null).show()
+    }
+
+    /** Opens the shared popup. A new one always replaces the one before it. */
+    private fun sheet(name: String, build: MobileSheet.() -> Unit): MobileSheet {
+        openSheet?.close()
+        dismissKeyboard()
+        return MobileSheet(this, name).apply(build).show().also { openSheet = it }
+    }
+
+    private fun confirm(title: String, message: String, action: String, danger: Boolean = false, run: () -> Unit) {
+        sheet(title) {
+            heading(title)
+            message(message)
+            button("Cancel", MobileSheet.Kind.SECONDARY)
+            button(action, if (danger) MobileSheet.Kind.DANGER else MobileSheet.Kind.PRIMARY, run)
+        }
     }
 
     private fun configureWorkspaceTools() {
@@ -964,31 +1009,32 @@ class MainActivity : AppCompatActivity() {
         }
         bindSearch(R.id.project_search) { projectQuery = it }
         bindSearch(R.id.conversation_search) { conversationQuery = it }
+        for (id in listOf(R.id.project_search, R.id.conversation_search, R.id.prompt_search)) {
+            findViewById<TextView>(id).setGlyphs(start = glyph(R.drawable.ic_search, 17, R.color.duckweed_text_faint))
+        }
         conversationFilter = ConversationFilter.restore(getPreferences(MODE_PRIVATE).getString(FILTER_KEY, null))
         val filters = findViewById<LinearLayout>(R.id.conversation_filters)
         for (filter in ConversationFilter.values()) {
             filters.addView(Button(this).apply {
                 text = filter.label
-                textSize = 13f
+                textSize = 13.5f
                 isAllCaps = false
-                minWidth = dp(48)
-                minimumWidth = dp(48)
+                stateListAnimator = null
+                minWidth = dp(44)
+                minimumWidth = dp(44)
                 setBackgroundResource(R.drawable.thread_filter)
-                setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.nav_item_color)!!)
+                setTextColor(ContextCompat.getColorStateList(this@MainActivity, R.color.filter_item_color)!!)
                 isSelected = conversationFilter == filter
                 setPadding(dp(10), 0, dp(10), 0)
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     selectFilter(filter)
                 }
-            }, LinearLayout.LayoutParams(-2, dp(48), 1f))
+            }, LinearLayout.LayoutParams(-2, dp(42), 1f))
         }
         revealFilter(filters.getChildAt(conversationFilter.ordinal))
-        headerConnectionStatus.apply {
-            minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
-            isFocusable = true
-            contentDescription = "Connection status. Tap to sync with desktop."
-            setOnClickListener { requestRemoteRefresh() }
+        findViewById<View>(R.id.connection_area).setOnClickListener {
+            if (SecretStore.loadAll(this).isEmpty()) navigateToPage(Page.SETTINGS) else requestRemoteRefresh()
         }
         for (refresh in listOf(responsesRefresh, projectsRefresh, conversationsRefresh)) {
             refresh.setColorSchemeColors(ContextCompat.getColor(this, R.color.duckweed_accent))
@@ -1030,47 +1076,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateEmptyStates(noProjects: Boolean, noConversations: Boolean) {
         val paired = SecretStore.loadAll(this).isNotEmpty()
-        fun update(container: View, actionId: Int, title: String, detail: String, action: String, run: () -> Unit) {
-            val texts = (container as? ViewGroup)?.let { group ->
-                (0 until group.childCount).map { group.getChildAt(it) }.filterIsInstance<TextView>().filterNot { it is Button }
-            }.orEmpty()
-            texts.getOrNull(0)?.text = title
-            texts.getOrNull(1)?.text = detail
-            findViewById<Button>(actionId).apply { text = action; setOnClickListener { run() } }
+        val connect = { navigateToPage(Page.SETTINGS) }
+        val filteredProjects = !noProjects && projectQuery.isNotBlank()
+        bindEmpty(R.id.projects_empty, projectsEmpty.visibility == View.VISIBLE,
+            if (filteredProjects) "No matching projects." else if (paired) "No projects." else "No desktop connected.",
+            R.id.projects_empty_action,
+            if (filteredProjects) "Clear search" else if (paired) "Sync" else "Connect desktop") {
+            if (filteredProjects) findViewById<EditText>(R.id.project_search).text.clear()
+            else if (paired) requestRemoteRefresh() else connect()
         }
-        val projectsFiltered = !noProjects && projectQuery.isNotBlank()
-        update(projectsEmpty, R.id.projects_empty_action,
-            if (projectsFiltered) "No matching projects" else "No projects yet",
-            if (projectsFiltered) "Try a project name, path or agent." else if (paired) "Open a folder on desktop to see it here." else "Connect your desktop to see your projects.",
-            if (projectsFiltered) "Clear search" else if (paired) "Sync projects" else "Connect desktop") {
-            if (projectsFiltered) findViewById<EditText>(R.id.project_search).text.clear()
-            else if (paired) requestRemoteRefresh() else navigateToPage(Page.SETTINGS)
+        // The same words the desktop sidebar uses.
+        val filtered = !noConversations && (conversationQuery.isNotBlank() || conversationFilter != ConversationFilter.ALL)
+        bindEmpty(R.id.conversations_empty, conversationsEmpty.visibility == View.VISIBLE, when {
+            !paired -> "No desktop connected."
+            conversationQuery.isNotBlank() -> "No matching threads."
+            conversationFilter == ConversationFilter.RUNNING -> "No running threads."
+            conversationFilter == ConversationFilter.SCHEDULED -> "No scheduled messages."
+            conversationFilter == ConversationFilter.ALL -> "No open threads."
+            else -> "You\u2019re all caught up."
+        }, R.id.conversations_empty_action, when {
+            !paired -> "Connect desktop"
+            conversationQuery.isNotBlank() -> "Clear search"
+            filtered -> null
+            else -> "New thread"
+        }) {
+            if (!paired) connect()
+            else if (conversationQuery.isNotBlank()) findViewById<EditText>(R.id.conversation_search).text.clear()
+            else showNewThread()
         }
-        val conversationsFiltered = !noConversations && (conversationQuery.isNotBlank() || conversationFilter != ConversationFilter.ALL)
-        update(conversationsEmpty, R.id.conversations_empty_action,
-            when {
-                !conversationsFiltered -> "No threads yet"
-                conversationQuery.isNotBlank() -> "No matching threads"
-                conversationFilter == ConversationFilter.INBOX -> "Inbox is clear"
-                else -> "No threads in this view"
-            },
-            if (conversationsFiltered) "Try another search or filter." else if (paired) "Start a thread from Projects or sync with desktop." else "Connect your desktop to see your threads.",
-            if (conversationsFiltered) "Show all threads" else if (paired) "Sync threads" else "Connect desktop") {
-            if (conversationsFiltered) {
-                findViewById<EditText>(R.id.conversation_search).text.clear()
-                selectFilter(ConversationFilter.ALL)
-            } else if (paired) requestRemoteRefresh() else navigateToPage(Page.SETTINGS)
-        }
-        findViewById<Button>(R.id.activity_empty_action).apply {
-            text = if (paired) "Open threads" else "Connect desktop"
-            setOnClickListener { navigateToPage(if (paired) Page.CONVERSATIONS else Page.SETTINGS) }
-        }
+        bindEmpty(R.id.empty_state, emptyState.visibility == View.VISIBLE, if (paired) "Quiet for now." else "No desktop connected.",
+            R.id.activity_empty_action, if (paired) null else "Connect desktop", connect)
     }
 
     private fun configureUpdater() {
-        val channelLabel = if (BuildConfig.UPDATE_CHANNEL == "testing") "BETA" else "STABLE"
-        findViewById<TextView>(R.id.current_version).text = "Version ${BuildConfig.VERSION_NAME}"
-        findViewById<TextView>(R.id.update_channel).text = channelLabel
+        findViewById<TextView>(R.id.current_version).text = BuildConfig.VERSION_NAME
+        findViewById<TextView>(R.id.update_channel).text = channelLabel()
+    }
+
+    private fun setUpdateStatus(message: String) {
+        updateStatus.text = message
+        updateStatus.visibility = View.VISIBLE
     }
 
     private fun resumePendingUpdate() {
@@ -1080,13 +1125,13 @@ class MainActivity : AppCompatActivity() {
             AppUpdater.DownloadState.COMPLETE -> finishDownloadedUpdate(id)
             AppUpdater.DownloadState.RUNNING -> {
                 updateDownloadRunning = true
-                setUpdateBusy(true, "Downloading the selected update. Android will notify you when it is ready...")
+                setUpdateBusy(true, "Downloading")
             }
             AppUpdater.DownloadState.FAILED,
             AppUpdater.DownloadState.MISSING,
             -> {
                 appUpdater.clearPending()
-                showUpdateError("The previous update download did not finish. Please try again.")
+                showUpdateError("The last download did not finish.")
             }
         }
     }
@@ -1131,24 +1176,16 @@ class MainActivity : AppCompatActivity() {
                         setAppLockEnabled(true)
                         appUnlocked = true
                         syncAppLockToggle()
-                        Toast.makeText(this, "App lock enabled.", Toast.LENGTH_SHORT).show()
+                        showNotice("App lock on")
                     },
                 )
                 BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
                     syncAppLockToggle()
-                    Toast.makeText(
-                        this,
-                        "Set up biometrics or a device screen lock first.",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    showNotice("Set up a screen lock on this phone first.")
                 }
                 else -> {
                     syncAppLockToggle()
-                    Toast.makeText(
-                        this,
-                        "App lock is not available on this device.",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    showNotice("App lock is not available on this phone.")
                 }
             }
         }
@@ -1287,19 +1324,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdates() {
-        setUpdateBusy(true, "Checking the ${channelLabel()} channel on GitHub...")
+        setUpdateBusy(true, "Checking")
         executor.execute {
             runCatching { UpdateClient.fetch(BuildConfig.UPDATE_CHANNEL) }
                 .onSuccess { manifest ->
                     runOnUiThread {
                         if (manifest.isNewerThan(BuildConfig.VERSION_CODE)) {
                             updateAvailable = manifest
-                            updateStatus.text = "Version ${manifest.versionName} is ready for this phone."
-                            updateButton.text = "Download and install"
+                            setUpdateStatus("${manifest.versionName} is available")
+                            updateButton.text = "Install"
                         } else {
                             updateAvailable = null
-                            updateStatus.text = "You are up to date on the ${channelLabel()} channel."
-                            updateButton.text = "Check again"
+                            setUpdateStatus("Up to date")
+                            updateButton.text = "Check"
                         }
                         setUpdateBusy(false)
                     }
@@ -1308,9 +1345,9 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         showUpdateError(
                             if (error.message?.contains("404") == true) {
-                                "No mobile update feed has been published for this channel yet."
+                                "No updates published for this channel yet."
                             } else {
-                                "Could not check for updates. ${error.message ?: "Try again later."}"
+                                "Could not check. ${error.message ?: "Try again later."}"
                             },
                         )
                     }
@@ -1323,25 +1360,25 @@ class MainActivity : AppCompatActivity() {
             .onSuccess {
                 updateAvailable = null
                 updateDownloadRunning = true
-                setUpdateBusy(true, "Downloading ${manifest.versionName}. Android will notify you when it is ready...")
+                setUpdateBusy(true, "Downloading ${manifest.versionName}")
             }
             .onFailure { showUpdateError(it.message ?: "Could not start the update download.") }
     }
 
     private fun finishDownloadedUpdate(id: Long) {
         updateDownloadRunning = false
-        setUpdateBusy(true, "Verifying the downloaded APK...")
+        setUpdateBusy(true, "Verifying")
         executor.execute {
             runCatching { appUpdater.verifyDownload(id) }
                 .onSuccess { manifest ->
                     runOnUiThread {
                         setUpdateBusy(false)
-                        updateStatus.text = "Version ${manifest.versionName} is verified and ready to install."
+                        setUpdateStatus("${manifest.versionName} is ready to install")
                         if (appUpdater.canInstallPackages()) {
                             runCatching { appUpdater.installVerified() }
                                 .onFailure { showUpdateError(it.message ?: "Could not open the Android installer.") }
                         } else {
-                            updateStatus.text = "Allow installs from Duckweed, then Android will open the verified update."
+                            setUpdateStatus("Allow installs from Duckweed to continue.")
                             installPermission.launch(appUpdater.requestInstallPermission())
                         }
                     }
@@ -1355,7 +1392,7 @@ class MainActivity : AppCompatActivity() {
     private fun setUpdateBusy(busy: Boolean, message: String? = null) {
         updateProgress.visibility = if (busy) View.VISIBLE else View.GONE
         updateButton.isEnabled = !busy
-        if (message != null) updateStatus.text = message
+        if (message != null) setUpdateStatus(message)
     }
 
     private fun showUpdateError(message: String) {
@@ -1368,7 +1405,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun scanPairingCode() {
         scanButton.isEnabled = false
-        pairingStatus.text = "Opening the secure QR scanner..."
+        pairingStatus.text = "Opening the scanner"
         val options = GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .enableAutoZoom()
@@ -1386,7 +1423,7 @@ class MainActivity : AppCompatActivity() {
                         showPairingError(it.message ?: "This is not a Duckweed pairing code.")
                         return@addOnSuccessListener
                     }
-                pairingStatus.text = "Registering this phone with Duckweed..."
+                pairingStatus.text = "Pairing"
                 FirebaseMessaging.getInstance().token
                     .addOnSuccessListener { token -> pair(code, token) }
                     .addOnFailureListener { showPairingError("Could not register for push notifications: ${it.message}") }
@@ -1405,7 +1442,7 @@ class MainActivity : AppCompatActivity() {
                     SecretStore.save(this, credentials)
                     runOnUiThread {
                         scanButton.isEnabled = true
-                        refreshPairingStatus("Paired successfully. Send a test from Duckweed settings.")
+                        refreshPairingStatus("Paired")
                     }
                 }
                 .onFailure { error ->
@@ -1417,55 +1454,46 @@ class MainActivity : AppCompatActivity() {
     private fun confirmDisconnect() {
         val credentials = SecretStore.loadAll(this)
         if (credentials.isEmpty()) return
-        val multiple = credentials.size > 1
-        AlertDialog.Builder(this)
-            .setTitle(if (multiple) "Disconnect from all desktops?" else "Disconnect this phone?")
-            .setMessage(
-                if (multiple) {
-                    "All paired Duckweed desktops will stop sending agent completions to this device. Local response history stays on the phone."
-                } else {
-                    "Duckweed will stop sending agent completions to this device. Local response history stays on the phone."
-                },
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Disconnect") { _, _ ->
-                pairingStatus.text = "Disconnecting..."
-                executor.execute {
-                    val failures = mutableListOf<String>()
-                    credentials.forEach { pairing ->
-                        runCatching { RelayClient.disconnect(pairing) }
-                            .onSuccess {
-                                SecretStore.remove(this, pairing.pairId)
-                                WorkspaceStore(this).remove(pairing.pairId)
-                                MessageStore(this).use { it.discardReadSyncs(pairing.pairId) }
-                                PendingMobileActionStore(this).removePair(pairing.pairId)
-                            }
-                            .onFailure { failures += it.message ?: pairing.pairId }
-                    }
-                    runOnUiThread {
-                        if (failures.isEmpty()) {
-                            refreshPairingStatus("Phone disconnected.")
-                            refreshRemoteState()
-                        } else {
-                            showPairingError("Could not disconnect from every desktop. Please try again.")
+        confirm(
+            if (credentials.size > 1) "Disconnect all desktops?" else "Disconnect this phone?",
+            "It stops receiving threads and alerts. Saved history stays here.",
+            "Disconnect", danger = true,
+        ) {
+            pairingStatus.text = "Disconnecting"
+            executor.execute {
+                val failures = mutableListOf<String>()
+                credentials.forEach { pairing ->
+                    runCatching { RelayClient.disconnect(pairing) }
+                        .onSuccess {
+                            SecretStore.remove(this, pairing.pairId)
+                            WorkspaceStore(this).remove(pairing.pairId)
+                            MessageStore(this).use { it.discardReadSyncs(pairing.pairId) }
+                            PendingMobileActionStore(this).removePair(pairing.pairId)
                         }
+                        .onFailure { failures += it.message ?: pairing.pairId }
+                }
+                runOnUiThread {
+                    if (failures.isEmpty()) {
+                        refreshPairingStatus()
+                        refreshRemoteState()
+                    } else {
+                        showPairingError("Could not disconnect every desktop. Try again.")
                     }
                 }
             }
-            .show()
+        }
     }
 
     private fun refreshPairingStatus(message: String? = null) {
         val credentials = SecretStore.loadAll(this)
         disconnectButton.visibility = if (credentials.isEmpty()) View.GONE else View.VISIBLE
-        scanButton.text = if (credentials.isEmpty()) "Scan pairing code" else "Pair another desktop"
+        scanButton.text = if (credentials.isEmpty()) "Pair desktop" else "Pair another desktop"
         scanButton.isEnabled = true
-        pairingStatus.text = message ?: if (credentials.isEmpty()) {
-            "Not paired yet. On desktop, open Settings, then Agents and Mobile notifications, and scan its QR code."
-        } else if (credentials.size == 1) {
-            "Connected as ${credentials.single().deviceName}. Full encrypted responses stay inside this app."
-        } else {
-            "Connected to ${credentials.size} desktops as ${credentials.last().deviceName}. Full encrypted responses stay inside this app."
+        disconnectButton.text = if (credentials.size > 1) "Disconnect all" else "Disconnect"
+        pairingStatus.text = message ?: when (credentials.size) {
+            0 -> "Scan the QR code in the desktop's Settings, under Mobile notifications."
+            1 -> "Paired as ${credentials.single().deviceName}"
+            else -> "${credentials.size} desktops, paired as ${credentials.last().deviceName}"
         }
         refreshConnectionHealth()
     }
@@ -1486,48 +1514,52 @@ class MainActivity : AppCompatActivity() {
             credentials.isEmpty() -> {
                 headerConnectionStatus.text = "Not paired"
                 connectionHealth.text = "No desktop connected"
-                connectionLastSync.text = "Pair a desktop to start encrypted sync."
+                connectionLastSync.text = ""
                 color = R.color.duckweed_text_faint
             }
             !hasNetwork() -> {
                 headerConnectionStatus.text = "No network"
                 connectionHealth.text = "Phone is offline"
-                connectionLastSync.text = "Reconnect to Wi-Fi or mobile data. Your drafts are saved."
+                connectionLastSync.text = "Your drafts are saved."
                 color = R.color.duckweed_attention
             }
             refreshRequestedAt > 0 -> {
                 headerConnectionStatus.text = "Syncing"
-                connectionHealth.text = "Syncing with desktop..."
-                connectionLastSync.text = "Your saved conversations remain available."
+                connectionHealth.text = "Syncing"
+                connectionLastSync.text = ""
                 color = R.color.duckweed_text_dim
             }
             freshPairings.isNotEmpty() -> {
-                headerConnectionStatus.text = "Online"
+                headerConnectionStatus.text = ""
                 connectionHealth.text = if (credentials.size == 1) {
                     "Desktop online"
                 } else {
                     "${freshPairings.size} of ${credentials.size} desktops online"
                 }
                 connectionLastSync.text = latest?.let {
-                    "Last synced ${DateUtils.getRelativeTimeSpanString(it, now, DateUtils.SECOND_IN_MILLIS)}"
+                    "Synced ${DateUtils.getRelativeTimeSpanString(it, now, DateUtils.SECOND_IN_MILLIS)}"
                 }.orEmpty()
                 color = R.color.duckweed_accent
             }
             latest != null -> {
                 headerConnectionStatus.text = "Offline"
-                connectionHealth.text = "Desktop may be offline"
+                connectionHealth.text = "Desktop offline"
                 connectionLastSync.text =
-                    "Last synced ${DateUtils.getRelativeTimeSpanString(latest, now, DateUtils.SECOND_IN_MILLIS)}"
+                    "Synced ${DateUtils.getRelativeTimeSpanString(latest, now, DateUtils.SECOND_IN_MILLIS)}"
                 color = R.color.duckweed_error
             }
             else -> {
                 headerConnectionStatus.text = "Waiting"
-                connectionHealth.text = "Waiting for the first desktop sync"
-                connectionLastSync.text = "Keep Duckweed open on desktop, then retry."
+                connectionHealth.text = "Waiting for desktop"
+                connectionLastSync.text = "Keep Duckweed open there."
                 color = R.color.duckweed_attention
             }
         }
         connectionDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, color))
+        // Online is the normal state, so the dot alone says it.
+        headerConnectionStatus.visibility = if (headerConnectionStatus.text.isEmpty()) View.GONE else View.VISIBLE
+        connectionLastSync.visibility = if (connectionLastSync.text.isEmpty()) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.connection_area).contentDescription = "${connectionHealth.text}. Tap to sync."
         retryConnectionButton.visibility = if (credentials.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -1579,7 +1611,7 @@ class MainActivity : AppCompatActivity() {
                         refreshPrompts()
                         applyRemoteState(snapshots, messages, unreadKeys)
                     }.onFailure {
-                        connectionHealth.text = "Could not load encrypted mobile state."
+                        connectionHealth.text = "Could not load saved threads."
                     }
                 }
                 if (remoteStateReloadPending && !isFinishing && !isDestroyed) {
@@ -1705,6 +1737,7 @@ class MainActivity : AppCompatActivity() {
         val fresh = errors.filterKeys { it.second !in seen }
         if (fresh.isEmpty()) return
         preferences.edit().putStringSet("reported-refusals", errors.keys.mapTo(mutableSetOf()) { it.second }).apply()
+        historySheet?.close()
         showNotice(fresh.values.distinct().joinToString("\n"), 7_000L)
     }
 
@@ -1742,6 +1775,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val ordered = rows.sortedByDescending { it.project.pinned }
+        projectRows = ordered
         val visibleRows = ordered.filter { WorkspaceFilter.project(it, projectQuery) }
         projectAdapter.submit(visibleRows)
         projectsEmpty.visibility = if (visibleRows.isEmpty()) View.VISIBLE else View.GONE
@@ -1793,16 +1827,24 @@ class MainActivity : AppCompatActivity() {
     private fun bindProject(row: ProjectRow, unread: Set<Pair<String, String>>) {
         val project = row.project
         terminalAdapter.submit(row, unread)
-        findViewById<TextView>(R.id.project_detail_title).text = project.name
-        findViewById<TextView>(R.id.project_detail_meta).text = when {
-            project.available == false -> "Folder unavailable"
-            !row.desktopOnline -> "Desktop offline"
-            else -> listOfNotNull(threadCount(project.terminals.size), project.branch).joinToString(" \u00b7 ")
+        findViewById<TextView>(R.id.project_detail_title).apply {
+            text = project.name
+            setGlyphs(glyph(MobileTabColorStyle.icon(project.icon), 17).apply {
+                setTint(MobileTabColorStyle.parse(project.color) ?: ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent))
+            })
+        }
+        findViewById<TextView>(R.id.project_detail_meta).apply {
+            text = when {
+                project.available == false -> "Folder unavailable"
+                !row.desktopOnline -> "Offline"
+                else -> project.branch.orEmpty()
+            }
+            visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         }
         findViewById<TextView>(R.id.project_path).text = project.path
         findViewById<View>(R.id.project_new_terminal).apply {
             isEnabled = project.available != false && row.desktopOnline
-            alpha = if (isEnabled) 1f else .5f
+            alpha = if (isEnabled) 1f else .38f
         }
     }
 
@@ -2078,15 +2120,15 @@ class MainActivity : AppCompatActivity() {
             findViewById<TextView>(R.id.conversation_status).text = legacy.project
             conversationAdapter.submit(listOf(ConversationTimelineItem.Message(legacy)))
             conversationExperience.visibility = View.GONE
-            findViewById<View>(R.id.conversation_controls).visibility = View.GONE
+            findViewById<View>(R.id.conversation_more).visibility = View.GONE
             conversationList.visibility = View.VISIBLE
             conversationTerminal.visibility = View.GONE
             conversationCommandsScroll.visibility = View.GONE
             conversationPlan.visibility = View.GONE
             conversationApproval.visibility = View.GONE
             conversationComposer.visibility = View.GONE
-            conversationUnavailable.text =
-                "Replying requires the current desktop version and an open terminal."
+            conversationUnavailable.text = "This thread is no longer open."
+            conversationUnavailable.setOnClickListener(null)
             conversationUnavailable.visibility = View.VISIBLE
             return
         }
@@ -2125,7 +2167,7 @@ class MainActivity : AppCompatActivity() {
             val standalone = terminalMode || (target.terminal.experience != null && !experienceUnavailable)
             visibility = if (standalone && failed != null) View.VISIBLE else View.GONE
             if (failed != null) {
-                text = "Retry message   " + (failed.deliveryError ?: "Message not sent.")
+                text = (failed.deliveryError ?: "Message not sent.") + " Tap to retry."
                 setOnClickListener { retryConversationMessage(failed) }
             } else setOnClickListener(null)
         }
@@ -2153,28 +2195,7 @@ class MainActivity : AppCompatActivity() {
         val desktopOnline = isDesktopOnline(target.pairId)
         val threadTitle = target.terminal.title.takeIf { it.isNotBlank() && it != target.terminal.agent && it != "Terminal" }
         findViewById<TextView>(R.id.conversation_title).text = threadTitle ?: target.projectName
-        findViewById<TextView>(R.id.conversation_status).text = buildList {
-            if (threadTitle != null && target.projectName != threadTitle) add(target.projectName)
-            add(target.terminal.agent ?: target.terminal.shell)
-            target.terminal.model?.let { add(it) }
-            if (terminalMode && target.terminal.terminalColumns != null && target.terminal.terminalRows != null) {
-                add("${target.terminal.terminalColumns}×${target.terminal.terminalRows}")
-            }
-            add(
-                when {
-                    !desktopOnline -> "Desktop offline"
-                    pendingDecision(target) != null -> "Updating desktop"
-                    target.terminal.status == "starting" -> "Opening agent"
-                    thinking -> "Thinking"
-                    target.terminal.status == "working" -> "Running"
-                    target.terminal.status == "waiting" -> "Needs attention"
-                    target.terminal.status == "error" -> "Error"
-                    target.terminal.status == "exited" -> "Closed"
-                    WorkspaceFilter.backgroundWait(target.terminal) -> "Background work"
-                    else -> "Ready"
-                },
-            )
-        }.joinToString("  •  ")
+        bindConversationStatus(target, threadTitle, desktopOnline, thinking)
         val shouldScrollToBottom = conversationShouldStickToBottom
         val timeline = ConversationTimelinePolicy.build(
             messages = messages,
@@ -2230,8 +2251,8 @@ class MainActivity : AppCompatActivity() {
             val schedule = target.terminal.scheduled?.let { runCatching { JSONObject(it) }.getOrNull() }
             visibility = if (schedule == null) View.GONE else View.VISIBLE
             text = schedule?.let {
-                if (it.has("at")) "Scheduled for ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it.optLong("at")))}"
-                else "Scheduled after ${it.optString("targetLabel") }"
+                if (it.has("at")) "${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it.optLong("at")))}"
+                else "After ${it.optString("targetLabel")}"
             }.orEmpty()
             setOnClickListener { showConversationActions() }
         }
@@ -2256,6 +2277,33 @@ class MainActivity : AppCompatActivity() {
                     awaitWorkspaceConfirmation = !terminalMode,
                 )
             }
+    }
+
+    /** The project in its own color, then a state only when it is not simply ready. */
+    private fun bindConversationStatus(target: ConversationTarget, title: String?, online: Boolean, thinking: Boolean) {
+        val (state, color) = when {
+            !online -> "Offline" to R.color.duckweed_text_faint
+            pendingDecision(target) != null -> "Updating" to R.color.duckweed_text_faint
+            target.terminal.status == "starting" -> "Opening" to R.color.duckweed_text_faint
+            thinking -> "Thinking" to R.color.duckweed_accent
+            target.terminal.status == "working" -> "Running" to R.color.duckweed_accent
+            target.terminal.status == "waiting" -> "Needs you" to R.color.duckweed_attention
+            target.terminal.status == "error" -> "Error" to R.color.duckweed_error
+            target.terminal.status == "exited" -> "Closed" to R.color.duckweed_text_faint
+            else -> "" to R.color.duckweed_text_faint
+        }
+        val text = SpannableStringBuilder()
+        fun add(value: String, tint: Int) {
+            if (text.isNotEmpty()) text.append("  \u00b7  ")
+            val start = text.length
+            text.append(value).setSpan(ForegroundColorSpan(tint), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        if (title != null && target.projectName != title) {
+            add(target.projectName, MobileTabColorStyle.parse(target.projectColor)
+                ?: ContextCompat.getColor(this, R.color.duckweed_text_dim))
+        } else add(target.terminal.agent ?: target.terminal.shell, ContextCompat.getColor(this, R.color.duckweed_text_faint))
+        if (state.isNotEmpty()) add(state, ContextCompat.getColor(this, color))
+        findViewById<TextView>(R.id.conversation_status).text = text
     }
 
     private fun experienceImagesJson(attachments: List<MobileImageAttachment>): JSONArray = JSONArray().apply {
@@ -2411,8 +2459,6 @@ class MainActivity : AppCompatActivity() {
                     }
                     textSize = 10f
                     setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent))
-                    setBackgroundResource(R.drawable.chip_accent)
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
                 })
             }
             card.addView(header)
@@ -2638,7 +2684,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderTerminalOutput(output: String?) {
-        val rendered = output?.takeIf { it.isNotBlank() } ?: "Waiting for terminal output..."
+        val rendered = output?.takeIf { it.isNotBlank() } ?: "Waiting for output"
         if (conversationTerminal.text.toString() == rendered) return
         val followOutput = terminalShouldStickToBottom
         val horizontal = conversationTerminal.scrollX
@@ -2685,7 +2731,7 @@ class MainActivity : AppCompatActivity() {
         questionSendButton = null
         questionSubmitting = false
         approvalTitle.text = if (permission.kind == "question") {
-            if (permission.questions.size == 1) "A question for you" else "Questions for you"
+            if (permission.questions.size == 1) "Question" else "Questions"
         } else {
             permission.title
         }
@@ -2703,19 +2749,8 @@ class MainActivity : AppCompatActivity() {
         }
         permission.options.forEach { option ->
             val affirmative = option.kind == "allow" || option.kind == "allow-always"
-            val button = Button(this).apply {
-                text = option.label
-                setAllCaps(false)
-                textSize = 13f
-                setBackgroundResource(
-                    if (affirmative) R.drawable.button_primary else R.drawable.button_secondary,
-                )
-                setTextColor(
-                    ContextCompat.getColor(
-                        this@MainActivity,
-                        if (affirmative) R.color.duckweed_accent_ink else R.color.duckweed_text_dim,
-                    ),
-                )
+            val button = MobileSheet.styledButton(this, option.label,
+                if (affirmative) MobileSheet.Kind.PRIMARY else MobileSheet.Kind.SECONDARY).apply {
                 setOnClickListener { view ->
                     view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                     sendApproval(target, permission, option)
@@ -2774,10 +2809,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (question.header.isNotBlank()) {
                 block.addView(TextView(this).apply {
-                    text = question.header.uppercase()
-                    textSize = 10f
-                    letterSpacing = 0.08f
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent))
+                    text = question.header
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_faint))
                 })
             }
             block.addView(TextView(this).apply {
@@ -2798,18 +2832,21 @@ class MainActivity : AppCompatActivity() {
             question.options.forEach { option ->
                 val choice = if (question.multiSelect) CheckBox(this) else RadioButton(this)
                 choice.apply {
-                    text = if (option.description.isBlank()) {
-                        option.label
-                    } else {
-                        "${option.label}\n${option.description}"
+                    text = SpannableStringBuilder(option.label).apply {
+                        if (option.description.isBlank()) return@apply
+                        val start = append("\n").length
+                        append(option.description)
+                        setSpan(ForegroundColorSpan(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_faint)),
+                            start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(RelativeSizeSpan(0.9f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                    textSize = 12f
-                    minHeight = dp(48)
-                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_dim))
-                    buttonTintList = ColorStateList.valueOf(
-                        ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent),
-                    )
-                    setPadding(dp(4), 0, dp(4), 0)
+                    textSize = 14f
+                    minHeight = dp(44)
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text))
+                    // The outline carries the selection, as on the desktop.
+                    buttonDrawable = null
+                    setBackgroundResource(R.drawable.question_option)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
                     setOnCheckedChangeListener { _, checked ->
                         val selected = questionSelections.getOrPut(question.id) { mutableSetOf() }
                         if (checked) {
@@ -2827,7 +2864,7 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ),
+                    ).apply { topMargin = dp(6) },
                 )
                 if (!option.preview.isNullOrBlank()) {
                     val preview = TextView(this).apply {
@@ -2845,7 +2882,7 @@ class MainActivity : AppCompatActivity() {
                         text = "Show preview"
                         textSize = 11f
                         setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent))
-                        setPadding(dp(36), dp(5), dp(4), dp(5))
+                        setPadding(dp(12), dp(8), dp(12), dp(8))
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
@@ -2859,7 +2896,7 @@ class MainActivity : AppCompatActivity() {
                     choices.addView(preview, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginStart = dp(32); marginEnd = dp(4) })
+                    ))
                 }
             }
             block.addView(choices, LinearLayout.LayoutParams(
@@ -2867,24 +2904,16 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(7) })
 
-            block.addView(TextView(this).apply {
-                text = "Add a note or write your own answer"
-                textSize = 11f
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_faint))
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) })
             val note = EditText(this).apply {
-                hint = "Optional note or your own answer"
-                minHeight = dp(48)
+                hint = "Note or your own answer"
+                minHeight = dp(44)
                 maxLines = 4
                 filters = arrayOf(InputFilter.LengthFilter(4_000))
-                textSize = 12f
+                textSize = 14f
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text))
                 setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_faint))
-                setBackgroundResource(R.drawable.composer_background)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setBackgroundResource(R.drawable.diff_surface)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -2898,7 +2927,7 @@ class MainActivity : AppCompatActivity() {
             block.addView(note, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(5) })
+            ).apply { topMargin = dp(6) })
             approvalActions.addView(block)
         }
 
@@ -2906,27 +2935,17 @@ class MainActivity : AppCompatActivity() {
             gravity = android.view.Gravity.END
             orientation = LinearLayout.HORIZONTAL
         }
-        val skip = Button(this).apply {
-            text = "Skip"
-            setAllCaps(false)
-            textSize = 12f
-            setBackgroundResource(R.drawable.button_secondary)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_dim))
+        val skip = MobileSheet.styledButton(this, "Skip", MobileSheet.Kind.SECONDARY).apply {
             setOnClickListener { view ->
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 sendQuestionAnswers(target, permission, emptyList())
             }
         }
         questionControls += skip
-        actions.addView(skip, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+        actions.addView(skip, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             marginEnd = dp(8)
         })
-        val send = Button(this).apply {
-            text = "Send answer"
-            setAllCaps(false)
-            textSize = 12f
-            setBackgroundResource(R.drawable.button_primary)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent_ink))
+        val send = MobileSheet.styledButton(this, "Send", MobileSheet.Kind.PRIMARY).apply {
             setOnClickListener { view ->
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 sendQuestionAnswers(target, permission, collectQuestionAnswers(permission))
@@ -2934,11 +2953,11 @@ class MainActivity : AppCompatActivity() {
         }
         questionSendButton = send
         questionControls += send
-        actions.addView(send, LinearLayout.LayoutParams(0, dp(46), 1.35f))
+        actions.addView(send, LinearLayout.LayoutParams(0, dp(44), 1f))
         approvalActions.addView(actions, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(14) })
+        ).apply { topMargin = dp(10) })
         setQuestionControlsEnabled(isDesktopOnline(target.pairId))
         updateQuestionSubmitState(permission, target)
     }
@@ -2997,18 +3016,17 @@ class MainActivity : AppCompatActivity() {
         conversationAttach.visibility =
             if (canCompose && target.terminal.mode == "conversation") View.VISIBLE else View.GONE
         findViewById<View>(R.id.conversation_command_button).visibility = conversationAttach.visibility
-        conversationInput.hint = if (draftLoading) {
-            "Loading draft..."
-        } else if (target.terminal.mode == "terminal") {
-            "Send input to terminal"
-        } else {
-            "Message this agent"
+        layoutComposer(oneLine = target.terminal.mode == "terminal")
+        conversationInput.hint = when {
+            draftLoading -> "Loading draft"
+            target.terminal.mode == "terminal" -> "Send input"
+            else -> "Message ${target.terminal.agent ?: "this agent"}"
         }
         conversationUnavailable.text = when {
             waitingForDecision -> ""
-            !paired -> "Pair this desktop again before sending messages."
-            !open -> "This terminal is closed and cannot receive messages."
-            !online -> "Offline. Your draft is saved. Tap here to retry sync."
+            !paired -> "Pair this desktop again to reply."
+            !open -> "This thread is closed."
+            !online -> "Offline. Draft saved."
             else -> ""
         }
         conversationUnavailable.setOnClickListener {
@@ -3029,11 +3047,21 @@ class MainActivity : AppCompatActivity() {
         updateComposerActions()
     }
 
+    /** A terminal takes one line. An agent keeps its controls under the message, like the desktop. */
+    private fun layoutComposer(oneLine: Boolean) {
+        val body = findViewById<LinearLayout>(R.id.conversation_composer_body)
+        val orientation = if (oneLine) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (body.orientation == orientation) return
+        body.orientation = orientation
+        conversationInput.layoutParams = LinearLayout.LayoutParams(
+            if (oneLine) 0 else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, if (oneLine) 1f else 0f)
+        findViewById<View>(R.id.conversation_composer_footer).layoutParams = LinearLayout.LayoutParams(
+            if (oneLine) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
     private fun showDesktopOffline() {
-        val message = "This desktop instance is offline and cannot receive messages."
-        conversationUnavailable.text = message
-        conversationUnavailable.visibility = View.VISIBLE
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        showNotice("Desktop offline")
         updateComposerActions()
     }
 
@@ -3058,13 +3086,19 @@ class MainActivity : AppCompatActivity() {
         if (conversationDetail.visibility == View.VISIBLE) refreshConversation()
     }
 
-    private fun showPendingNotice() = showNotice("Please wait. The desktop is still updating.", 2_800L)
+    private fun showPendingNotice() = showNotice("The desktop is still updating.")
 
-    private fun showNotice(message: String, duration: Long) {
-        if (!::pendingNotice.isInitialized) return
+    /** The phone's one transient message. It floats above the composer instead of covering it. */
+    private fun showNotice(message: String, duration: Long = 3_600L) {
+        if (!::pendingNotice.isInitialized || isFinishing || isDestroyed) return
+        val composing = conversationDetail.visibility == View.VISIBLE && conversationComposer.visibility == View.VISIBLE
+        (pendingNotice.layoutParams as ViewGroup.MarginLayoutParams).let { params ->
+            params.bottomMargin = dp(12) + if (composing) conversationComposer.height + dp(8) else 0
+            pendingNotice.layoutParams = params
+        }
         pendingNotice.removeCallbacks(hidePendingNotice)
         pendingNotice.animate().cancel()
-        pendingNotice.maxLines = if (duration > 3_000L) 6 else 2
+        pendingNotice.maxLines = 6
         pendingNotice.text = message
         pendingNotice.visibility = View.VISIBLE
         pendingNotice.alpha = 0f
@@ -3110,7 +3144,7 @@ class MainActivity : AppCompatActivity() {
         for (index in 0 until approvalActions.childCount) {
             approvalActions.getChildAt(index).isEnabled = false
         }
-        findViewById<TextView>(R.id.conversation_status).text = "Sending approval securely..."
+        findViewById<TextView>(R.id.conversation_status).text = "Sending"
         executor.execute {
             runCatching {
                 RelayClient.sendApproval(
@@ -3123,7 +3157,7 @@ class MainActivity : AppCompatActivity() {
             }.onSuccess {
                 runOnUiThread {
                     findViewById<TextView>(R.id.conversation_status).text =
-                        "Decision sent. Waiting for desktop..."
+                        "Sent"
                     requestRemoteRefresh(showSpinner = false)
                     scheduleFastSyncBurst()
                 }
@@ -3165,7 +3199,7 @@ class MainActivity : AppCompatActivity() {
         beginPendingAction(action)
         setQuestionControlsEnabled(false)
         questionSendButton?.isEnabled = false
-        findViewById<TextView>(R.id.conversation_status).text = "Sending answer securely..."
+        findViewById<TextView>(R.id.conversation_status).text = "Sending"
         executor.execute {
             runCatching {
                 RelayClient.sendQuestionAnswers(
@@ -3178,11 +3212,7 @@ class MainActivity : AppCompatActivity() {
             }.onSuccess {
                 runOnUiThread {
                     findViewById<TextView>(R.id.conversation_status).text =
-                        if (answers.isEmpty()) {
-                            "Question skipped. Waiting for desktop..."
-                        } else {
-                            "Answer sent. Waiting for desktop..."
-                        }
+                        if (answers.isEmpty()) "Skipped" else "Sent"
                     requestRemoteRefresh(showSpinner = false)
                     scheduleFastSyncBurst()
                 }
@@ -3202,9 +3232,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAgentControls(target: ConversationTarget) {
         val visible = target.terminal.mode == "conversation"
-        findViewById<View>(R.id.conversation_controls).visibility = if (visible && !agentMapShown()) View.VISIBLE else View.GONE
-        if (!visible) return
         val online = isDesktopOnline(target.pairId) && target.terminal.status != "exited"
+        findViewById<View>(R.id.conversation_more).apply {
+            visibility = if (agentMapShown()) View.GONE else View.VISIBLE
+            isEnabled = online || hasAgentMap(target)
+            alpha = if (isEnabled) 1f else 0.38f
+        }
+        findViewById<View>(R.id.conversation_controls).visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) return
         fun choice(kind: String, fallback: String) {
             val options = target.terminal.commands.firstOrNull { it.name == "/$kind" }?.options.orEmpty()
             findViewById<Button>(if (kind == "model") R.id.conversation_model else R.id.conversation_effort).apply {
@@ -3213,140 +3248,182 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = "Choose $kind. Current selection: $text"
                 isEnabled = online && options.isNotEmpty()
                 alpha = if (isEnabled) 1f else 0.5f
+                setGlyphs(
+                    start = if (kind == "model") Glyphs.agent(target.terminal)?.let { glyph(it, 15) } else null,
+                    end = if (options.isEmpty()) null else glyph(R.drawable.ic_chevron, 11, R.color.duckweed_text_faint),
+                )
             }
         }
         choice("model", "Model")
         choice("effort", "Effort")
-        findViewById<View>(R.id.conversation_stop).apply {
-            visibility = if (target.terminal.isWorking) View.VISIBLE else View.GONE
-            isEnabled = online
-        }
-        findViewById<View>(R.id.conversation_more).isEnabled = online || hasAgentMap(target)
+        conversationStop.isEnabled = online
     }
 
     private fun showAgentChoice(kind: String) {
         val target = selectedTarget ?: return
         val options = target.terminal.commands.firstOrNull { it.name == "/$kind" }?.options.orEmpty()
         if (options.isEmpty()) { requestRemoteRefresh(); return }
-        dismissKeyboard()
-        AlertDialog.Builder(this).setTitle(if (kind == "model") "Choose model" else "Thinking effort")
-            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), options.indexOfFirst { it.current }) { dialog, index ->
-                sendAgentControl(kind, value = options[index].value)
-                dialog.dismiss()
-            }.setNegativeButton("Cancel", null).show()
+        val name = if (kind == "model") "Model" else "Effort"
+        sheet(name) {
+            caption(name)
+            items(options.map { option ->
+                // Efforts all carry the same description, so it would only repeat.
+                val detail = option.description.takeIf { kind == "model" && it != option.label }
+                MobileSheet.Item(option.label, detail = detail, current = option.current, mono = true) {
+                    if (!option.current) sendAgentControl(kind, value = option.value, quiet = true)
+                }
+            })
+        }
     }
 
-    private fun showConversationActions(mapOnly: Boolean = false) {
+    private fun failedMessage(target: ConversationTarget) = (outgoingMessages.values + conversationHistory).lastOrNull {
+        it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed"
+    }
+
+    private fun showConversationActions() {
         val target = selectedTarget ?: return
-        dismissKeyboard()
-        val actions = buildList {
-            if (hasAgentMap(target)) add("Agent map" to "agent_map")
-            if (mapOnly) return@buildList
-            if (WorkspaceFilter.canSettle(target)) add("Settle" to "settle")
-            if (WorkspaceFilter.canMarkUnread(target)) add("Mark as unread" to "mark_unread")
-            if (outgoingMessages.values.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" } ||
-                conversationHistory.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" }) add("Retry failed message" to "retry_message")
-            add("Schedule message" to "schedule")
-            val provider = target.terminal.experienceAgent
-            if (provider != "cursor") add("Conversation history" to "history")
-            if (target.terminal.scheduled != null) add("Cancel scheduled message" to "cancel_schedule")
-            add("New conversation" to "new_chat")
-            add("Close thread" to "close")
+        // Everything but the map changes the desktop thread, so it needs the desktop.
+        val live = isDesktopOnline(target.pairId) && target.terminal.status != "exited"
+        val agent = target.terminal.mode == "conversation"
+        val map = MobileSheet.Item("Agent map", R.drawable.ic_network) { conversationExperience.openAgentMap() }
+            .takeIf { hasAgentMap(target) }
+        if (!live) {
+            if (map != null) sheet("Thread") { items(listOf(map)) } else showDesktopOffline()
+            return
         }
-        AlertDialog.Builder(this).setTitle("Thread")
-            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
-                when (val action = actions[index].second) {
-                    "retry_message" -> (outgoingMessages.values + conversationHistory).lastOrNull {
-                        it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed"
-                    }?.let(::retryConversationMessage)
-                    "agent_map" -> conversationExperience.openAgentMap()
-                    "schedule" -> showScheduleMessage()
-                    "settle" -> settleThread(target)
-                    "mark_unread" -> markThreadUnread(target)
-                    "close" -> requestCloseTerminal(target)
-                    "history" -> {
-                        historyRequestedFor = null
-                        sendAgentControl("history")
-                        Toast.makeText(this, "Loading desktop conversations...", Toast.LENGTH_SHORT).show()
-                    }
-                    "new_chat" -> {
-                        if (target.terminal.status != "idle") {
-                            Toast.makeText(this, "Stop the current turn before opening a new conversation.", Toast.LENGTH_LONG).show()
-                        } else AlertDialog.Builder(this).setTitle("Start a new conversation?")
-                            .setMessage("This also starts a new conversation in the desktop thread. The current conversation stays in history.")
-                            .setNegativeButton("Cancel", null).setPositiveButton("New conversation") { _, _ -> sendAgentControl("new_chat") }.show()
-                    }
-                    else -> sendAgentControl(action)
+        val work = listOfNotNull(
+            map,
+            // The composer hides during a question, and its stop button with it.
+            MobileSheet.Item("Stop", R.drawable.ic_stop) { sendAgentControl("interrupt", quiet = true) }
+                .takeIf { agent && target.terminal.isWorking },
+            failedMessage(target)?.let { failed ->
+                MobileSheet.Item("Retry message", R.drawable.ic_send) { retryConversationMessage(failed) }
+            },
+            MobileSheet.Item("Schedule message", R.drawable.ic_clock) { showScheduleMessage() }.takeIf { agent },
+            MobileSheet.Item("Cancel schedule", R.drawable.ic_clock) { sendAgentControl("cancel_schedule") }
+                .takeIf { agent && target.terminal.scheduled != null },
+            MobileSheet.Item("New conversation", R.drawable.ic_new) { confirmNewConversation(target) }.takeIf { agent },
+            MobileSheet.Item("History", R.drawable.ic_history) { requestAgentHistory() }
+                .takeIf { agent && target.terminal.experienceAgent != "cursor" },
+        )
+        sheet("Thread") {
+            items(work + (if (work.isEmpty()) emptyList() else listOf(null)) + inboxItems(target) + closeItem(target))
+        }
+    }
+
+    /** The Inbox actions of the desktop sidebar, for the thread menu and a long press. */
+    private fun inboxItems(target: ConversationTarget) = listOfNotNull(
+        MobileSheet.Item("Settle", R.drawable.ic_check) { settleThread(target) }.takeIf { WorkspaceFilter.canSettle(target) },
+        MobileSheet.Item("Mark as unread", R.drawable.ic_unread) { markThreadUnread(target) }
+            .takeIf { WorkspaceFilter.canMarkUnread(target) },
+    )
+
+    private fun closeItem(target: ConversationTarget) =
+        MobileSheet.Item("Close thread", R.drawable.ic_close, danger = true) { requestCloseTerminal(target) }
+
+    private fun confirmNewConversation(target: ConversationTarget) {
+        if (target.terminal.status != "idle") {
+            showNotice("Stop the current turn first.")
+            return
+        }
+        confirm("New conversation?", "The current one stays in history.", "Start") { sendAgentControl("new_chat", quiet = true) }
+    }
+
+    /** Open the list at once and fill it when the desktop answers. */
+    private fun requestAgentHistory() {
+        historyRequestedFor = null
+        val target = selectedTarget ?: return
+        if (!isDesktopOnline(target.pairId)) { showDesktopOffline(); return }
+        historySheet = sheet("History") {
+            art()
+            centered("Reading past conversations")
+            onClosed {
+                if (historySheet === this) {
+                    historySheet = null
+                    historyRequestedFor = null
                 }
-            }.setNegativeButton("Cancel", null).show()
+            }
+        }
+        sendAgentControl("history", quiet = true)
     }
 
     private fun showAgentHistory(target: ConversationTarget) {
         if (target.terminal.historyError != null) {
-            AlertDialog.Builder(this).setTitle("Conversation history").setMessage(target.terminal.historyError)
-                .setPositiveButton("Retry") { _, _ -> historyRequestedFor = null; sendAgentControl("history") }
-                .setNegativeButton("Close", null).show()
+            sheet("History") {
+                heading("History")
+                message(target.terminal.historyError)
+                button("Retry") { requestAgentHistory() }
+            }
             return
         }
         val json = JSONArray(target.terminal.history ?: "[]")
         val rows = (0 until json.length()).map { json.getJSONObject(it) }
-        if (rows.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("Conversation history").setMessage("No saved conversations for this agent in this folder.")
-                .setPositiveButton("Close", null).show()
-            return
-        }
-        AlertDialog.Builder(this).setTitle("Conversation history")
-            .setItems(rows.map { row ->
-                val title = row.optString("title").ifBlank { "Untitled conversation" }
+        sheet("History") {
+            if (rows.isEmpty()) {
+                art()
+                centered("No past conversations in this folder.")
+                return@sheet
+            }
+            caption("History")
+            items(rows.map { row ->
                 val at = row.optLong("updatedAt")
-                if (at > 0) "$title\n${DateUtils.getRelativeTimeSpanString(at)}" else title
-            }.toTypedArray()) { _, index ->
-                if (target.terminal.status != "idle") {
-                    Toast.makeText(this, "Stop the current turn before resuming a conversation.", Toast.LENGTH_LONG).show()
-                } else AlertDialog.Builder(this).setTitle("Resume conversation?")
-                    .setMessage("Open this conversation in the desktop thread and on this phone?")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Resume") { _, _ ->
-                        sendAgentControl("resume", value = rows[index].getString("id"))
-                    }.show()
-            }.setNegativeButton("Close", null).show()
+                MobileSheet.Item(
+                    row.optString("title").ifBlank { "Untitled" },
+                    meta = if (at > 0) shortAge(at) else null,
+                ) {
+                    if (target.terminal.status != "idle") showNotice("Stop the current turn first.")
+                    else confirm("Resume conversation?", "It opens on the desktop and here.", "Resume") {
+                        sendAgentControl("resume", value = row.getString("id"), quiet = true)
+                    }
+                }
+            })
+        }
     }
 
     private fun showScheduleMessage() {
         if (draftLoading) return
         if (conversationInput.text.isBlank() && selectedDraftAttachment == null) {
-            conversationInput.requestFocus()
-            Toast.makeText(this, "Write a message before scheduling it.", Toast.LENGTH_SHORT).show()
+            showNotice("Write the message first.")
             return
         }
-        val choices = arrayOf("In 5 minutes", "In 15 minutes", "In 30 minutes", "Choose date and time", "When another agent finishes")
-        AlertDialog.Builder(this).setTitle("Schedule message").setItems(choices) { _, index ->
-            if (index < 3) {
-                val minutes = listOf(5, 15, 30)[index]
-                sendAgentControl("schedule", scheduledAt = System.currentTimeMillis() + minutes * 60_000L)
-            } else if (index == 3) {
-                val time = Calendar.getInstance()
-                DatePickerDialog(this, { _, year, month, day ->
-                    time.set(year, month, day)
-                    TimePickerDialog(this, { _, hour, minute ->
-                        time.set(Calendar.HOUR_OF_DAY, hour); time.set(Calendar.MINUTE, minute); time.set(Calendar.SECOND, 0)
-                        if (time.timeInMillis <= System.currentTimeMillis()) Toast.makeText(this, "Choose a future time.", Toast.LENGTH_SHORT).show()
-                        else sendAgentControl("schedule", scheduledAt = time.timeInMillis)
-                    }, time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), android.text.format.DateFormat.is24HourFormat(this)).show()
-                }, time.get(Calendar.YEAR), time.get(Calendar.MONTH), time.get(Calendar.DAY_OF_MONTH)).apply {
-                    datePicker.minDate = System.currentTimeMillis()
-                    datePicker.maxDate = System.currentTimeMillis() + 30 * 86_400_000L
-                }.show()
-            } else {
-                val target = selectedTarget ?: return@setItems
-                val candidates = cachedSnapshots.firstOrNull { it.pairId == target.pairId }?.projects.orEmpty()
-                    .flatMap { project -> project.terminals.filter { it.id != target.terminal.id && it.isWorking }.map { project.name to it } }
-                if (candidates.isEmpty()) Toast.makeText(this, "No other agents are working on this desktop.", Toast.LENGTH_LONG).show()
-                else AlertDialog.Builder(this).setTitle("Send when agent finishes")
-                    .setItems(candidates.map { "${it.first} ? ${it.second.agent ?: it.second.title}" }.toTypedArray()) { _, selected ->
-                        sendAgentControl("schedule", targetTerminalId = candidates[selected].second.id)
-                    }.setNegativeButton("Cancel", null).show()
+        val target = selectedTarget ?: return
+        val agents = cachedSnapshots.firstOrNull { it.pairId == target.pairId }?.projects.orEmpty().flatMap { project ->
+            project.terminals.filter { it.id != target.terminal.id && it.isWorking }.map { project.name to it }
+        }
+        sheet("Schedule message") {
+            caption("Send in")
+            items(listOf(5, 15, 30).map { minutes ->
+                MobileSheet.Item("$minutes minutes", R.drawable.ic_clock) {
+                    sendAgentControl("schedule", scheduledAt = System.currentTimeMillis() + minutes * 60_000L)
+                }
+            } + MobileSheet.Item("Pick a time", R.drawable.ic_plus) { pickScheduleTime() })
+            if (agents.isNotEmpty()) {
+                items(listOf(null))
+                caption("When this agent finishes")
+                items(agents.map { (project, terminal) ->
+                    val mark = Glyphs.agent(terminal)
+                    MobileSheet.Item(terminal.title.ifBlank { terminal.agent ?: terminal.shell },
+                        mark ?: R.drawable.ic_terminal, meta = project, ownColors = mark != null) {
+                        sendAgentControl("schedule", targetTerminalId = terminal.id)
+                    }
+                })
             }
-        }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun pickScheduleTime() {
+        val time = Calendar.getInstance()
+        DatePickerDialog(this, { _, year, month, day ->
+            time.set(year, month, day)
+            TimePickerDialog(this, { _, hour, minute ->
+                time.set(Calendar.HOUR_OF_DAY, hour); time.set(Calendar.MINUTE, minute); time.set(Calendar.SECOND, 0)
+                if (time.timeInMillis <= System.currentTimeMillis()) showNotice("Choose a future time.")
+                else sendAgentControl("schedule", scheduledAt = time.timeInMillis)
+            }, time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), android.text.format.DateFormat.is24HourFormat(this)).show()
+        }, time.get(Calendar.YEAR), time.get(Calendar.MONTH), time.get(Calendar.DAY_OF_MONTH)).apply {
+            datePicker.minDate = System.currentTimeMillis()
+            datePicker.maxDate = System.currentTimeMillis() + 30 * 86_400_000L
+        }.show()
     }
 
     /** Continue the desktop's side chat from the phone. Returns false when it cannot be sent now. */
@@ -3374,18 +3451,20 @@ class MainActivity : AppCompatActivity() {
                 if (isDestroyed) return@runOnUiThread
                 result.onSuccess { command ->
                     if (rejectedCommands.containsKey(target.pairId to command.id)) return@onSuccess
-                    if (action == "history" && selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } == true) {
+                    // Closing the waiting sheet also drops the request.
+                    if (action == "history" && historySheet != null && selectedTarget?.let { it.pairId == target.pairId && it.terminal.id == target.terminal.id } == true) {
                         historyRequestedFor = Triple(target.pairId, target.terminal.id, command.id)
                         refreshConversation(reloadHistory = false)
                     }
                     if (action == "schedule") clearScheduledDraft(target, command.id, ConversationDraft(text.orEmpty(), attachment))
-                    if (!quiet) Toast.makeText(this, if (action == "schedule") "Waiting for desktop to confirm the schedule." else "Sent to desktop", Toast.LENGTH_SHORT).show()
+                    if (!quiet) showNotice(if (action == "schedule") "Scheduling" else "Sent to desktop", 2_000L)
                     requestRemoteRefresh(showSpinner = false)
                     recoverPendingRelayMessages()
                     scheduleFastSyncBurst()
                 }.onFailure { error ->
                     historyRequestedFor = null
-                    Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
+                    historySheet?.close()
+                    showNotice(error.message ?: "Could not reach the desktop.")
                 }
             }
         }
@@ -3433,48 +3512,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCreateTerminalDialog() {
-        val project = selectedProject ?: return
-        if (project.project.available == false) return
-        if (!project.desktopOnline) { showDesktopOffline(); return }
-        val choices = listOf(
-            "Terminal" to "",
-            "Claude Code" to "claude",
-            "Codex" to "codex",
-            "Antigravity" to "agy",
-            "Custom command" to null,
-        )
-        AlertDialog.Builder(this)
-            .setTitle("New thread in ${project.project.name}")
-            .setItems(choices.map { it.first }.toTypedArray()) { _, index ->
-                val command = choices[index].second
-                if (command != null) {
-                    createThread(project, command)
-                } else {
-                    val input = EditText(this).apply {
-                        hint = "Command to run on desktop"
-                        setSingleLine(true)
-                    }
-                    AlertDialog.Builder(this).setTitle("Custom command")
-                        .setView(input)
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Open") { _, _ ->
-                            val text = input.text.toString()
-                            if (text.isNotBlank()) createThread(project, text)
-                        }.show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        selectedProject?.let { showAgentPicker(it, returnToProject = true) }
     }
 
-    private fun createThread(requested: ProjectRow, command: String) {
-        val project = selectedProject ?: return
-        if (project.pairId != requested.pairId || project.project.id != requested.project.id ||
-            project.project.available == false || !isDesktopOnline(project.pairId)) {
+    private fun projectRow(target: ConversationTarget) =
+        projectRows.firstOrNull { it.pairId == target.pairId && it.project.id == target.projectId }
+
+    /** Start from the thread list: pick the project, then what to run in it. */
+    private fun showNewThread() {
+        val open = projectRows.filter { it.desktopOnline && it.project.available != false }
+        when {
+            SecretStore.loadAll(this).isEmpty() -> navigateToPage(Page.SETTINGS)
+            open.isEmpty() -> if (projectRows.isEmpty()) showNotice("Open a folder on your desktop first.") else showDesktopOffline()
+            open.size == 1 -> showAgentPicker(open.single(), returnToProject = false)
+            else -> sheet("New thread") {
+                caption("New thread in")
+                items(open.map { row ->
+                    MobileSheet.Item(row.project.name, MobileTabColorStyle.icon(row.project.icon), meta = row.project.branch,
+                        tint = MobileTabColorStyle.parse(row.project.color)
+                            ?: ContextCompat.getColor(this@MainActivity, R.color.duckweed_accent)) {
+                        showAgentPicker(row, returnToProject = false)
+                    }
+                })
+            }
+        }
+    }
+
+    private fun showAgentPicker(row: ProjectRow, returnToProject: Boolean) {
+        if (row.project.available == false) { showNotice("This folder is unavailable."); return }
+        if (!row.desktopOnline) { showDesktopOffline(); return }
+        fun agent(label: String, command: String) = MobileSheet.Item(label, Glyphs.agent(label), ownColors = true) {
+            createThread(row, command, returnToProject)
+        }
+        sheet("New thread in ${row.project.name}") {
+            caption(row.project.name)
+            items(listOf(
+                agent("Claude Code", "claude"),
+                agent("Codex", "codex"),
+                agent("Antigravity", "agy"),
+                null,
+                MobileSheet.Item("Terminal", R.drawable.ic_terminal) { createThread(row, "", returnToProject) },
+                MobileSheet.Item("Command", R.drawable.ic_commands) {
+                    sheet("Command") {
+                        caption("Run in ${row.project.name}")
+                        input("npm run dev") { createThread(row, it, returnToProject) }
+                    }
+                },
+            ))
+        }
+    }
+
+    private fun createThread(requested: ProjectRow, command: String, returnToProject: Boolean) {
+        val row = projectRows.firstOrNull { it.pairId == requested.pairId && it.project.id == requested.project.id }
+        if (row == null || row.project.available == false || !isDesktopOnline(row.pairId)) {
             showDesktopOffline()
             return
         }
-        launchThread(project.pairId, project.project, command, returnToProject = true)
+        launchThread(row.pairId, row.project, command, returnToProject)
     }
 
     /**
@@ -3484,19 +3578,19 @@ class MainActivity : AppCompatActivity() {
     private fun showQuickTerminal() {
         val online = cachedSnapshots.filter { isDesktopOnline(it.pairId) }
         when {
-            online.isEmpty() -> Toast.makeText(
-                this, "Your desktop is offline. Open Duckweed on it to start a quick terminal.", Toast.LENGTH_LONG,
-            ).show()
+            online.isEmpty() -> showDesktopOffline()
             online.size == 1 -> createQuickTerminal(online.single().pairId)
             else -> {
                 val labels = online.mapIndexed { index, snapshot ->
                     val names = snapshot.projects.take(2).joinToString(", ") { it.name }
                     if (names.isEmpty()) "Desktop ${index + 1}" else "Desktop ${index + 1} ($names)"
                 }
-                AlertDialog.Builder(this).setTitle("Quick terminal on")
-                    .setItems(labels.toTypedArray()) { _, index -> createQuickTerminal(online[index].pairId) }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                sheet("Quick terminal") {
+                    caption("Quick terminal on")
+                    items(labels.mapIndexed { index, label ->
+                        MobileSheet.Item(label, R.drawable.ic_terminal) { createQuickTerminal(online[index].pairId) }
+                    })
+                }
             }
         }
     }
@@ -3554,7 +3648,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { RelayClient.createTerminal(credentials, project.id, command, clientTerminalId, commandId = action.id) }
                 .onFailure { error -> runOnUiThread {
                     removePendingAction(action.id)
-                    Toast.makeText(this, error.message ?: "Could not open terminal.", Toast.LENGTH_LONG).show()
+                    showNotice(error.message ?: "Could not open the thread.")
                 } }
                 .onSuccess {
                     runOnUiThread {
@@ -3568,17 +3662,16 @@ class MainActivity : AppCompatActivity() {
     private fun showCommandBrowser() {
         val commands = selectedTarget?.terminal?.commands.orEmpty()
         if (commands.isEmpty()) { requestRemoteRefresh(); return }
-        AlertDialog.Builder(this).setTitle("Agent commands")
-            .setItems(commands.map { "${it.name}  ${it.description}" }.toTypedArray()) { _, index ->
-                AlertDialog.Builder(this).setTitle("Replace this draft?")
-                    .setMessage("The command will replace the text in the composer.")
-                    .setNegativeButton("Keep draft", null)
-                    .setPositiveButton("Use command") { _, _ ->
-                        conversationInput.setText(SlashCommandPolicy.completion(commands[index]))
-                        conversationInput.setSelection(conversationInput.length())
-                        conversationInput.requestFocus()
-                    }.show()
-            }.setNegativeButton("Cancel", null).show()
+        sheet("Commands") {
+            caption("Replaces your draft")
+            items(commands.map { command ->
+                MobileSheet.Item(command.name, detail = command.description, mono = true) {
+                    conversationInput.setText(SlashCommandPolicy.completion(command))
+                    conversationInput.setSelection(conversationInput.length())
+                    conversationInput.requestFocus()
+                }
+            })
+        }
     }
 
     private fun updateSlashCommandSuggestions() {
@@ -3595,8 +3688,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val suggestions = SlashCommandPolicy.suggestions(value, catalog)
-        val empty = if (catalog.isEmpty()) "Commands are not available yet. Tap to sync with desktop."
-            else "No matching commands. Try a name or description."
+        val empty = if (catalog.isEmpty()) "No commands yet. Tap to sync."
+            else "No matching commands."
         // Streaming responses must not recreate focused rows or reset the picker scroll.
         if (renderedSuggestions == suggestions && renderedCommandEmpty == empty && conversationCommandsScroll.visibility == View.VISIBLE) return
         renderedSuggestions = suggestions
@@ -3605,7 +3698,7 @@ class MainActivity : AppCompatActivity() {
         (conversationCommandsScroll as MaxHeightScrollView).scrollTo(0, 0)
         if (suggestions.isEmpty()) {
             conversationCommands.addView(TextView(this).apply {
-                text = empty; textSize = 13f; minHeight = dp(56)
+                text = empty; textSize = 13f; minHeight = dp(46)
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(12), dp(12), dp(12))
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_dim))
                 if (catalog.isEmpty()) { isFocusable = true; setOnClickListener { requestRemoteRefresh() } }
@@ -3614,9 +3707,11 @@ class MainActivity : AppCompatActivity() {
         suggestions.forEach { suggestion ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; isClickable = true; isFocusable = true
-                minimumHeight = dp(56)
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.nav_item)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                minimumHeight = dp(46)
+                gravity = Gravity.CENTER_VERTICAL
+                isSelected = suggestion.current
+                setBackgroundResource(R.drawable.sheet_row)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
                 contentDescription = "${suggestion.title}. ${suggestion.description}" + if (suggestion.current) ". Current selection" else ""
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -3626,16 +3721,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(TextView(this).apply {
-                text = suggestion.title + if (suggestion.current) "  \u2713" else ""
+                text = suggestion.title
                 textSize = 14f
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                typeface = android.graphics.Typeface.MONOSPACE
+                if (suggestion.current) setGlyphs(end = glyph(R.drawable.ic_check, 15, R.color.duckweed_accent))
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text))
             })
             if (suggestion.description.isNotBlank()) row.addView(TextView(this).apply {
-                text = suggestion.description; textSize = 12f; maxLines = 2
+                text = suggestion.description; textSize = 12.5f; maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(0, dp(3), 0, 0)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_dim))
+                setPadding(0, dp(1), 0, 0)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.duckweed_text_faint))
             })
             conversationCommands.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
@@ -3710,20 +3806,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Long press on a thread: the same Inbox actions the desktop sidebar has. */
     private fun showThreadRowActions(target: ConversationTarget) {
-        val actions = buildList {
-            if (WorkspaceFilter.canSettle(target)) add("Settle" to "settle")
-            if (WorkspaceFilter.canMarkUnread(target)) add("Mark as unread" to "unread")
-            add("Close thread" to "close")
+        sheet("Thread") {
+            caption(target.terminal.title.ifBlank { target.terminal.agent ?: target.terminal.shell })
+            items(inboxItems(target) + closeItem(target))
         }
-        AlertDialog.Builder(this)
-            .setTitle(target.terminal.title.ifBlank { target.terminal.agent ?: target.terminal.shell })
-            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
-                when (actions[index].second) {
-                    "settle" -> settleThread(target)
-                    "unread" -> markThreadUnread(target)
-                    else -> requestCloseTerminal(target)
-                }
-            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun sendInboxAction(target: ConversationTarget, action: String, revert: () -> Unit): Boolean {
@@ -3739,7 +3825,7 @@ class MainActivity : AppCompatActivity() {
                 }.onFailure { error ->
                     revert()
                     refreshWorkspaces()
-                    Toast.makeText(this, error.message ?: "Could not reach desktop. Try again.", Toast.LENGTH_LONG).show()
+                    showNotice(error.message ?: "Could not reach the desktop.")
                 }
             }
         }
@@ -3774,36 +3860,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestCloseTerminal(target: ConversationTarget) {
         if (!target.desktopOnline) { showDesktopOffline(); return }
-        AlertDialog.Builder(this)
-            .setTitle("Close thread?")
-            // The desktop does not ask again for phone closes, so warn here.
-            .setMessage(listOfNotNull(
-                "Close ${target.terminal.title} in ${target.projectName} on the desktop?",
-                "It is pinned.".takeIf { target.terminal.pinned },
-                "Anything still running in it stops.".takeIf { WorkspaceFilter.running(target.terminal) },
-            ).joinToString(" "))
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Close") { _, _ ->
-                val credentials = SecretStore.load(this, target.pairId) ?: return@setPositiveButton
-                val action = PendingMobileAction(
-                    id = UUID.randomUUID().toString(),
-                    kind = PendingMobileAction.CLOSE_TERMINAL,
-                    pairId = target.pairId,
-                    projectId = target.projectId,
-                    terminalId = target.terminal.id,
-                    label = target.terminal.agent ?: target.terminal.title,
-                    createdAt = System.currentTimeMillis(),
-                )
-                beginPendingAction(action)
-                executor.execute {
-                    runCatching { RelayClient.closeTerminal(credentials, target.terminal.id) }
-                        .onFailure { error -> runOnUiThread {
-                            removePendingAction(action.id)
-                            Toast.makeText(this, error.message ?: "Could not close terminal.", Toast.LENGTH_LONG).show()
-                        } }
-                        .onSuccess { runOnUiThread { requestRemoteRefresh(showSpinner = false) } }
-                }
-            }.show()
+        // The desktop does not ask again for phone closes, so warn here.
+        confirm("Close thread?", listOfNotNull(
+            "${target.terminal.title} in ${target.projectName} closes on the desktop too.",
+            "It is pinned.".takeIf { target.terminal.pinned },
+            "Anything still running in it stops.".takeIf { WorkspaceFilter.running(target.terminal) },
+        ).joinToString(" "), "Close", danger = true) {
+            val credentials = SecretStore.load(this, target.pairId) ?: return@confirm
+            val action = PendingMobileAction(
+                id = UUID.randomUUID().toString(),
+                kind = PendingMobileAction.CLOSE_TERMINAL,
+                pairId = target.pairId,
+                projectId = target.projectId,
+                terminalId = target.terminal.id,
+                label = target.terminal.agent ?: target.terminal.title,
+                createdAt = System.currentTimeMillis(),
+            )
+            beginPendingAction(action)
+            executor.execute {
+                runCatching { RelayClient.closeTerminal(credentials, target.terminal.id) }
+                    .onFailure { error -> runOnUiThread {
+                        removePendingAction(action.id)
+                        showNotice(error.message ?: "Could not close the thread.")
+                    } }
+                    .onSuccess { runOnUiThread { requestRemoteRefresh(showSpinner = false) } }
+            }
+        }
     }
 
     private fun hasNetwork(): Boolean {
@@ -3824,7 +3906,7 @@ class MainActivity : AppCompatActivity() {
         if (credentials.isEmpty()) { finishRemoteRefresh(); return }
         if (!hasNetwork()) {
             finishRemoteRefresh()
-            if (showSpinner) Toast.makeText(this, "Connect to Wi-Fi or mobile data, then retry. Your drafts are saved.", Toast.LENGTH_LONG).show()
+            if (showSpinner) showNotice("No network. Your drafts are saved.")
             return
         }
         refreshShowsFeedback = refreshShowsFeedback || showSpinner
@@ -3894,7 +3976,7 @@ class MainActivity : AppCompatActivity() {
         if (::retryConnectionButton.isInitialized) retryConnectionButton.isEnabled = true
         refreshConnectionHealth()
         if (report && failed) {
-            Toast.makeText(this, "Could not finish syncing. Keep Duckweed open on desktop and tap Retry. Saved conversations are still available.", Toast.LENGTH_LONG).show()
+            showNotice("Could not sync. Is Duckweed open on the desktop?")
         }
     }
 
@@ -3902,14 +3984,14 @@ class MainActivity : AppCompatActivity() {
         val target = selectedTarget ?: return
         if (isPreparingImage(target)) {
             // Sending now would deliver the text without the picked image.
-            showNotice("Wait for the image to finish preparing.", 3_000L)
+            showNotice("The image is still being prepared.")
             return
         }
         val text = conversationInput.text.toString().trim().take(32_000)
         val attachments = listOfNotNull(selectedDraftAttachment)
         if (text.isEmpty() && attachments.isEmpty()) return
         if (attachments.isNotEmpty() && target.terminal.mode != "conversation") {
-            Toast.makeText(this, "Images require the structured agent view.", Toast.LENGTH_LONG).show()
+            showNotice("Only agent threads accept images.")
             return
         }
         if (!isDesktopOnline(target.pairId)) {
@@ -3948,7 +4030,7 @@ class MainActivity : AppCompatActivity() {
         conversationShouldStickToBottom = true
         refreshConversation(reloadHistory = false)
         if (target.terminal.mode == "terminal") {
-            findViewById<TextView>(R.id.conversation_status).text = "Sending input securely..."
+            findViewById<TextView>(R.id.conversation_status).text = "Sending"
         }
         commandExecutor.execute {
             runCatching {
@@ -3982,7 +4064,7 @@ class MainActivity : AppCompatActivity() {
                         current.terminal.id == target.terminal.id) {
                         if (target.terminal.mode == "terminal") {
                             findViewById<TextView>(R.id.conversation_status).text =
-                                "Waiting for terminal output..."
+                                "Sent"
                         } else if (inboxOrder != null && foreground && conversationInput.text.isEmpty() &&
                             selectedDraftAttachment == null && current.terminal.permission == null &&
                             current.terminal.completionSeq == target.terminal.completionSeq) {
@@ -4024,11 +4106,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (target.terminal.status == "exited" || (message.expectedMode != null && message.expectedMode != target.terminal.mode)) {
-            showNotice("This thread closed or changed mode. Open the original agent or terminal to retry.", 5_000L)
+            showNotice("This thread closed or changed mode.", 5_000L)
             return
         }
         if (message.attachments.any { it.dataUrl == null } || (message.attachments.isNotEmpty() && target.terminal.mode != "conversation")) {
-            showNotice("The original image is unavailable. Attach it again in an agent thread.", 5_000L)
+            showNotice("The image is gone. Attach it again.", 5_000L)
             return
         }
         val text = message.response.orEmpty()
@@ -4036,21 +4118,18 @@ class MainActivity : AppCompatActivity() {
         // Old phone records lack an expected mode. Show the actual input and
         // destination before explicitly retrying, especially for a live shell.
         val shell = target.terminal.mode == "terminal"
-        AlertDialog.Builder(this)
-            .setTitle(if (shell) "Send input to this terminal?" else "Retry message?")
-            .setMessage(listOfNotNull(message.deliveryError, text.ifBlank { "Image attachment" }).joinToString("\n\n"))
-            .setPositiveButton(if (shell) "Send to terminal" else "Retry") { _, _ ->
-                val live = selectedTarget ?: return@setPositiveButton
-                if (live.pairId != target.pairId || live.terminal.id != target.terminal.id ||
-                    live.terminal.status == "exited" || live.terminal.mode != target.terminal.mode ||
-                    !isDesktopOnline(live.pairId)) {
-                    showNotice("This thread changed. Check the destination and try again.", 5_000L)
-                    return@setPositiveButton
-                }
-                retryConfirmed(message, live)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm(
+            if (shell) "Send to this terminal?" else "Retry message?",
+            listOfNotNull(message.deliveryError, text.ifBlank { "Image attachment" }).joinToString("\n\n"),
+            if (shell) "Send" else "Retry",
+        ) {
+            val live = selectedTarget
+            if (live == null || live.pairId != target.pairId || live.terminal.id != target.terminal.id ||
+                live.terminal.status == "exited" || live.terminal.mode != target.terminal.mode ||
+                !isDesktopOnline(live.pairId)) {
+                showNotice("This thread changed. Check it and try again.", 5_000L)
+            } else retryConfirmed(message, live)
+        }
     }
 
     private fun retryConfirmed(message: CompletionRecord, target: ConversationTarget) {
@@ -4206,7 +4285,11 @@ class MainActivity : AppCompatActivity() {
             isDesktopOnline(target.pairId) &&
             !isPreparingImage(target) &&
             (conversationInput.text.isNotBlank() || selectedDraftAttachment != null)
-        conversationSend.alpha = if (conversationSend.isEnabled) 1f else 0.38f
+        // One slot: an empty box while the agent works offers Stop, anything typed offers Send.
+        val stop = target != null && target.terminal.mode == "conversation" && target.terminal.isWorking &&
+            conversationInput.text.isBlank() && selectedDraftAttachment == null
+        conversationStop.visibility = if (stop) View.VISIBLE else View.GONE
+        conversationSend.visibility = if (stop) View.GONE else View.VISIBLE
     }
 
     private fun isPreparingImage(target: ConversationTarget): Boolean =

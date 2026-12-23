@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { writeClipboardText } from "../../lib/clipboard";
+import { PANEL_ICONS } from "../../lib/icons";
 import "./MessageCopyButton.css";
 
 interface MessageCopyButtonProps {
@@ -39,8 +40,7 @@ export function MessageCopyButton({ text }: MessageCopyButtonProps) {
           </svg>
         ) : (
           <svg viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="6" y="6" width="7.5" height="7.5" rx="1.5" />
-            <path d="M10 6V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v4.5A1.5 1.5 0 0 0 4 10h2" />
+            <path d={PANEL_ICONS.copy} />
           </svg>
         )}
       </button>

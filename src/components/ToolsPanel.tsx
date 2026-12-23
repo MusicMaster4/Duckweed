@@ -9,6 +9,7 @@ import { ProjectExplorer } from "./ProjectExplorer";
 import { Tooltip } from "./Tooltip";
 import { WorktreesTool, type WorktreeThread } from "./WorktreesTool";
 import * as checklist from "../lib/checklist";
+import { PANEL_ICONS } from "../lib/icons";
 import * as powerWatch from "../lib/powerWatch";
 import type { ProcessSnapshot, Worktree } from "../lib/ipc";
 import type { EditorReveal, ProjectInfo, ProjectSearchTarget } from "../lib/types";
@@ -104,8 +105,7 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     label: "Prompts",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M3 2.5h10v8H7l-3.5 3v-3H3z" />
-        <path d="M5.5 5.5h5M5.5 7.8h3.5" />
+        <path d={PANEL_ICONS.prompts} />
       </svg>
     ),
   },
@@ -125,7 +125,7 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     label: "Processes",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M1.5 8.5h3L6 4l3 8.5 1.5-4h4" />
+        <path d={PANEL_ICONS.pulse} />
       </svg>
     ),
   },

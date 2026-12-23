@@ -140,7 +140,7 @@ class MobileRedesignTest {
                 activity.findViewById<View>(R.id.nav_projects).performClick()
             }
             await { var drawn = false; scenario.onActivity { drawn = columnsPerFrame.isNotEmpty() }; drawn }
-            scenario.onActivity { assertEquals("Column counts drawn", setOf(2), columnsPerFrame.toSet()) }
+            scenario.onActivity { assertEquals("Column counts drawn", setOf(3), columnsPerFrame.toSet()) }
         }
     }
 

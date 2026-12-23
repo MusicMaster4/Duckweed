@@ -3,7 +3,6 @@ package dev.slop.duckweed.companion
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.DiffUtil
@@ -43,41 +42,49 @@ class ProjectAdapter(
         val context = holder.itemView.context
         val missing = project.available == false
         val accent = MobileTabColorStyle.parse(project.color).takeUnless { missing }
-        MobileTabColorStyle.apply(holder.itemView, accent)
-        holder.mark.setImageResource(MobileTabColorStyle.icon(project.icon))
-        holder.mark.setColorFilter(accent ?: ContextCompat.getColor(context,
-            if (missing) R.color.duckweed_text_faint else R.color.duckweed_accent))
+        holder.mark.bind(accent, project.icon, missing)
+        holder.itemView.alpha = if (row.desktopOnline) 1f else .55f
+        holder.pinned.visibility = if (project.pinned) View.VISIBLE else View.GONE
         val working = row.desktopOnline && project.terminals.any { it.status == "working" || it.status == "starting" }
         val waiting = project.terminals.any { it.permission != null || it.status == "waiting" || it.status == "error" }
         holder.name.text = project.name
         holder.name.running = working && !missing
-        holder.path.text = project.path
-        holder.meta.text = listOfNotNull(threadCount(project.terminals.size), project.branch).joinToString("  \u00b7  ")
-        holder.status.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, if (project.pinned) R.drawable.ic_pinned else 0, 0)
+        val threads = threadCount(project.terminals.size).takeIf { project.terminals.isNotEmpty() }
         holder.status.text = when {
             missing -> "Unavailable"
-            !row.desktopOnline -> "Offline"
             waiting -> "Needs you"
             working -> "Running"
-            else -> ""
+            else -> threads.orEmpty()
         }
         holder.status.setTextColor(ContextCompat.getColor(context, when {
-            missing || !row.desktopOnline -> R.color.duckweed_text_dim
+            missing -> R.color.duckweed_text_faint
             waiting -> R.color.duckweed_attention
-            else -> R.color.duckweed_accent
+            working -> R.color.duckweed_accent
+            else -> R.color.duckweed_text_faint
         }))
         holder.itemView.contentDescription = listOfNotNull(
-            "Pinned project".takeIf { project.pinned }, project.name, project.path, holder.meta.text, holder.status.text
+            "Pinned project".takeIf { project.pinned }, project.name, project.path, project.branch, threads,
+            holder.status.text.takeIf { it != threads }, "Desktop offline".takeIf { !row.desktopOnline },
         ).filter { it.isNotBlank() }.joinToString(", ")
         holder.itemView.setOnClickListener { onOpen(row) }
     }
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
-        val mark: ImageView = view.findViewById(R.id.project_mark)
+        val mark: ProjectFolderView = view.findViewById(R.id.project_mark)
         val name: ThreadTitleView = view.findViewById(R.id.project_name)
-        val path: TextView = view.findViewById(R.id.project_path_hint)
-        val meta: TextView = view.findViewById(R.id.project_meta)
+        val pinned: View = view.findViewById(R.id.project_pinned)
         val status: TextView = view.findViewById(R.id.project_status)
+    }
+}
+
+/** "5m", "3h", "2d": the ages of the desktop sidebar. */
+internal fun shortAge(at: Long, now: Long = System.currentTimeMillis()): String {
+    val minutes = ((now - at) / 60_000L).coerceAtLeast(0)
+    return when {
+        minutes < 1 -> "now"
+        minutes < 60 -> "${minutes}m"
+        minutes < 1_440 -> "${minutes / 60}h"
+        else -> "${minutes / 1_440}d"
     }
 }
 
