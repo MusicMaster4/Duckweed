@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { AgentId } from "../../lib/agents/types";
+import { observeAnimationActivity } from "../../lib/animationActivity";
 import { createCooldownPicker } from "../../lib/cooldownPicker";
 import { ASCII_ANIMATIONS } from "./ascii/animations";
 import type { Painter } from "./ascii/canvas";
@@ -88,22 +89,13 @@ export function AgentAsciiLoader({
       last = now;
       setFrame(paint((now - origin) / 1000));
     };
-    const sync = () => {
+    const stopObserving = observeAnimationActivity((active) => {
       window.cancelAnimationFrame(handle);
-      if (document.visibilityState === "visible" && document.hasFocus()) {
-        handle = window.requestAnimationFrame(tick);
-      }
-    };
-    const pause = () => window.cancelAnimationFrame(handle);
-    sync();
-    window.addEventListener("focus", sync);
-    window.addEventListener("blur", pause);
-    document.addEventListener("visibilitychange", sync);
+      if (active) handle = window.requestAnimationFrame(tick);
+    });
     return () => {
-      pause();
-      window.removeEventListener("focus", sync);
-      window.removeEventListener("blur", pause);
-      document.removeEventListener("visibilitychange", sync);
+      stopObserving();
+      window.cancelAnimationFrame(handle);
     };
   }, [paint, origin]);
 

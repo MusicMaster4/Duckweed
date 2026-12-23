@@ -14,6 +14,7 @@ import { latestWorkflow } from "../lib/agentWorkflow";
 import type { MobileAgentExperience } from "../lib/mobileExperience";
 import { mobileConversationTimeline, mobileDeliveryNotice, type MobileOutgoingMessage } from "../lib/mobileConversation";
 import { distanceFromBottom } from "../lib/agentScroll";
+import { animateWithoutFocus } from "../lib/animationActivity";
 import { nextMobilePinned } from "../lib/mobileScroll";
 import { mobileSideView, type MobilePendingSide } from "../lib/mobileSide";
 import "../styles.css";
@@ -381,4 +382,5 @@ function Conversation() {
       offline={!online || paused} onClose={() => setMapCall(undefined)} />}
   </SubagentUiProvider>;
 }
+animateWithoutFocus();
 createRoot(document.getElementById("root")!).render(<AppErrorBoundary><Conversation /></AppErrorBoundary>);

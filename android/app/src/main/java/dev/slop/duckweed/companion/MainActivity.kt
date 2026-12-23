@@ -62,7 +62,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
-import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
@@ -488,13 +487,7 @@ class MainActivity : AppCompatActivity() {
             tuneListMotion(this)
         }
         findViewById<RecyclerView>(R.id.project_list).apply {
-            val grid = GridLayoutManager(this@MainActivity, 1)
-            layoutManager = grid
-            addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-                val cellWidth = dp(154) * resources.configuration.fontScale.coerceAtLeast(1f)
-                val columns = ((right - left) / cellWidth).toInt().coerceIn(1, 5)
-                if (grid.spanCount != columns) grid.spanCount = columns
-            }
+            layoutManager = AdaptiveGridLayoutManager(this@MainActivity, minCellWidthDp = 154)
             adapter = projectAdapter
             tuneListMotion(this)
         }

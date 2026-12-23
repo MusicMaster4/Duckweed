@@ -122,6 +122,47 @@ class MobileRedesignTest {
         }
     }
 
+    @Test fun projectsAreInAGridOnTheFirstFrame() {
+        val seeded = snapshot("codex")
+        // Idle threads only: a running title animates forever, and every scenario call waits for an idle UI.
+        val project = seeded.projects[0].copy(terminals = seeded.projects[0].terminals.map { it.copy(status = "idle") })
+        WorkspaceStore(context).put(seeded.copy(projects = (1..4).map { project.copy(id = "project-$it", name = "Project $it") }))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.project_list).adapter?.itemCount == 4 }; ready }
+            val columnsPerFrame = mutableListOf<Int>()
+            scenario.onActivity { activity ->
+                val list = activity.findViewById<RecyclerView>(R.id.project_list)
+                list.viewTreeObserver.addOnDrawListener {
+                    if (list.isShown && list.childCount > 0) {
+                        columnsPerFrame += (0 until list.childCount).map { list.getChildAt(it).left }.distinct().size
+                    }
+                }
+                activity.findViewById<View>(R.id.nav_projects).performClick()
+            }
+            await { var drawn = false; scenario.onActivity { drawn = columnsPerFrame.isNotEmpty() }; drawn }
+            scenario.onActivity { assertEquals("Column counts drawn", setOf(2), columnsPerFrame.toSet()) }
+        }
+    }
+
+    @Test fun startupArtMovesWithoutPageFocus() {
+        val seeded = snapshot("claude")
+        val terminal = seeded.projects[0].terminals[0]
+        val empty = JSONObject(terminal.experience!!).put("status", "idle").put("started", false).put("items", JSONArray()).toString()
+        WorkspaceStore(context).put(seeded.copy(projects = listOf(seeded.projects[0].copy(
+            terminals = listOf(terminal.copy(status = "idle", experience = empty, conversation = emptyList()))))))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 1 }; ready }
+            scenario.onActivity { it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0)!!.itemView.performClick() }
+            val art = "(document.querySelector('.agent-ascii-loader pre') || {}).textContent || ''"
+            await { js(scenario, art).length > 20 }
+            scenario.onActivity { it.findViewById<EditText>(R.id.conversation_input).requestFocus() }
+            await { js(scenario, "document.hasFocus()") == "false" }
+            val frames = (1..8).map { Thread.sleep(250); js(scenario, art) }
+            screenshot("mobile-startup-art.png")
+            assertTrue("Only ${frames.distinct().size} distinct frames", frames.distinct().size > 3)
+        }
+    }
+
     private fun js(scenario: ActivityScenario<MainActivity>, script: String): String {
         var result = ""
         val latch = CountDownLatch(1)
