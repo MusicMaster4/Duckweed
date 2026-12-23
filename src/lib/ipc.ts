@@ -459,6 +459,8 @@ export interface AppProcess {
   command: string | null;
   /** Milliseconds since the Unix epoch. */
   started_at: number | null;
+  /** Cumulative CPU and I/O activity where available. */
+  activity?: number | null;
   owner_id: string;
   owner_kind: "terminal" | "agent";
   /** When the thread's own shell or agent started. */

@@ -2,7 +2,8 @@ import { localDayKey } from "./dailyUsage";
 import { localStorageKey, readStoredValue, saveDurably } from "./durableStorage";
 
 const KEY = "duckweed:statistics:v1";
-const DAYS = 30;
+const PENDING_DAYS = 30;
+export type StatisticsRange = 7 | 14 | 30 | "all";
 export const NO_MODEL = "No model reported";
 export interface StatisticsDay {
   date: string;
@@ -46,25 +47,26 @@ export function createStatistics(raw: string | null, today = new Date()) {
   // Keep only the IDs still waiting for their first model handshake.
   const pending = new Map<string, string>();
   let dirty = false;
-  let retainedOn = "";
-  function prune(now: Date) {
+  let checkedOn = "";
+  function expirePending(now: Date) {
     const date = localDayKey(now);
-    if (date === retainedOn) return;
-    retainedOn = date;
-    const first = calendarDate(now, 1 - DAYS);
-    for (const key of days.keys()) {
+    if (date === checkedOn) return;
+    checkedOn = date;
+    const first = calendarDate(now, 1 - PENDING_DAYS);
+    for (const [id, key] of pending) {
       if (key < first || key > date) {
-        days.delete(key);
+        pending.delete(id);
         dirty = true;
       }
     }
-    for (const [id, key] of pending) if (!days.has(key)) pending.delete(id);
   }
+  const todayKey = localDayKey(today);
   try {
     const data = JSON.parse(raw ?? "null");
     if (Array.isArray(data?.days)) {
-      for (const row of data.days.slice(-DAYS)) {
+      for (const row of data.days) {
         if (typeof row?.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) continue;
+        if (row.date > todayKey || localDayKey(new Date(row.date + "T12:00:00")) !== row.date) continue;
         const day = emptyDay(row.date);
         if (Number.isSafeInteger(row.focusedMs) && row.focusedMs >= 0) day.focusedMs = row.focusedMs;
         restoreCounts(day.models, row.models);
@@ -86,10 +88,10 @@ export function createStatistics(raw: string | null, today = new Date()) {
   } catch {
     // A damaged counter file must never block workspace restoration.
   }
-  prune(today);
+  expirePending(today);
 
   function getDay(now: Date) {
-    prune(now);
+    expirePending(now);
     const key = localDayKey(now);
     let day = days.get(key);
     if (!day) days.set(key, day = emptyDay(key));
@@ -138,10 +140,14 @@ export function createStatistics(raw: string | null, today = new Date()) {
         dirty = true;
       }
     },
-    range(count: number, now = new Date()) {
-      prune(now);
-      return Array.from({ length: count }, (_, index) => {
-        const date = calendarDate(now, index + 1 - count);
+    range(count: number | "all", now = new Date()) {
+      expirePending(now);
+      // Keep all-time sparse even after long inactive periods. Today anchors the chart.
+      const end = localDayKey(now);
+      const dates = count === "all"
+        ? [...days.keys()].filter(key => key < end).sort().concat(end)
+        : Array.from({ length: count }, (_, index) => calendarDate(now, index + 1 - count));
+      return dates.map(date => {
         const day = days.get(date) ?? emptyDay(date);
         return { ...day, threads: total(day.models), turns: total(day.turnsByModel) };
       });

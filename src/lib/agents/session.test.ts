@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { deliverDueMessageQueues, matchesScheduleDestination, scheduleDestination } from "../scheduledSend";
 import { workStatusLabel } from "../agentWorkDuration";
 import type { AgentFrame, AgentSpawnOptions } from "../ipc";
-import { waitingForBackgroundWork } from "./activity";
+import { agentHasCloseBlockingWork, waitingForBackgroundWork } from "./activity";
 import { AGENT_PROGRAMS, parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./launch";
 import type { AgentImageAttachment } from "./types";
 import { startAutomaticApprovals } from "./automaticApproval";
@@ -118,7 +118,8 @@ mock.module("../ipc", () => ({
     desktopOpens.push({ threadId, cwd, prompt });
   },
   agentSessionTranscript: async () => [],
-  agentSessionsList: async () => [],
+  agentSessionsList: async (_agent: string, cwd: string) => cwd.toLowerCase().includes("title-test")
+    ? [{ id: "named-session", title: "Original prompt" }] : [],
   homeDir: async () => "H:/",
   listDir: async () => [],
   readFile: async () => "",
@@ -998,6 +999,33 @@ describe("Custom agent UI sessions", () => {
     expect(session.getDraft(termId)).toBe("Unfinished desktop draft");
     expect(session.getDraftImages(termId)).toEqual([image]);
     expect(workspaceRecovery.get(termId)?.timedMessages).toEqual(timedMessages);
+  });
+
+  test("history keeps the committed name after closing, even when the session ID arrives late", async () => {
+    const history = await import("./history");
+    const term = "title-test";
+    const cwd = "H:/title-test";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, cwd);
+    expect((await history.list("claude", cwd))[0].title).toBe("Original prompt");
+    session.rememberThreadTitle(term, "Fix login");
+    feed({ type: "system", subtype: "init", session_id: "named-session" });
+    expect(history.cached("claude", cwd)?.[0].title).toBe("Fix login");
+    session.stop(term);
+    expect((await history.list("claude", "h:/TITLE-test/"))[0].title).toBe("Fix login");
+    expect((await history.list("codex", cwd))[0].title).toBe("Original prompt");
+    expect((await history.list("claude", cwd + "/other"))[0].title).toBe("Original prompt");
+  });
+
+  test("a manual rename replaces the generated history title", async () => {
+    const history = await import("./history");
+    const term = "rename-title-test";
+    const cwd = "H:/rename-title-test";
+    await session.start(term, { ...grokLaunch, agent: "claude", program: "claude" }, cwd);
+    feed({ type: "system", subtype: "init", session_id: "named-session" });
+    session.rememberThreadTitle(term, "Generated");
+    session.rememberThreadTitle(term, "My title");
+    session.stop(term);
+    expect((await history.list("claude", cwd))[0].title).toBe("My title");
   });
 
   test("announces only the first submitted prompt, never restored history", async () => {
@@ -2907,6 +2935,93 @@ describe("Custom agent UI sessions", () => {
   });
 
   let scannedAt = 100_000;
+  test("a timed-out Git Bash pair stops holding Claude's reply after a quiet minute", async () => {
+    const term = "claude-stalled-shell";
+    try {
+      await session.start(term, parseAgentLaunch("claude")!, "H:/project");
+      feed({ type: "system", subtype: "init", session_id: term });
+      session.submit(term, "Find the package");
+      await flush();
+      const command = 'ls ~/cache; find / -maxdepth 6 -name "playwright-core" | head -5';
+      feed({ type: "assistant", message: { content: [{
+        type: "tool_use", id: "find", name: "Bash", input: { command },
+      }] } });
+      feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: "search", tool_use_id: "find" });
+      feed({ type: "user", tool_use_result: { backgroundTaskId: "search", timedOutAfterMs: 120_000 },
+        message: { content: [{ type: "tool_result", tool_use_id: "find", content: "Partial output" }] } });
+      feed({ type: "result", is_error: false });
+      await flush();
+
+      const root = {
+        pid: 11, parent: 10, depth: 0, owner_kind: "agent" as const, owner_id: term,
+        owner_started_at: Date.now() - 185_000, started_at: Date.now() - 120_000, name: "bash.exe",
+        command: "bash.exe -c \"source snapshot && { eval 'ls ~/cache; find / -maxdepth 6 -name \\\"playw",
+        activity: 156253,
+      };
+      const child = { ...root, pid: 12, depth: 1, parent: 11, activity: 468780 };
+      const worker = { ...child, name: "find.exe", pid: 13, parent: 12, depth: 2 };
+      const scan = (processes = [root, child]) =>
+        session.observeProcesses({ scanned_at: scannedAt += 10_000, processes, ports: [] });
+      const waiting = () => waitingForBackgroundWork(session.get(term));
+      for (let i = 0; i < 8; i++) scan([root, child, worker]);
+      expect(waiting()).toBeTrue();
+      for (let i = 0; i < 6; i++) scan();
+      expect(waiting()).toBeTrue();
+      expect(scan()?.has(root.pid)).toBeTrue();
+      expect(waiting()).toBeFalse();
+      expect(agentHasCloseBlockingWork(session.get(term)!)).toBeTrue();
+      expect(session.canHibernate(term)).toBeFalse();
+      scan([root, child, { ...worker, depth: 0, parent: 10 }]);
+      expect(waiting()).toBeTrue();
+      scan();
+      expect(waiting()).toBeFalse();
+      child.activity++;
+      scan();
+      expect(waiting()).toBeTrue();
+      scan([]);
+      expect(waiting()).toBeTrue();
+      scan([]);
+      expect(waiting()).toBeFalse();
+      expect(session.canHibernate(term)).toBeTrue();
+      feed({ type: "system", subtype: "task_notification", task_id: "search", status: "completed" });
+      expect(session.get(term)?.runtimeTasks?.[0].status).toBe("done");
+    } finally {
+      session.stop(term);
+      await flush();
+    }
+  });
+
+  test("Claude can rest after the last job exits even when its search server stays alive", async () => {
+    const term = "claude-search-server";
+    try {
+      await session.start(term, parseAgentLaunch("claude")!, "H:/project");
+      feed({ type: "system", subtype: "init", session_id: term });
+      session.submit(term, "Render");
+      await flush();
+      feed({ type: "result", is_error: false });
+      await flush();
+
+      const job = {
+        pid: 11, parent: 10, depth: 0, owner_kind: "agent" as const, owner_id: term,
+        owner_started_at: 500, started_at: 50_000, name: "python.exe", command: "python render.py",
+      };
+      const helpers = [
+        { ...job, pid: 12, name: "mcp-for-blender.exe", command: null },
+        { ...job, pid: 13, name: "uvx.exe", command: "uvx windows-mcp serve" },
+        { ...job, pid: 14, started_at: 31_500, name: "claude.exe", command: "rg --ant-search-server" },
+      ];
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: [...helpers, job], ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeTrue();
+      expect(session.canHibernate(term)).toBeFalse();
+      session.observeProcesses({ scanned_at: ++scannedAt, processes: helpers, ports: [] });
+      expect(waitingForBackgroundWork(session.get(term))).toBeFalse();
+      expect(session.canHibernate(term)).toBeTrue();
+    } finally {
+      session.stop(term);
+      await flush();
+    }
+  });
+
   test.each(AGENT_PROGRAMS)("%s protects a portless job if the provider sends no task events", async program => {
     const launch = parseAgentLaunch(program)!;
     const term = "native-job-" + program;

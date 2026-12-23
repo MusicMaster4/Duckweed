@@ -160,16 +160,16 @@ Opening the app keeps unrelated notifications available until their conversation
 is read. An app hidden behind Duckweed's biometric lock cannot consume a response
 as visible. Foreground polling stops when the Activity stops.
 
-**Settings > Background alerts** reports Android notification permission, muted
+**Settings > Phone** reports Android notification permission, muted
 sound channels, phone volume, Do Not Disturb, background restrictions, and battery
 optimization. It also records the last received high-priority alert locally and
 reports when Firebase delivered it at a lower priority. No response content or
-credentials are included in these diagnostics. The notification and battery
-buttons open Android settings; the app does not override the user's choices.
+credentials are included in these diagnostics. **Alert settings** and **Battery
+use** open Android settings; the app does not override the user's choices.
 
 For a real-device check, use desktop **Send test** with the phone screen off and
 again after the phone has remained idle. Keep network connectivity available and
-check Background alerts if delivery waits until wake-up. FCM attempts immediate
+check that report if delivery waits until wake-up. FCM attempts immediate
 delivery of high-priority alerts during Doze, but Android/OEM restrictions and
 FCM deprioritization can still delay delivery. A powered-off or force-stopped
 phone/app cannot be used as an immediate-delivery test.
@@ -179,7 +179,7 @@ companion alone cannot fix an older relay that sends silent syncs at high
 priority. Deploy the relay from the branch containing the fix. Firebase evaluates
 the previous seven days of delivery behavior per app installation, so an
 installation already deprioritized by silent traffic may not recover immediately
-after deployment. Background alerts reports whether received alerts are still
+after deployment. The same report shows whether received alerts are still
 being delivered at a lower priority.
 
 References: [FCM priority and Doze](https://firebase.google.com/docs/cloud-messaging/android-message-priority),
@@ -187,7 +187,7 @@ References: [FCM priority and Doze](https://firebase.google.com/docs/cloud-messa
 
 The same companion can pair with either desktop channel. Its own update feed is
 fixed by the APK that was installed: stable builds only pull stable updates and
-beta builds only pull beta updates. Open **Updates** in the companion to check,
+beta builds only pull beta updates. Open **Settings > Version** in the companion to check,
 download, verify, and install a newer APK. Android always shows its native
 installation confirmation.
 

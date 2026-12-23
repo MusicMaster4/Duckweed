@@ -9,8 +9,9 @@ import { ProjectExplorer } from "./ProjectExplorer";
 import { Tooltip } from "./Tooltip";
 import { WorktreesTool, type WorktreeThread } from "./WorktreesTool";
 import * as checklist from "../lib/checklist";
+import { PANEL_ICONS } from "../lib/icons";
 import * as powerWatch from "../lib/powerWatch";
-import type { AppPort, Worktree } from "../lib/ipc";
+import type { ProcessSnapshot, Worktree } from "../lib/ipc";
 import type { EditorReveal, ProjectInfo, ProjectSearchTarget } from "../lib/types";
 
 interface Props {
@@ -41,7 +42,7 @@ interface Props {
   /** Process owners in the project's other threads. */
   otherOwners: ReadonlyMap<string, string>;
   /** Keep app-wide activity chrome current when the Processes tool scans or acts. */
-  onPortsSnapshot: (ports: readonly AppPort[]) => void;
+  onProcessSnapshot: (snapshot: ProcessSnapshot) => ReadonlySet<number> | undefined;
   /** Owned by App: the dock unmounts while Settings is up, and the tool the
       user was reading has to still be there when they come back. */
   section: SectionId;
@@ -104,8 +105,7 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     label: "Prompts",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M3 2.5h10v8H7l-3.5 3v-3H3z" />
-        <path d="M5.5 5.5h5M5.5 7.8h3.5" />
+        <path d={PANEL_ICONS.prompts} />
       </svg>
     ),
   },
@@ -125,7 +125,7 @@ const SECTIONS: { id: SectionId; label: string; icon: ReactNode }[] = [
     label: "Processes",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M1.5 8.5h3L6 4l3 8.5 1.5-4h4" />
+        <path d={PANEL_ICONS.pulse} />
       </svg>
     ),
   },
@@ -167,7 +167,7 @@ export function ToolsPanel({
   onShowOwner,
   ownerNames,
   otherOwners,
-  onPortsSnapshot,
+  onProcessSnapshot,
   section,
   onSection,
 }: Props) {
@@ -291,7 +291,7 @@ export function ToolsPanel({
           <ProcessesTool
             ownerNames={ownerNames}
             otherOwners={otherOwners}
-            onSnapshot={onPortsSnapshot}
+            onSnapshot={onProcessSnapshot}
             onShowOwner={onShowOwner}
           />
         )}

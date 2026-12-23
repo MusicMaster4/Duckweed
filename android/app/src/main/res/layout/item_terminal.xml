@@ -1,85 +1,129 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A thread, drawn like the desktop sidebar: provider, title, state. The first
+     one of a project carries the project's heading. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
     android:clickable="true"
     android:focusable="true"
-    android:foreground="?attr/selectableItemBackground"
-    android:paddingStart="14dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="12dp">
-
-    <TextView
-        android:id="@+id/thread_project"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="11dp"
-        android:drawablePadding="7dp"
-        android:ellipsize="end"
-        android:fontFamily="sans-serif-medium"
-        android:gravity="center_vertical"
-        android:maxLines="1"
-        android:textColor="@color/duckweed_text_dim"
-        android:textSize="14sp" />
-
-    <dev.slop.duckweed.companion.ThreadTitleView
-        android:id="@+id/terminal_title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:drawablePadding="6dp"
-        android:ellipsize="end"
-        android:fontFamily="sans-serif-medium"
-        android:gravity="center_vertical"
-        android:maxLines="2"
-        android:textColor="@color/duckweed_text"
-        android:textSize="16sp" />
+    android:orientation="vertical"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp">
 
     <LinearLayout
+        android:id="@+id/thread_group"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_height="42dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/terminal_context"
+            android:id="@+id/thread_project"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/icon_button"
+            android:drawablePadding="9dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center_vertical"
+            android:maxLines="1"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:textColor="@color/duckweed_text"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/thread_new"
+            style="@style/Duckweed.IconButton"
+            android:layout_height="match_parent"
+            android:padding="11dp"
+            android:src="@drawable/ic_plus"
+            app:tint="@color/duckweed_text_faint" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/thread_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/thread_row"
+        android:duplicateParentState="true"
+        android:gravity="center_vertical"
+        android:minHeight="46dp"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="8dp">
+
+        <ImageView
+            android:id="@+id/terminal_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:importantForAccessibility="no" />
+
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="11dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/duckweed_text_dim"
-            android:textSize="13sp" />
+            android:orientation="vertical">
+
+            <dev.slop.duckweed.companion.ThreadTitleView
+                android:id="@+id/terminal_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="@color/duckweed_text"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/terminal_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/duckweed_text_faint"
+                android:textSize="12.5sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/terminal_status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:drawablePadding="5dp"
+            android:layout_marginStart="10dp"
+            android:drawablePadding="6dp"
             android:gravity="center_vertical"
-            android:fontFamily="sans-serif-medium"
-            android:textColor="@color/duckweed_text_dim"
+            android:maxLines="1"
             android:textSize="12sp" />
+
+        <ImageView
+            android:id="@+id/terminal_scheduled"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:layout_marginStart="8dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_clock"
+            app:tint="@color/duckweed_attention" />
+
+        <ImageView
+            android:id="@+id/terminal_pinned"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:layout_marginStart="8dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_pin"
+            app:tint="@color/duckweed_text_faint" />
 
         <dev.slop.duckweed.companion.InboxTimerView
             android:id="@+id/terminal_inbox_timer"
             android:layout_width="14dp"
             android:layout_height="14dp"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
             android:importantForAccessibility="no"
             android:visibility="gone" />
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/terminal_model"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:ellipsize="end"
-        android:maxLines="2"
-        android:textColor="@color/duckweed_text_dim"
-        android:textSize="13sp" />
 </LinearLayout>

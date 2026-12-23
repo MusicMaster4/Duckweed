@@ -28,6 +28,7 @@ export const DURABLE_KEYS = [
   "duckweed:cooldown-pools:v1",
   "duckweed:project-settings:v1",
   "duckweed:project-providers:v1",
+  "duckweed:thread-titles:v1",
   // First-run welcome panels and tutorial: done or dismissed, never shown again.
   "duckweed:onboarding:v1",
   COMMAND_HISTORY_KEY,

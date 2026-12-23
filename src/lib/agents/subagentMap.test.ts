@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentGraph, agentLayout, agentTree, LINE_DROP, linkPath, pairId } from "./subagentMap";
+import { agentGraph, agentLayout, agentRows, agentTree, flightPath, noteSpot, orderPath, pairId } from "./subagentMap";
 import type { SubagentMeta, ToolItem } from "./types";
 
 function task(callId: string, subagent: SubagentMeta = {}): ToolItem {
@@ -19,10 +19,10 @@ describe("agent map", () => {
     expect(graph.links.get(pairId("manager", "deep"))?.exchanges.map(e => e.kind))
       .toEqual(["assignment", "result"]);
     expect(graph.byId.get("deep")?.status).toBe("done");
-    const { points } = agentLayout(graph.parents);
-    expect(points.get("manager")!.y).toBeGreaterThan(points.get("root")!.y);
-    expect(points.get("deep")!.y).toBeGreaterThan(points.get("manager")!.y);
-    expect(points.get("deep")!.x).toBe(points.get("manager")!.x);
+    const { seats } = agentLayout(graph.parents);
+    expect(seats.get("manager")!.y).toBeGreaterThan(seats.get("root")!.y);
+    expect(seats.get("deep")!.y).toBeGreaterThan(seats.get("manager")!.y);
+    expect(seats.get("deep")!.x).toBe(seats.get("manager")!.x);
   });
 
   test("combines both directions on one peer line without reparenting either side", () => {
@@ -41,25 +41,26 @@ describe("agent map", () => {
   test("keeps missing parent and cyclic metadata reachable", () => {
     const { parents } = agentTree([task("a", { parentCallId: "b" }), task("b", { parentCallId: "a" }),
       task("orphan", { parentCallId: "old" }), task("loop", { parentCallId: "loop" })]);
-    const { points } = agentLayout(parents);
-    expect(points.size).toBe(5);
+    const { seats } = agentLayout(parents);
+    expect(seats.size).toBe(5);
     expect(parents.get("orphan")).toBe("root");
     expect(parents.get("loop")).toBe("root");
   });
 
-  test("lays out every fleet as a top-down tree without collisions", () => {
+  test("lays out every fleet as a top-down staircase without collisions", () => {
     for (const size of [1, 2, 3, 4, 5, 6, 7, 8, 9, 26, 128]) {
       const { parents } = agentTree(Array.from({ length: size }, (_, i) => task(String(i))));
-      const { width, height, points } = agentLayout(parents);
-      expect(points.size).toBe(size + 1);
-      const root = points.get("root")!;
-      const nodes = Array.from(points.values());
+      const { width, height, seats, steps } = agentLayout(parents);
+      expect(seats.size).toBe(size + 1);
+      expect(steps).toBe(2);
+      const root = seats.get("root")!;
+      const nodes = Array.from(seats.values());
       for (const [index, a] of nodes.entries()) {
-        expect(a.x >= 75 && a.x <= width - 75 && a.y >= 33 && a.y <= height - 70).toBe(true);
-        expect(nodes.slice(index + 1).every(b => Math.abs(a.x - b.x) >= 148 || Math.abs(a.y - b.y) >= 96)).toBe(true);
+        expect(a.x >= 90 && a.x <= width - 90 && a.y >= 97 && a.y <= height - 90).toBe(true);
+        expect(nodes.slice(index + 1).every(b => Math.abs(a.x - b.x) >= 170 || Math.abs(a.y - b.y) >= 200)).toBe(true);
         if (index) {
           expect(a.y).toBeGreaterThan(root.y);
-          expect(linkPath(root, a, true)).not.toContain("NaN");
+          expect(orderPath(root, a, a.y - 40)).not.toContain("NaN");
         }
       }
     }
@@ -68,8 +69,8 @@ describe("agent map", () => {
   test("centers each delegator above its delegates", () => {
     const { parents } = agentTree([task("lead-a"), task("lead-b"),
       task("a1", { parentCallId: "lead-a" }), task("a2", { parentCallId: "lead-a" }), task("b1", { parentCallId: "lead-b" })]);
-    const { points } = agentLayout(parents);
-    const at = (id: string) => points.get(id)!;
+    const { seats } = agentLayout(parents);
+    const at = (id: string) => seats.get(id)!;
     expect(at("lead-a").x).toBe((at("a1").x + at("a2").x) / 2);
     expect(at("lead-b").x).toBe(at("b1").x);
     expect(at("root").x).toBe((at("lead-a").x + at("lead-b").x) / 2);
@@ -77,20 +78,58 @@ describe("agent map", () => {
     expect(at("lead-a").y).toBeLessThan(at("a1").y);
   });
 
-  test("curves each delegation from below the delegator's label straight into the delegate", () => {
-    expect(linkPath({ x: 300, y: 50 }, { x: 132, y: 226 }, true, 86)).toBe("M300,136 C300,181 132,181 132,226");
-    expect(linkPath({ x: 300, y: 50 }, { x: 300, y: 226 }, true, 86)).not.toContain("NaN");
+  test("draws a delegation as one right-angled turn, or straight down when aligned", () => {
+    expect(orderPath({ x: 300, y: 50 }, { x: 100, y: 200 }, 180))
+      .toBe("M300,50 V166 Q300,180 286,180 H114 Q100,180 100,194 V200");
+    const straight = orderPath({ x: 300, y: 50 }, { x: 300, y: 200 }, 180);
+    expect(straight).not.toContain("NaN");
+    expect(straight.match(/-?\d+(?=,)/g)!.every(x => x === "300")).toBe(true);
   });
 
-  test("bends peer links downward, below the labels and away from delegation lines", () => {
-    const control = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-      linkPath(a, b, false).split(" Q")[1].split(" ")[0].split(",").map(Number);
-    for (const [a, b] of [[{ x: 0, y: 200 }, { x: 300, y: 200 }], [{ x: 300, y: 200 }, { x: 0, y: 200 }]]) {
-      const [, y] = control(a, b);
-      // A quadratic peaks halfway to its control point.
-      expect((y - 200) / 2).toBeGreaterThan(LINE_DROP.agent);
+  test("messages bow upward in both directions and stop short of both heads", () => {
+    const a = { x: 0, y: 200 };
+    const b = { x: 300, y: 200 };
+    for (const [from, to] of [[a, b], [b, a]]) {
+      const { d, rest } = flightPath(from, to);
+      expect(rest.y).toBeLessThan(200);
+      // It rests past the middle, closer to the recipient.
+      expect(Math.abs(rest.x - to.x)).toBeLessThan(150);
+      const [start] = d.slice(1).split(",").map(Number);
+      expect(Math.abs(start - from.x)).toBeGreaterThan(15);
     }
-    expect(control({ x: 0, y: 200 }, { x: 168, y: 376 })[1]).toBeGreaterThan(288);
-    expect(linkPath({ x: 5, y: 5 }, { x: 5, y: 5 }, false)).not.toContain("NaN");
+    expect(flightPath(a, a).d).not.toContain("NaN");
+  });
+
+  test("places the note inside the map and off whatever it can avoid", () => {
+    const bounds = { width: 600, height: 400 };
+    const above = { x: 200, y: 100, w: 200, h: 90 };
+    const spot = noteSpot({ x: 300, y: 210 }, 180, 48, bounds, [above]);
+    expect(spot.x + 180 <= above.x || spot.x >= above.x + above.w || spot.y + 48 <= above.y || spot.y >= above.y + above.h).toBe(true);
+    const corner = noteSpot({ x: 0, y: 0 }, 180, 48, bounds, []);
+    expect(corner.x).toBeGreaterThanOrEqual(0);
+    expect(corner.y).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("agent rows", () => {
+  const rows = (...pairs: [string, string][]) => agentRows(new Map(pairs));
+
+  test("lists every agent right below its delegator, in delegation order", () => {
+    expect(rows(["a", "root"], ["b", "root"], ["a1", "a"], ["a2", "a"], ["a11", "a1"])
+      .map(row => [row.id, row.depth])).toEqual([["root", 0], ["a", 1], ["a1", 2], ["a11", 3], ["a2", 2], ["b", 1]]);
+    expect(rows()).toEqual([{ id: "root", depth: 0, last: true, through: [] }]);
+  });
+
+  test("runs a delegator's line past a branch only while more delegates follow", () => {
+    const byId = new Map(rows(["a", "root"], ["b", "root"], ["a1", "a"], ["a2", "a"], ["a11", "a1"], ["b1", "b"])
+      .map(row => [row.id, row]));
+    expect(byId.get("a11")!.through).toEqual([{ id: "root", depth: 0 }, { id: "a", depth: 1 }]);
+    expect(byId.get("a2")).toMatchObject({ last: true, through: [{ id: "root", depth: 0 }] });
+    expect(byId.get("b1")!.through).toEqual([]);
+  });
+
+  test("handles a very deep chain", () => {
+    const chain = Array.from({ length: 5000 }, (_, i): [string, string] => ["d" + i, i ? "d" + (i - 1) : "root"]);
+    expect(rows(...chain).at(-1)).toMatchObject({ id: "d4999", depth: 5000, through: [] });
   });
 });

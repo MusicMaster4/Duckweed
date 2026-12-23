@@ -1,60 +1,36 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { agentLayout, linkPath, LINE_DROP, type AgentGraph, type AgentLink } from "../../../lib/agents/subagentMap";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { agentLayout, flightPath, noteSpot, orderPath, pairId, type AgentGraph, type AgentLink, type Area, type Point } from "../../../lib/agents/subagentMap";
 import { subagentStatusLabel } from "../../../lib/agents/subagents";
-import type { AgentSessionState } from "../../../lib/agents/types";
-import { AgentProviderIcon } from "../AgentProviderIcon";
+import type { AgentItem, AgentSessionState } from "../../../lib/agents/types";
 import { ThreadIcon } from "../../ThreadIcon";
+import { AgentDesk, agentTone, DESK_HEAD, DESK_HEAD_RADIUS } from "./AgentDesk";
 
-const tones = ["#93d4be", "#ccafff", "#f5be84", "#91c9f8", "#f39da9", "#c2d880"];
+/** Finished and running tool calls, which set the height of the paper stack. */
+export const stepsTaken = (items: AgentItem[]) => items.reduce((sum, item) =>
+  sum + (item.kind === "tool" && item.tool !== "task" ? 1 : 0), 0);
 
-export function agentTone(index: number) {
-  return index < 0 ? "var(--map-project)" : tones[index % tones.length];
+/** The selected agent, everyone above it and everyone it set to work. */
+function chainOf(graph: AgentGraph, children: Map<string, string[]>, selected: string) {
+  const chain = new Set<string>();
+  for (let id: string | undefined = selected; id; id = graph.parents.get(id)) chain.add(id);
+  const below = [selected];
+  while (below.length) {
+    const id = below.pop()!;
+    chain.add(id);
+    below.push(...children.get(id) ?? []);
+  }
+  return chain;
 }
 
-// Paired leaves form a distinct rosette for each worker.
-function Rosette({ index }: { index: number }) {
-  const petals = 3 + index % 5;
-  return <svg viewBox="-16 -16 32 32" aria-hidden="true" className="map-rosette">
-    {Array.from({ length: petals }, (_, i) =>
-      <path key={i} transform={"rotate(" + (360 * i / petals + index * 17) + ")"}
-        d="M0-1C-5-5-5-11 0-15C5-11 5-5 0-1Z" opacity={1 - i * 0.52 / petals} />)}
-  </svg>;
-}
-
-function Connection({ link, path, highlighted, selected, label, onClick, mountedAt }: {
-  mountedAt: number;
-  link: AgentLink;
-  path: string;
-  label: string;
-  highlighted: boolean;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const count = link.exchanges.length;
-  const last = link.exchanges.at(-1);
-  const previous = useRef(last?.id);
-  const [pulse, setPulse] = useState<string | undefined>(() =>
-    last && last.at > mountedAt ? last.id : undefined);
-  useLayoutEffect(() => {
-    if (last && previous.current !== last.id && last.at >= Date.now() - 5000) setPulse(last.id);
-    previous.current = last?.id;
-  }, [last?.id, last?.at]);
-  const width = 1.3 + Math.min(6, Math.log2(1 + count) * 0.88);
-  return <g className="map-link" data-peer={!link.delegation} data-highlight={highlighted}
-    tabIndex={0} role="button" aria-pressed={selected} aria-label={label}
-    onClick={onClick} onKeyDown={event => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onClick();
-      }
-    }}>
-    <title>{label}</title>
-    <path d={path} stroke="transparent" strokeWidth={18} />
-    <path className="map-trace" d={path} style={{ strokeWidth: width }} />
-    {pulse && last?.id === pulse && <path key={pulse} d={path} pathLength={100}
-      className="map-pulse" strokeWidth={width + 1} onAnimationEnd={() => setPulse(undefined)}
-      style={{ animationDirection: last.from === link.from ? "normal" : "reverse" }} />}
-  </g>;
+function pressable(action: () => void) {
+  return {
+    role: "button", tabIndex: 0, onClick: action,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      action();
+    },
+  };
 }
 
 export function AgentNetwork({ graph, session, selected, pair, choose, connect }: {
@@ -65,17 +41,26 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   choose: (id: string) => void;
   connect: (id: string) => void;
 }) {
-  const { points, width, height } = useMemo(() => agentLayout(graph.parents), [graph.parents]);
+  const layout = useMemo(() => agentLayout(graph.parents), [graph.parents]);
   const viewport = useRef<HTMLDivElement>(null);
-  const [mountedAt] = useState(Date.now);
   const [space, setSpace] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState<number>();
-  const scale = zoom ?? Math.max(0.65, Math.min(space.width / width, space.height / height, 1.15));
+  const fit = Math.max(0.65, Math.min(space.width / layout.width, space.height / layout.height, 1.15));
+  const scale = zoom ?? fit;
+  // The steps fill the whole window when the fleet is small.
+  const width = Math.max(layout.width, space.width / fit);
+  const height = Math.max(layout.height, space.height / fit);
+  const step = height / layout.steps;
+  const at = (id: string): Point => {
+    const { x, y, depth } = layout.seats.get(id)!;
+    return { x: x + (width - layout.width) / 2, y: y + depth * (height - layout.height) / layout.steps };
+  };
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
   // Map point and screen offset to keep fixed through the next zoom render.
   const anchor = useRef<{ x: number; y: number; left: number; top: number }>();
   const [panning, setPanning] = useState(false);
+  const [pointed, setPointed] = useState<string>();
   function zoomTo(next: number, clientX?: number, clientY?: number) {
     const el = viewport.current!;
     const box = el.getBoundingClientRect();
@@ -90,7 +75,11 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   }
   const ids = ["root", ...graph.byId.keys()];
   const name = (id: string) => graph.byId.get(id)?.label ?? session.label;
+  const tone = (id: string) => agentTone(ids.indexOf(id) - 1);
   const active = pair ? [pair.from, pair.to] : [selected];
+  const chain = useMemo(() => pair || selected === "root" ? undefined : chainOf(graph, layout.children, selected),
+    [graph, layout, pair, selected]);
+  const faded = (id: string) => !!chain && !chain.has(id);
   useLayoutEffect(() => {
     const el = viewport.current!;
     const observer = new ResizeObserver(() => setSpace({ width: el.clientWidth, height: el.clientHeight }));
@@ -109,12 +98,12 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
   }, []);
-  const center = points.get(selected);
+  const center = at(selected);
   useLayoutEffect(() => {
     const el = viewport.current;
-    if (!el || !center) return;
+    if (!el) return;
     el.scrollTo({ left: center.x * scale - el.clientWidth / 2, top: center.y * scale - el.clientHeight / 2 });
-  }, [selected, zoom === undefined && scale, space.width, space.height, center?.x, center?.y]);
+  }, [selected, zoom === undefined && scale, space.width, space.height, center.x, center.y]);
   useLayoutEffect(() => {
     const el = viewport.current;
     const at = anchor.current;
@@ -127,7 +116,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   // Hold the middle button anywhere, or the left button on empty space, to pan.
   function pan(event: ReactPointerEvent<HTMLDivElement>) {
     const el = event.currentTarget;
-    const blank = event.button === 0 && !(event.target as Element).closest(".map-node, .map-link");
+    const blank = event.button === 0 && !(event.target as Element).closest("[data-hit]");
     if (event.button !== 1 && !blank) return;
     event.preventDefault();
     el.setPointerCapture(event.pointerId);
@@ -145,53 +134,111 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
     el.addEventListener("pointercancel", end);
   }
 
-  const links = [...graph.links.values()];
+  const taken = new Map(ids.map(id => [id, stepsTaken(graph.byId.get(id)?.items ?? session.items)]));
+  const most = Math.max(1, ...taken.values());
+  const head = (id: string) => ({ x: at(id).x + DESK_HEAD.x, y: at(id).y + DESK_HEAD.y });
+  // Over two or more columns there is room for the name beside the desk,
+  // which leaves the space below it to the arrows.
+  const beside = (id: string) => id === "root" || (layout.children.get(id)?.length ?? 0) > 1;
+  // A worker's name starts lower, under the messages that reach its head.
+  const besideTop = (id: string) => id === "root" ? -97 : -84;
+  const label = Math.min(16, Math.max(12, 11 / scale));
+
+  const orders = [...graph.parents].flatMap(([id, boss]) => {
+    const link = graph.links.get(pairId(boss, id));
+    if (!link) return [];
+    const from = at(boss);
+    const to = head(id);
+    const y = to.y - DESK_HEAD_RADIUS - 3;
+    return [{ id, boss, link,
+      d: orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, { x: to.x, y: y - 9 }, y - 22),
+      tip: "M" + (to.x - 9) + " " + (y - 12) + "h18l-9 12Z" }];
+  });
+
+  // Only the newest message flies, so talk never competes with delegation.
+  // An open conversation, or those of the selected agent, are drawn as well.
+  const last = graph.exchanges.at(-1);
+  const flight = last && flightPath(head(last.from), head(last.to));
+  const talks = [...graph.links.values()].filter(link => !link.delegation && (pair ? pair === link :
+    selected !== "root" && (link.from === selected || link.to === selected)));
+  const note = last && flight && { w: 15.2 * label, h: 4 * label, text: last.text.replace(/\s+/g, " ").trim() };
+  const spot = note?.text ? noteSpot(flight!.rest, note.w, note.h, { width, height }, ids.flatMap((id): Area[] => {
+    const p = at(id);
+    return [
+      { x: p.x - 60, y: p.y - 97, w: 120, h: 130 },
+      beside(id) ? { x: p.x + 48, y: p.y + besideTop(id), w: 122, h: 4 * label } : { x: p.x - 86, y: p.y + 52, w: 172, h: 3 * label },
+      // Keep clear of the arrow that brings the work in.
+      { x: p.x - 88, y: p.y - 131, w: 176, h: 20 },
+    ];
+  })) : undefined;
+
   return <div className="map-canvas">
     <div className="map-viewport" ref={viewport} data-panning={panning} onPointerDown={pan}
       onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}>
       <div className="map-bounds" style={{ width: width * scale, height: height * scale }}>
         <div className="map-plane" style={{ width, height, transform: "scale(" + scale + ")",
-          "--map-label": Math.min(16, Math.max(12, 11 / scale)) + "px" } as CSSProperties}>
-          <svg className="map-lines" width={width} height={height} aria-label="Agent connections">
-            {links.map(link => {
-              const a = points.get(link.from);
-              const b = points.get(link.to);
-              if (!a || !b) return null;
-              const n = link.exchanges.length;
-              return <Connection key={link.id} link={link} mountedAt={mountedAt} path={linkPath(a, b, link.delegation, link.from === "root" ? LINE_DROP.lead : LINE_DROP.agent)}
-                highlighted={pair ? pair === link : selected !== "root" && (selected === link.from || selected === link.to)}
-                selected={pair === link} onClick={() => connect(link.id)}
-                label={name(link.from) + " and " + name(link.to) + ", " +
-                  (n === 1 ? "1 exchange" : n + " exchanges")} />;
+          "--map-label": label + "px" } as CSSProperties}>
+          <svg className="map-lines" width={width} height={height} aria-label="Who delegated to whom">
+            {Array.from({ length: layout.steps }, (_, i) => <g key={i} className="map-step">
+              <rect y={step * i} width={width} height={step} opacity={Math.min(1, 0.5 + i * 0.5)} />
+              <path d={"M0 " + (step * (i + 1) - 1.5) + "H" + width} />
+            </g>)}
+            {ids.map((id, i) => {
+              const p = at(id);
+              const worker = graph.byId.get(id);
+              return <g key={id} className="map-desk" data-hit data-active={active.includes(id)} data-faded={faded(id)}
+                transform={"translate(" + p.x + " " + p.y + ")"} style={{ color: agentTone(i - 1) }} onClick={() => choose(id)}>
+                <AgentDesk index={i - 1} worker={worker} session={session} pile={taken.get(id)! / most}
+                  status={worker?.status ?? (session.status === "working" ? "running" : session.status)} /></g>;
             })}
+            {orders.map(({ id, link, boss, d, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
+              data-faded={faded(id)} aria-pressed={pair === link} aria-label={name(boss) + " delegated to " + name(id)}
+              style={{ color: tone(boss) }} {...pressable(() => connect(link.id))}
+              onPointerEnter={() => setPointed(id)} onPointerLeave={() => setPointed(undefined)}
+              onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setPointed(id); }} onBlur={() => setPointed(undefined)}>
+              <path className="map-hit" d={d} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+            </g>)}
+            {/* Arrows share their trunk, so the lit ones are drawn again above all others. */}
+            {orders.filter(({ id, link }) => id === pointed || link === pair).map(({ id, d, tip }) =>
+              <g key={id} className="map-order-lit" data-state={graph.byId.get(id)!.status} aria-hidden>
+                <path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+              </g>)}
           </svg>
           {ids.map((id, i) => {
             const worker = graph.byId.get(id);
-            const pos = points.get(id)!;
-            const status = worker?.status ?? (session.status === "working" ? "running" : session.status);
-            const label = worker ? subagentStatusLabel(worker.status) : "Lead";
-            const detail = worker ? label + " · " + worker.activity : label;
+            const p = at(id);
+            const status = worker ? subagentStatusLabel(worker.status) : "Lead";
             const title = name(id);
-            return <button key={id} type="button" className="map-node" data-state={status}
-              aria-pressed={active.includes(id)} aria-label={title + ", " + label} title={title + "\n" + detail}
-              style={{ left: pos.x, top: pos.y, "--node-color": agentTone(i - 1) } as CSSProperties}
-              onClick={() => choose(id)}>
-              <span className="map-avatar">
-                {worker ? <Rosette index={i - 1} /> : <AgentProviderIcon agent={session.agent} program={session.program} />}
-                {worker && status !== "running" && <i aria-hidden="true">{
-                  status === "done" ? "✓" : status === "error" ? "!" : status === "pending" ? "…" : "?"
-                }</i>}
-              </span>
-              <span className="map-name"><span>{title}</span></span>
-            </button>;
+            return <button key={id} type="button" className="map-name" data-hit data-beside={beside(id)} data-faded={faded(id)}
+              aria-pressed={active.includes(id)} aria-label={title + ", " + status}
+              title={title + "\n" + status + (worker ? " · " + worker.activity : "")}
+              style={{ left: p.x + (beside(id) ? 48 : 0), top: p.y + (beside(id) ? besideTop(id) : 54),
+                maxWidth: id === "root" ? 220 : beside(id) ? 122 : 168, "--tone": agentTone(i - 1) } as CSSProperties}
+              onClick={() => choose(id)}><span>{title}</span></button>;
           })}
+          <svg className="map-lines map-talk" width={width} height={height}>
+            {talks.map(link => {
+              const { d } = flightPath(head(link.from), head(link.to));
+              const count = link.exchanges.length;
+              return <g key={link.id} data-hit aria-pressed={pair === link} style={{ color: tone(link.exchanges.at(-1)!.from) }}
+                aria-label={name(link.from) + " and " + name(link.to) + ", " + (count === 1 ? "1 exchange" : count + " exchanges")}
+                {...pressable(() => connect(link.id))}><path className="map-hit" d={d} /><path className="map-flight" d={d} /></g>;
+            })}
+            {last && flight && <g key={last.id} style={{ color: tone(last.from) }}>
+              <path className="map-flight" d={flight.d} />
+              <g className="map-courier" style={{ offsetPath: "path('" + flight.d + "')" }}>
+                <path d="M13 0-11-9-6 0-11 9Z" /><path d="M13 0H-6" /></g>
+            </g>}
+          </svg>
+          {last && note && spot && <button key={last.id} type="button" className="map-note" data-hit
+            aria-label={"Latest: " + name(last.from) + " to " + name(last.to)} title={last.text}
+            style={{ left: spot.x, top: spot.y, width: note.w, "--tone": tone(last.from) } as CSSProperties}
+            onClick={() => connect(pairId(last.from, last.to))}><span>{note.text}</span></button>}
         </div>
       </div>
     </div>
     <div className="map-controls">
-      <div className="map-key">
-        <span>Delegation</span>{links.some(link => !link.delegation) && <span>Direct messages</span>}
-      </div>
+      <p>Each arrow has the color of whoever delegated.</p>
       <div className="map-zoom">
         <button aria-label="Zoom out" disabled={scale <= 0.45} onClick={() => zoomTo(scale - .15)}>−</button>
         <button aria-label="Reset zoom" onClick={() => setZoom(undefined)}>{Math.round(scale * 100)}%</button>

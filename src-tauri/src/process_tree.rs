@@ -47,6 +47,8 @@ pub struct ProcessDetails {
     pub command: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub started_at: Option<u64>,
+    /// Monotonic CPU and I/O sample, compared only within one process lifetime.
+    pub activity: Option<u64>,
 }
 
 /// Long enough to tell two dev servers apart, short enough to stay a label.
@@ -69,13 +71,68 @@ pub fn process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
     details
 }
 
+/// Windows keeps the original parent's numeric PID even after it exits.
+/// Only inspect candidate links, and only once per PID in this snapshot.
+#[cfg(any(windows, test))]
+pub fn check_parent_times(
+    mut created: impl FnMut(u32) -> Option<u64>,
+) -> impl FnMut(u32, u32) -> bool {
+    let mut times = HashMap::new();
+    move |parent, child| {
+        let parent = *times.entry(parent).or_insert_with(|| created(parent));
+        let child = *times.entry(child).or_insert_with(|| created(child));
+        // Keep the process table's link when either timestamp is unavailable.
+        !matches!((parent, child), (Some(p), Some(c)) if c < p)
+    }
+}
+
+#[cfg(windows)]
+pub fn parent_check() -> impl FnMut(u32, u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    check_parent_times(|pid| unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let time = process_times(handle).map(|(created, _)| created);
+        CloseHandle(handle);
+        time
+    })
+}
+
+#[cfg(not(windows))]
+pub fn parent_check() -> impl FnMut(u32, u32) -> bool {
+    |_, _| true
+}
+
+#[cfg(windows)]
+fn process_times(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<(u64, u64)> {
+    use std::mem::zeroed;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+    unsafe {
+        let mut created = zeroed();
+        let mut exited = zeroed();
+        let mut kernel = zeroed();
+        let mut user = zeroed();
+        if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        let ticks = |time: windows_sys::Win32::Foundation::FILETIME| {
+            (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+        };
+        Some((ticks(created), ticks(kernel) + ticks(user)))
+    }
+}
+
 #[cfg(windows)]
 fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
     use std::ffi::c_void;
-    use std::mem::zeroed;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     // The documented way to read another process's command line without
@@ -130,16 +187,12 @@ fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
                 }
             }
 
-            let mut created: FILETIME = zeroed();
-            let mut exited: FILETIME = zeroed();
-            let mut kernel: FILETIME = zeroed();
-            let mut user: FILETIME = zeroed();
-            if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
-                let ticks =
-                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-                entry.started_at = ticks
-                    .checked_sub(UNIX_EPOCH_AS_FILETIME)
-                    .map(|ticks| ticks / 10_000);
+            if let Some((created, cpu)) = process_times(handle) {
+                entry.started_at = created.checked_sub(UNIX_EPOCH_AS_FILETIME).map(|t| t / 10_000);
+                let mut io: IO_COUNTERS = std::mem::zeroed();
+                if GetProcessIoCounters(handle, &mut io) != 0 {
+                    entry.activity = Some(cpu + io.ReadOperationCount + io.WriteOperationCount);
+                }
             }
             CloseHandle(handle);
             details.insert(pid, entry);
@@ -168,7 +221,7 @@ fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
                 .ok()
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|elapsed| elapsed.as_millis() as u64);
-            (pid, ProcessDetails { command, started_at })
+            (pid, ProcessDetails { command, started_at, activity: None })
         })
         .collect()
 }
@@ -199,7 +252,7 @@ fn platform_process_details(pids: &[u32]) -> HashMap<u32, ProcessDetails> {
             let pid = fields.next()?.parse().ok()?;
             let started_at = parse_elapsed(fields.next()?).map(|secs| now.saturating_sub(secs * 1000));
             let command = fields.collect::<Vec<_>>().join(" ");
-            Some((pid, ProcessDetails { command: Some(command), started_at }))
+            Some((pid, ProcessDetails { command: Some(command), started_at, activity: None }))
         })
         .collect()
 }
@@ -237,9 +290,13 @@ fn platform_parents_with_children(wanted: &HashSet<u32>) -> HashSet<u32> {
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
 
         let mut found = HashSet::new();
+        let mut valid_parent = parent_check();
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
-                if wanted.contains(&entry.th32ParentProcessID) {
+                if wanted.contains(&entry.th32ParentProcessID)
+                    && !found.contains(&entry.th32ParentProcessID)
+                    && valid_parent(entry.th32ParentProcessID, entry.th32ProcessID)
+                {
                     found.insert(entry.th32ParentProcessID);
                     if found.len() == wanted.len() {
                         break;
@@ -426,6 +483,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
+        #[cfg(windows)]
+        assert!(own.activity.is_some());
         let started = own.started_at.expect("a start time");
         // Started before now, and not in some other epoch.
         assert!(started <= now && now - started < 24 * 60 * 60 * 1000);

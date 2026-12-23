@@ -447,16 +447,26 @@ activity, plan, output, and file changes. When the child thread accepts input,
 you can send it a follow-up or redirect it without leaving the parent session.
 
 Click **Agents** in the thread header (or **Agent map** in the subagent list)
-to see delegation and direct messages for that thread. The map reads top-down:
-the lead agent sits at the top and each worker sits below the agent that
-delegated to it. Click outside the map to close it. Select a worker to read
+to see delegation and direct messages for that thread. The map is a staircase of
+desks: the lead agent sits on the top step and each worker sits one step below
+the agent that delegated to it, joined by an arrow in the delegator's color.
+An open laptop means the agent is working, a closed one that it finished, and an
+empty chair that it is queued. The paper stack grows with the steps taken. Only
+the latest message flies between desks. Click outside the map to close it. Select a worker to read
 its exchanges, open **Transcript**, or use **Open in thread** to focus it in the
-conversation with the agent list beside it. Select a line
-to see just that pair's exchanges. Lines get thicker as exchanges accumulate.
+conversation with the agent list beside it. Selecting a worker also draws its
+direct messages and dims everyone outside its chain of delegation. Select an
+arrow or a message line to see just that pair's exchanges.
 The map shows the child's working folder when reported and otherwise identifies
 the thread's project. Some providers report delivery without message text or
-only expose a final result. Android shows the map for the current thread with
-the history available on the device.
+only expose a final result.
+
+On Android, open the map from the subagent list or from **Agent map** in the
+thread's three-dot menu, which appears when the thread has subagents. It lists
+the same desks top to bottom, with each worker indented under the agent that
+delegated to it. Filter by status, tap an agent for its transcript and
+messages, or open **Messages** to follow every exchange. It uses the history
+available on the device, so it also works while the desktop is offline.
 
 The model picker reads the active CLI's catalog. Opening the model or effort
 menu, using the corresponding slash commands, or returning to the app lets
@@ -533,15 +543,22 @@ current interface and continue running until you exit them.
 
 ## Statistics
 
-Open **Settings > Statistics** to compare threads opened and focused time over
-7, 14, or 30 days. Select a date to see both values. Switch the model list to
-**Open now** to include sleeping threads and see their current models.
+Open **Settings > Statistics** to compare threads, agent turns and focus time
+over 7, 14 or 30 days, or choose **All time** for all available workspace history.
+Longer ranges group the chart by week, month or year. Hover over a bar to see
+its breakdown. Switch the model list to **Open now** to include sleeping threads
+and see their current models.
+
+**Weekly focus** maps focused time by weekday and local hour. **Daily records**
+shows the most recent day to reach each peak. Averages use days with at least
+one thread opening, agent turn or focus sample.
 
 Each new or resumed project thread counts once under its first reported model.
 Restoring an existing workspace or changing tabs does not add another opening.
 Focused time excludes hidden windows, lockouts and long timer gaps during sleep.
-Counters start with this version and stay in the local workspace for 30 days.
-Statistics never scan old conversations or query provider quotas.
+Daily counters stay in the local workspace. Earlier versions kept only 30 days,
+so **All time** starts with the oldest remaining data. Statistics never scan
+old conversations or query provider quotas.
 
 ## Local data and public sharing
 

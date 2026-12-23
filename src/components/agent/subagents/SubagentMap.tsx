@@ -5,7 +5,8 @@ import type { SubagentInteraction } from "../../../lib/agents/subagentInteractio
 import { subagentFleetStatusLabel, subagentStatusLabel, type SubagentSummary } from "../../../lib/agents/subagents";
 import type { AgentSessionState } from "../../../lib/agents/types";
 import { ThreadIcon } from "../../ThreadIcon";
-import { AgentNetwork, agentTone } from "./AgentNetwork";
+import { agentTone } from "./AgentDesk";
+import { AgentNetwork } from "./AgentNetwork";
 import { SubagentFocus } from "./SubagentFocus";
 import "./SubagentMap.css";
 import { useBackdropDismiss } from "../../../lib/dialogBackdrop";
@@ -32,7 +33,7 @@ const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digi
 const kind = { assignment: "Task", result: "Result", message: "Message" };
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-function Entry({ event, graph, lead, choose }: {
+export function MapEntry({ event, graph, lead, choose }: {
   event: SubagentInteraction;
   graph: AgentGraph;
   lead: string;
@@ -134,7 +135,7 @@ function NetworkView({ thread, initialCall, inspect, open, projectName = folderN
           <>
             {feed.length === 0 && <p className="map-empty">No exchanges reported by {session.label}.</p>}
             {feed.slice(-count).reverse().map(event =>
-              <Entry key={event.id} event={event} graph={graph} lead={session.label} choose={choose} />)}
+              <MapEntry key={event.id} event={event} graph={graph} lead={session.label} choose={choose} />)}
             {feed.length > count && <button className="map-earlier" onClick={() => setCount(count + 40)}>Show earlier exchanges</button>}
           </>}
       </div>

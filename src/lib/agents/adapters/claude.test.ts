@@ -834,6 +834,32 @@ describe("claude adapter", () => {
     const task = (h: ReturnType<typeof harness>) =>
       h.state().items.find((item) => item.kind === "tool" && item.tool === "task");
 
+    test("visits all 80 children beyond the native cap even when an earlier group fails", async () => {
+      jest.useFakeTimers();
+      let failed = false;
+      const h = diskHarness(ids => {
+        if (!failed) {
+          failed = true;
+          throw new Error("Disk temporarily unavailable");
+        }
+        return ids.map(id => snapshot(id, { finished: true, transcriptEnded: true }));
+      });
+      h.adapter.prompt({ text: "Delegate this", images: [] }, h.ctx);
+      for (let i = 0; i < 80; i++) launchBackgroundAgent(h, "call-" + i, "agent-" + i);
+      h.feed({ type: "result", is_error: false });
+      jest.advanceTimersByTime(15_000);
+      await settle();
+      await settle();
+      expect(h.reads.map(batch => batch.length)).toEqual([16, 16, 16, 16, 16]);
+      expect(new Set(h.reads.flat()).size).toBe(80);
+      expect(h.state().items.filter(item => item.kind === "tool" && item.status === "done")).toHaveLength(64);
+      jest.advanceTimersByTime(15_000);
+      await settle();
+      expect(h.reads.at(-1)).toEqual(h.reads[0]);
+      expect(h.state().items.filter(item => item.kind === "tool" && item.status === "done")).toHaveLength(80);
+      await h.adapter.dispose?.(h.ctx);
+    });
+
     test("settles an agent Claude finished on disk but never reported", async () => {
       jest.useFakeTimers();
       const h = diskHarness((ids) => ids.map((id) => snapshot(id, {
@@ -1075,6 +1101,69 @@ describe("claude adapter", () => {
     h.feed({ type: "assistant", message: { content: [{ type: "text", text: "Reviewed" }], stop_reason: "end_turn" } });
     expect(h.state().status).toBe("idle");
   });
+
+  test.each([true, false])("Claude timeout text after output respects intentional backgrounding (%s)", (explicit) => {
+    const h = harness();
+    const command = "find / -type d -name package";
+    h.feed({ type: "assistant", message: { content: [{
+      type: "tool_use", id: "call", name: "Bash", input: { command, run_in_background: explicit },
+    }] } });
+    h.feed({ type: "user", message: { content: [{
+      type: "tool_result", tool_use_id: "call",
+      content: "Partial output\nCommand did not complete within its 120s timeout and was moved to the background (ID: job).",
+    }] } });
+    const shell = {
+      pid: 3, parent: 2, name: "bash.exe", command: "bash -c \"{ eval '" + command + "'; }\"",
+      started_at: Date.now() - 120_000, owner_started_at: 0, depth: 0, owner_kind: "agent" as const,
+      owner_id: "t1", activity: 15,
+    };
+    const port = { pid: 3, process: shell.name, owner_id: "t1", owner_kind: "agent" as const,
+      forward: null, address: "127.0.0.1", port: 8080 };
+    const scan = (at: number, listening = false) => {
+      h.adapter.observeProcesses!(h.state(), {
+        processes: [shell], ports: listening ? [port] : [], scanned_at: at,
+      }, h.ctx);
+      return h.state().runtimeTasks![0];
+    };
+    for (let i = 0; i <= 6; i++) expect(scan(i * 10_000, true).stalledPid).toBeUndefined();
+    expect(scan(70_000).stalledPid).toBeUndefined();
+    expect(scan(150_000).stalledPid).toBeUndefined();
+    for (let i = 16; i < 21; i++) scan(i * 10_000);
+    expect(scan(210_000).stalledPid).toBe(explicit ? undefined : 3);
+    expect(scan(220_000, true).stalledPid).toBeUndefined();
+    h.feed({ type: "system", subtype: "task_notification", task_id: "job", status: "completed" });
+    expect(scan(230_000)).toMatchObject({ id: "job", status: "done" });
+  });
+
+  test.each(["queue-operation", "attachment", "system", "TaskOutput"])(
+    "Claude's killed status settles only the matching command via %s", source => {
+      const h = harness();
+      for (const id of ["search", "build"]) {
+        h.feed({ type: "system", subtype: "task_started", task_type: "local_bash", task_id: id });
+      }
+      const notification = [
+        "<task-notification>", "<task-id>search</task-id>", "<tool-use-id>call</tool-use-id>",
+        "<output-file>search.output</output-file>", "<status>killed</status>", "</task-notification>",
+      ].join("\n");
+      if (source === "system") {
+        h.feed({ type: "system", subtype: "task_notification", task_id: "search", status: "killed" });
+      } else if (source === "TaskOutput") {
+        h.feed({ type: "assistant", message: { content: [{
+          type: "tool_use", id: "check", name: "TaskOutput", input: { task_id: "search" },
+        }] } });
+        h.feed({ type: "user", toolUseResult: { task: { task_id: "search", status: "killed" } },
+          message: { content: [{ type: "tool_result", tool_use_id: "check", content: "[killed]" }] } });
+      } else if (source === "attachment") {
+        h.feed({ type: source, attachment: { prompt: notification } });
+      } else {
+        h.feed({ type: source, content: notification });
+      }
+      h.feed({ type: "system", subtype: "task_progress", task_type: "local_bash", task_id: "search" });
+      expect(h.state().runtimeTasks?.map(t => [t.id, t.status])).toEqual([
+        ["search", "stopped"], ["build", "running"],
+      ]);
+    },
+  );
 
   test("TaskOutput can confirm a command ended before the notification arrives", () => {
     const h = harness();

@@ -2,19 +2,33 @@
 
 The Android companion opens Threads with the last selected filter. Threads are grouped by project, with the same project names, colors and icons as desktop. Like the desktop, pinned projects come first, then the most recently used project, and inside each project pinned threads come first, then the newest thread. Leaving a thread or switching pages dismisses the keyboard and preserves the draft.
 
+## Look and controls
+
+The phone uses the desktop palette, surfaces and icons. `scripts/gen-android-glyphs.mjs` writes the Android drawables from the outlines in `src/lib/icons.ts`, `src/lib/tabIcons.ts` and the desktop provider marks, and a test fails while the two differ. Run it after changing an icon. The palette in `values/colors.xml` is checked against `src/styles.css` the same way.
+
+Every menu, choice, confirmation and short input is one component, `MobileSheet`. It has the surface of a desktop menu and docks at the bottom of the screen. Back, a tap outside or a downward drag closes it, so menus have no Cancel row.
+
+Text appears only when it adds something. A thread shows its provider mark, its title, and a state when it is not simply ready. Each screen has one title. An online desktop is a green dot; other connection states add a word. Empty pages show an ASCII scene and one line. Long press a navigation icon to see its name.
+
 ## Shared agent interface
 
 Android bundles the desktop React timeline for Codex, Claude, Grok, Cursor, and OpenCode. Thinking, tool calls, plans, goals, subagent details, and provider animations use the same components and normalized session state as desktop. The native header, approvals, questions, composer, and image attachments surround that timeline.
 
-The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials or a JavaScript native bridge. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
+The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials. Its JavaScript bridge only sends and closes side chats and reports the state of the agent map. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
 
 Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately. A desktop rejection replaces a relay acknowledgement with the reason and a retry action. The retry dialog shows the original text and checks the current destination. An agent prompt cannot be retried as shell input. When an older record lacks a mode, the dialog explicitly identifies the current destination before sending. A schedule clears the composer once the relay accepts it, and a failed schedule restores the draft.
 
+## Agent map
+
+Threads with subagents offer **Agent map** in the three-dot menu and in the subagent list. The phone draws the delegation tree as a single column that only scrolls down, using the desks and colors of the desktop map. Lines take the color of the agent that delegated, and a dotted end marks a queued worker. Status filters show a flat list, and the newest message stays at the bottom.
+
+Tap an agent to see its status, who delegated to it, its own delegates, its transcript and its messages. Back returns to the previous agent, then to the map, then to the conversation. The composer and the model controls are hidden while the map is open; approvals stay visible. The map reads the history stored on the phone, so it stays available while the desktop is offline.
+
 ## Agent controls
 
-- Model and thinking effort selectors show the actual choices reported by the desktop provider and apply them to that desktop session.
-- Stop interrupts the current agent turn.
-- Conversation actions include history, resume, a new conversation, and closing the terminal. History availability follows the desktop provider; Cursor currently has no saved-session browser.
+- The model and effort sit under the message, like on desktop. They show the actual choices reported by the desktop provider and apply them to that desktop session.
+- Stop takes the place of Send while the agent works and the message is empty. The three-dot menu always offers it as well, including during an approval, when the composer is hidden.
+- The three-dot menu has the schedule, a new conversation, history, the Inbox actions and closing the thread. It is available for plain terminals too. History availability follows the desktop provider; Cursor currently has no saved-session browser.
 - History responses carry their request ID so an earlier response cannot populate a newer request.
 - Scheduling supports 5, 15, or 30 minutes, a custom date and time, or completion of another working agent on the same desktop. Confirmed schedules appear above the composer and can be cancelled. A schedule that sends the desktop draft is removed if the draft is empty when its time comes.
 - Scheduling uses the desktop draft and delivery mechanism. Duckweed must remain open on desktop for delivery, including when its window is minimized.
@@ -26,7 +40,7 @@ Search by thread, project, path, branch, agent or model. Swipe the filter bar to
 
 Inbox includes unread results, approvals, errors and recently reviewed threads within the desktop grace period. In the Inbox filter, a reviewed thread shows the desktop countdown pie, which drains until the thread leaves the Inbox. A completion in the visible thread stays unread until you tap Mark read or explicitly open that thread again. Automatic navigation does not mark it read. Replying from Inbox advances to another pending thread, then a reviewed one, without jumping to new arrivals while sending. Navigation is skipped if you switch threads or start a new draft during delivery.
 
-Open Projects to browse synced folders. Choose a project, then New thread to start a terminal, Claude Code, Codex, Antigravity or a custom command. A missing folder is muted and cannot start a thread. Availability, recent folders and review grace require an updated desktop.
+Start a thread from the pencil next to the search, or from the plus in a project heading. Projects lists the synced folders; a project heading in the thread list opens the same page. Each path offers Claude Code, Codex, Antigravity, a terminal or a custom command. A missing folder is muted and cannot start a thread. Availability, recent folders and review grace require an updated desktop.
 
 List differences are calculated off the UI thread. Clearing a query cancels a pending filtered result. Renames update detail headers, and terminals closed on desktop become read-only on mobile. Threads and Projects both support pull to refresh.
 

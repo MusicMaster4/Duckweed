@@ -3,15 +3,19 @@ import { threadModel } from "../hooks/useStatistics";
 import { AGENTS } from "../lib/agents/catalog";
 import { shortModelLabel } from "../lib/agents/types";
 import { formatUsageDuration as duration } from "../lib/dailyUsage";
-import { modelKey, NO_MODEL, statistics } from "../lib/statistics";
-import { breakdown, summarizeActivity, type ActivityDay, type Lab } from "../lib/statisticsSummary";
+import { modelKey, NO_MODEL, statistics, type StatisticsRange } from "../lib/statistics";
+import { activityColumns, breakdown, summarizeActivity, type ActivityDay, type Lab } from "../lib/statisticsSummary";
 import type { Tab } from "../lib/types";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
 import { ThreadIcon } from "./ThreadIcon";
 import "./StatisticsPanel.css";
 
 const dateLabel = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const fullDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+const monthLabel = new Intl.DateTimeFormat("en-US", { month: "short" });
 const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const decimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format;
+const hourLabel = (h: number) => String(h % 24).padStart(2, "0") + ":00";
 const count = new Intl.NumberFormat("en-US").format;
 const dateOf = (key: string) => new Date(key + "T12:00:00");
 const labColor = (lab: Lab) => lab === "other" ? "var(--text-faint)" : AGENTS[lab].accent;
@@ -32,55 +36,67 @@ function LabIcon({ lab }: { lab: Lab }) {
   return lab === "other" ? <ThreadIcon name="terminal" /> : <AgentProviderIcon agent={lab} />;
 }
 
-function DailyChart({ days, metric, data, dates }: {
-  days: ActivityDay[]; metric: Metric; data: Breakdown; dates: string;
+function ActivityChart({ days, metric, data }: {
+  days: ActivityDay[]; metric: Metric; data: Breakdown;
 }) {
   const [hover, setHover] = useState<string>();
   const focus = metric === "focusedMs";
   const format = focus ? duration : count;
-  const max = Math.max(...days.map(day => day[metric]));
-  const columns = useMemo(() => days.map((day, i) => {
-    const date = dateOf(day.date);
-    const label = dateLabel.format(date);
-    const tick = days.length === 7 ? weekday.format(date)
-      : days.length === 14 || i % 5 === 0 || i === days.length - 1 ? date.getDate() : "";
-    const amounts = data.daily[i];
-    return { day, label, tick, amounts };
-  }), [days, data]);
-  const picked = columns.find(c => c.day.date === hover);
-  const peak = columns.find(c => c.day[metric] === max)!;
-  const unit = metrics.find(m => m.key === metric)!.name.toLowerCase();
-  const valueLabel = (n: number) => format(n) + " " + (!focus && n === 1 ? unit.slice(0, -1) : unit);
+  const { columns, unit } = useMemo(() => activityColumns(days, metric, data.daily), [days, metric, data]);
+  const max = Math.max(...columns.map(c => c.value));
+  const picked = columns.find(c => c.start === hover);
+  const peak = columns.find(c => c.value === max)!;
+  const name = metrics.find(m => m.key === metric)!.name.toLowerCase();
+  const valueLabel = (n: number) => format(n) + " " + (!focus && n === 1 ? name.slice(0, -1) : name);
+  const first = columns[0].start;
+  const last = columns[columns.length - 1].end;
+  const multiYear = first.slice(0, 4) !== last.slice(0, 4);
+  const fmt = multiYear ? fullDate : dateLabel;
+  const label = (c: typeof columns[number]) => c.start === c.end
+    ? fmt.format(dateOf(c.start)) : fmt.formatRange(dateOf(c.start), dateOf(c.end));
+  const tick = (start: string, i: number) => {
+    const date = dateOf(start);
+    if (unit === "day" && columns.length === 7) return weekday.format(date);
+    if (unit === "day") return date.getDate();
+    if (i % Math.ceil(columns.length / 4)) return "";
+    if (unit === "year") return date.getFullYear();
+    if (unit === "month") return monthLabel.format(date) + (multiYear ? " '" + start.slice(2, 4) : "");
+    return dateLabel.format(date);
+  };
   return <>
-    <div className="statistics-plot" data-days={days.length} onPointerLeave={() => setHover(undefined)}>
-      {columns.map(({ day, tick, label, amounts }) => {
-        const n = day[metric];
-        const detail = focus ? "" : [...amounts].map(([lab, value]) => labNames[lab] + " " + count(value)).join(", ");
+    <div className="statistics-plot" data-dense={columns.length > 14} data-medium={columns.length > 7}
+      data-unit={unit} role="group" aria-label={"Activity by " + unit} onPointerLeave={() => setHover(undefined)}>
+      {columns.map((column, i) => {
+        const { start, value: n, amounts } = column;
+        const detail = [...amounts].map(([lab, value]) => labNames[lab] + " " + count(value)).join(", ");
         const height = n ? Math.max(3, n / max * 100) + "%" : 0;
-        return <button key={day.date} type="button" aria-label={[label, valueLabel(n), detail].filter(Boolean).join(", ")}
-          className={picked?.day === day ? "is-picked" : ""}
-          onPointerEnter={() => setHover(day.date)} onFocus={() => setHover(day.date)}
-          onBlur={() => setHover(undefined)} onClick={() => setHover(day.date)}>
+        return <button key={start} type="button" aria-label={[label(column), valueLabel(n), detail].filter(Boolean).join(", ")}
+          className={picked === column ? "is-picked" : ""}
+          onPointerEnter={() => setHover(start)} onFocus={() => setHover(start)}
+          onBlur={() => setHover(undefined)} onClick={() => setHover(start)}>
           <span className="statistics-stack" style={{ height }}>
             {focus ? <i style={{ background: "var(--accent)", flex: 1 }} /> : data.labs.map(([lab]) =>
               amounts.has(lab) && <i key={lab} style={{ background: labColor(lab), flex: amounts.get(lab) }} />)}
           </span>
           {n > 0 && <b style={{ bottom: height }}>{format(n)}</b>}
-          <small>{tick}</small>
+          <small>{tick(start, i)}</small>
         </button>;
       })}
-      {!max && <span className="statistics-blank">No {unit} yet</span>}
+      {!max && <span className="statistics-blank">No {name} yet</span>}
     </div>
     <div className="statistics-legend">
-      <span>{picked ? picked.label : dates}
-        {picked && !focus && <b>{valueLabel(picked.day[metric])}</b>}
+      <span>{!picked && { day: "", week: "Weekly · ", month: "Monthly · ", year: "Yearly · " }[unit]}
+        {picked ? label(picked) : fmt.formatRange(dateOf(first), dateOf(last))}
+        {picked && !focus && <b>{valueLabel(picked.value)}</b>}
       </span>
-      {focus && max > 0 && <span><ThreadIcon name="clock" />
-        {!picked && "Peak · " + peak.label}<b>{duration(picked ? picked.day.focusedMs : max)}</b>
-      </span>}
-      {!focus && data.labs.map(([lab, n]) => <span key={lab} title={labNames[lab]}>
-        <LabIcon lab={lab} /><span>{labNames[lab]}</span><b>{count(picked ? picked.amounts.get(lab) ?? 0 : n)}</b>
-      </span>)}
+      <div className="statistics-values">
+        {focus && max > 0 && <span><ThreadIcon name="clock" />
+          {!picked && "Peak · " + label(peak)}<b>{duration(picked ? picked.value : max)}</b>
+        </span>}
+        {!focus && data.labs.map(([lab, n]) => <span key={lab} title={labNames[lab]}>
+          <LabIcon lab={lab} /><span>{labNames[lab]}</span><b>{count(picked ? picked.amounts.get(lab) ?? 0 : n)}</b>
+        </span>)}
+      </div>
     </div>
   </>;
 }
@@ -128,7 +144,6 @@ function FocusHours({ summary }: { summary: Summary }) {
   const { hours, active, average, longest } = summary;
   const max = Math.max(...hours);
   const picked = hover ?? hours.indexOf(max);
-  const hourLabel = (h: number) => String(h % 24).padStart(2, "0") + ":00";
   const label = (h: number) => hourLabel(h) + " – " + hourLabel(h + 1) + " · " + duration(hours[h]);
   return <section className="statistics-card statistics-focus">
     <div className="statistics-row">
@@ -154,25 +169,95 @@ function FocusHours({ summary }: { summary: Summary }) {
   </section>;
 }
 
+const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const FocusWeek = memo(function FocusWeek({ week }: { week: Summary["week"] }) {
+  const [hover, setHover] = useState<number>();
+  const cells = week.flat();
+  const max = Math.max(...cells);
+  const peak = cells.indexOf(max);
+  const picked = hover ?? peak;
+  const label = (index: number) => weekdays[Math.floor(index / 24)] + " " + hourLabel(index % 24)
+    + " · " + duration(cells[index]);
+  return <section className="statistics-card statistics-week">
+    <div className="statistics-row">
+      <h2 title="Total focus by weekday and local hour, from days with hourly tracking">Weekly focus</h2>
+      <span>{max ? label(picked) : "No hourly data yet"}</span>
+    </div>
+    <div className="statistics-heatmap" onPointerLeave={() => setHover(undefined)}>
+      {week.map((hours, d) => <div key={d}>
+        <span>{weekdays[d]}</span>
+        {hours.map((ms, h) => {
+          const index = d * 24 + h;
+          return <button key={h} type="button" aria-label={label(index)} tabIndex={index === peak ? 0 : -1}
+            className={max && index === picked ? "is-picked" : ""}
+            onPointerEnter={() => setHover(index)} onFocus={() => setHover(index)}
+            onBlur={() => setHover(undefined)} onClick={() => setHover(index)}
+            onKeyDown={event => {
+              const offset = { ArrowUp: -24, ArrowDown: 24, ArrowLeft: -1, ArrowRight: 1 }[event.key];
+              if (!offset) return;
+              event.preventDefault();
+              event.currentTarget.closest(".statistics-heatmap")?.querySelectorAll("button")[index + offset]?.focus();
+            }}>
+            <i className={ms ? "has-focus" : ""} style={ms ? { opacity: .25 + .75 * Math.sqrt(ms / max) } : undefined} />
+          </button>;
+        })}
+        <b>{duration(hours.reduce((sum, ms) => sum + ms, 0))}</b>
+      </div>)}
+      <div className="statistics-time-axis">
+        {[0, 6, 12, 18].map(h => <small key={h} style={{ gridColumn: h + 2 }}>{hourLabel(h)}</small>)}
+      </div>
+    </div>
+  </section>;
+});
+
+function DailyRecords({ summary, threads, turns }: { summary: Summary; threads: Breakdown; turns: Breakdown }) {
+  const models = new Set([...threads.rows, ...turns.rows].map(row => row.model));
+  models.delete(NO_MODEL);
+  const average = (n: number) => decimal(summary.active ? n / summary.active : 0);
+  return <section className="statistics-card statistics-records">
+    <div className="statistics-row"><h2 title="Highest daily totals in this range, showing the latest tie">Daily records</h2></div>
+    <div className="statistics-peaks">
+      {metrics.map(({ key, name, icon }) => {
+        const day = summary.records[key];
+        return <div key={key}>
+          <ThreadIcon name={icon} /><span>{name}</span>
+          <small>{day && fullDate.format(dateOf(day.date))}</small>
+          <b>{day ? (key === "focusedMs" ? duration : count)(day[key]) : "-"}</b>
+        </div>;
+      })}
+    </div>
+    <dl>
+      <div title="Threads per active day"><dt>Avg. threads</dt><dd>{average(summary.threads)}</dd></div>
+      <div title="Agent turns per active day"><dt>Avg. turns</dt><dd>{average(summary.turns)}</dd></div>
+      <div title="Distinct models reported for threads and turns"><dt>Models used</dt><dd>{count(models.size)}</dd></div>
+    </dl>
+  </section>;
+}
+
 export const StatisticsPanel = memo(function StatisticsPanel({ tabs, active }: { tabs: Tab[]; active: boolean }) {
-  const [range, setRange] = useState(7);
+  const [range, setRange] = useState<StatisticsRange>(7);
   const [metric, setMetric] = useState<Metric>();
   const [mixChoice, setMix] = useState<"threads" | "turns" | "live">();
-  const [, refresh] = useReducer(n => n + 1, 0);
+  const [revision, refresh] = useReducer(n => n + 1, 0);
   useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(refresh, 15_000);
     return () => window.clearInterval(timer);
   }, [active]);
-  if (!active) return null;
-
-  const days = statistics().range(range);
-  const dates = dateLabel.format(dateOf(days[0].date)) + " – " + dateLabel.format(dateOf(days[range - 1].date));
-  const summary = summarizeActivity(days);
+  const snapshot = useMemo(() => {
+    if (!active) return null;
+    const days = statistics().range(range);
+    return {
+      days, summary: summarizeActivity(days),
+      threads: breakdown(days.map(day => day.models)),
+      turns: breakdown(days.map(day => day.turnsByModel)),
+    };
+  }, [active, range, revision, tabs]);
+  if (!snapshot) return null;
+  const { days, summary, threads, turns } = snapshot;
   const selected = metric ?? (summary.threads ? "threads" : summary.turns ? "turns" : "focusedMs");
   const mix = mixChoice ?? (selected === "turns" ? "turns" : "threads");
-  const threads = breakdown(days.map(day => day.models));
-  const turns = breakdown(days.map(day => day.turnsByModel));
   const open = tabs.filter(tab => tab.project);
   let modelData = mix === "turns" ? turns : threads;
   if (mix === "live") {
@@ -188,12 +273,12 @@ export const StatisticsPanel = memo(function StatisticsPanel({ tabs, active }: {
     <header className="settings-content-header statistics-row">
       <h1>Statistics</h1>
       <div className="statistics-switch" role="group" aria-label="Date range">
-        {[7, 14, 30].map(n => <button key={n} type="button" aria-pressed={range === n}
-          onClick={() => setRange(n)}>{n} days</button>)}
+        {([7, 14, 30, "all"] as const).map(n => <button key={n} type="button" aria-pressed={range === n}
+          onClick={() => setRange(n)}>{n === "all" ? "All time" : n + " days"}</button>)}
       </div>
     </header>
-    <section className="statistics-card statistics-activity" aria-label="Daily activity">
-      <div className="statistics-metrics" role="group" aria-label="Daily metric">
+    <section className="statistics-card statistics-activity" aria-label="Activity">
+      <div className="statistics-metrics" role="group" aria-label="Activity metric">
         {metrics.map(({ key, name, icon, hint }) => <button type="button" key={key} title={hint}
           aria-pressed={key === selected} onClick={() => {
             setMetric(key);
@@ -203,7 +288,7 @@ export const StatisticsPanel = memo(function StatisticsPanel({ tabs, active }: {
           <strong>{key === "focusedMs" ? duration(summary[key]) : count(summary[key])}</strong>
         </button>)}
       </div>
-      <DailyChart days={days} metric={selected} data={selected === "turns" ? turns : threads} dates={dates} />
+      <ActivityChart key={range} days={days} metric={selected} data={selected === "turns" ? turns : threads} />
     </section>
     <div className="statistics-bottom">
       <section className="statistics-card statistics-models">
@@ -219,6 +304,8 @@ export const StatisticsPanel = memo(function StatisticsPanel({ tabs, active }: {
         <ModelMix data={modelData} />
       </section>
       <FocusHours summary={summary} />
+      <FocusWeek week={summary.week} />
+      <DailyRecords summary={summary} threads={threads} turns={turns} />
     </div>
   </div>;
 });

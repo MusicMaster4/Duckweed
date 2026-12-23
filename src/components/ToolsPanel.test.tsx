@@ -263,6 +263,11 @@ describe("processes panel", () => {
     expect(isAgentTooling(agentProcess({ name: "mcp-for-blender.exe", command: null }), false)).toBe(true);
     expect(isAgentTooling(agentProcess({ command: "uvx windows-mcp serve" }), false)).toBe(true);
     expect(isAgentTooling(agentProcess({ command: "codex.exe app-server proxy" }), true)).toBe(true);
+    const search = agentProcess({ name: "claude.exe", command: "rg --ant-search-server" });
+    expect(isAgentTooling(search, false)).toBe(true);
+    expect(isAgentTooling({ ...search, command: "rg --files" }, false)).toBe(false);
+    expect(isAgentTooling({ ...search, command: "rg --ant-search-server-log" }, false)).toBe(false);
+    expect(isAgentTooling({ ...search, name: "bash", command: "bash -c 'rg --ant-search-server'" }, false)).toBe(false);
     // Came up with the agent, before any prompt could have asked for it.
     expect(isAgentTooling(agentProcess({ started_at: 103_000 }), false)).toBe(true);
     expect(isAgentTooling(agentProcess({ started_at: 103_000 }), true)).toBe(false);

@@ -139,6 +139,7 @@ import {
   takeLaunchIntent,
   watchProject,
   type AppPort,
+  type ProcessSnapshot,
   type LaunchIntent,
   type MobileScheduledCompletionDelivery,
   type MobileRejectedCommand,
@@ -1985,6 +1986,64 @@ export default function App() {
     };
   }, [createMobileThread, deliverMobileInput, acknowledgeTermFromMobile, resolveInbox, markUnread, cancelSchedule, cancelTimedSend, scheduleSend, scheduleTimedSend, wakeTerm]);
 
+  /** Queue the phone notification for a finished turn or background wait. */
+  const schedulePhoneCompletion = useCallback((
+    termId: string,
+    receipt: number,
+    soundCue: number | null,
+    turn: { agent: string | null; startedAt: number | null },
+  ) => {
+    const owner = tabsRef.current.find((tab) =>
+      leaves(tab.root).some((node) => node.term === termId),
+    );
+    const details = agentSessions.completionDetails(termId);
+    const meta = terminals.getMeta(termId);
+    const rawAgent = turn.agent;
+    const agent = details?.label ??
+      (rawAgent ? rawAgent.charAt(0).toUpperCase() + rawAgent.slice(1) : "Agent");
+    const startedAt = turn.startedAt;
+    const project = owner?.project ? mobileView.current.mobileInfo(owner.project.path).name :
+      (meta?.cwd.trim() ? basename(meta.cwd) : owner?.title ?? "Duckweed");
+    const unreadAtCompletion = !isFocusedTerm(termId);
+    const completedAt = Date.now();
+    const completionKey = `${termId}:${receipt}`;
+    const message = {
+      agent,
+      project,
+      projectId: owner ? mobileProjectId(owner) : null,
+      terminalId: termId,
+      terminalTitle: meta?.title || null,
+      kind: details?.needsAttention ? "attention" : "completed",
+      response: details?.response ?? null,
+      durationMs:
+        details?.durationMs ??
+        (startedAt === null ? null : Math.max(0, Date.now() - startedAt)),
+      soundCue,
+      // A completion that survives the desktop grace period is unread on
+      // the phone, including an unattended selected terminal.
+      unreadOnDesktop: true,
+      completionSeq: receipt,
+    } as const;
+    const selected = !unreadAtCompletion;
+    pendingMobileCompletions.current.set(completionKey, { termId, selected });
+    void mobileScheduleCompletion(
+      completionKey,
+      message,
+      mobileCompletionDelay(unreadAtCompletion),
+      selected,
+      completedAt,
+    ).then(() => {
+      // A pane can be reviewed while native scheduling is still crossing
+      // IPC. Repeat the exact-key cancellation once registration finishes.
+      if (!pendingMobileCompletions.current.has(completionKey)) {
+        void mobileCancelCompletion(completionKey);
+      }
+    }).catch((error) => {
+      pendingMobileCompletions.current.delete(completionKey);
+      console.error("schedule mobile completion notification", error);
+    });
+  }, [isFocusedTerm]);
+
   // Agent sessions can stay open after a turn finishes, so the tab activity
   // indicator follows outstanding work rather than the lifetime of the CLI.
   // Structured sessions announce their status directly; raw terminal agents
@@ -2008,14 +2067,30 @@ export default function App() {
           // A quiet wait under Running skipped its unread mark. If the work
           // ended without a new turn reporting its own completion, the
           // thread is finished now and joins the Inbox like any other reply.
-          if (!mobileView.current.backgroundWaitInInbox && agentSessions.get(id)?.status === "idle" &&
-            terminals.getMeta(id)?.completionSeq === seq && !unreadTermIdsRef.current.has(id)) {
+          // Another process may have started meanwhile, which keeps it Running.
+          const state = agentSessions.get(id);
+          const meta = terminals.getMeta(id);
+          if (!mobileView.current.backgroundWaitInInbox && state?.status === "idle" &&
+            !waitingForBackgroundWork(state) && meta?.completionSeq === seq) {
+            // The phone may have read the quiet reply already. A new receipt
+            // keeps that read from covering this completion.
+            const receipt = nextMobileCompletionSeq(mobileCompletionSeqs.current.get(id));
+            mobileCompletionSeqs.current.set(id, receipt);
+            const cue = !dailyLockedRef.current && completionSoundEnabledRef.current ? chooseCompletionCue() : null;
+            schedulePhoneCompletion(id, receipt, cue, { agent: meta?.agent ?? null, startedAt: null });
             dismiss(id);
             markedUnread.current.delete(id);
             updateUnread(new Set(unreadTermIdsRef.current).add(id));
           }
         }, BACKGROUND_SETTLE_MS);
         settles.add(timer);
+      }
+      // The process can be reported just after the turn ended. Hold back the
+      // phone notification that is already counting down for that turn.
+      if (!mobileView.current.backgroundWaitInInbox) {
+        for (const id of waits) {
+          if (!previousWaits.has(id)) cancelPendingMobileCompletionsForTerm(id);
+        }
       }
       previousWaits = waits;
       setBackgroundWaits(prev =>
@@ -2128,54 +2203,12 @@ export default function App() {
       // Rust so encryption keys never enter the WebView; structured sessions
       // contribute their settled assistant prose, while terminal-only agents
       // still produce an honest project-level completion without scraping ANSI.
-      if (current.completionSeq > previous.completionSeq) {
-        const owner = tabsRef.current.find((tab) =>
-          leaves(tab.root).some((node) => node.term === termId),
-        );
-        const details = agentSessions.completionDetails(termId);
-        const rawAgent = current.agent ?? previous.agent;
-        const agent = details?.label ??
-          (rawAgent ? rawAgent.charAt(0).toUpperCase() + rawAgent.slice(1) : "Agent");
-        const startedAt = current.completionStartedAt ?? previous.processStartedAt;
-        const project = owner?.project ? mobileView.current.mobileInfo(owner.project.path).name :
-          (meta.cwd.trim() ? basename(meta.cwd) : owner?.title ?? "Duckweed");
-        const unreadAtCompletion = !isFocusedTerm(termId);
-        const completedAt = Date.now();
-        const completionKey = `${termId}:${receipt}`;
-        const message = {
-          agent,
-          project,
-          projectId: owner ? mobileProjectId(owner) : null,
-          terminalId: termId,
-          terminalTitle: meta.title || null,
-          kind: details?.needsAttention ? "attention" : "completed",
-          response: details?.response ?? null,
-          durationMs:
-            details?.durationMs ??
-            (startedAt === null ? null : Math.max(0, Date.now() - startedAt)),
-          soundCue: completionCue,
-          // A completion that survives the desktop grace period is unread on
-          // the phone, including an unattended selected terminal.
-          unreadOnDesktop: true,
-          completionSeq: receipt,
-        } as const;
-        const selected = !unreadAtCompletion;
-        pendingMobileCompletions.current.set(completionKey, { termId, selected });
-        void mobileScheduleCompletion(
-          completionKey,
-          message,
-          mobileCompletionDelay(unreadAtCompletion),
-          selected,
-          completedAt,
-        ).then(() => {
-          // A pane can be reviewed while native scheduling is still crossing
-          // IPC. Repeat the exact-key cancellation once registration finishes.
-          if (!pendingMobileCompletions.current.has(completionKey)) {
-            void mobileCancelCompletion(completionKey);
-          }
-        }).catch((error) => {
-          pendingMobileCompletions.current.delete(completionKey);
-          console.error("schedule mobile completion notification", error);
+      // A quiet wait is still Running, so the phone hears about it only when
+      // the background work ends.
+      if (current.completionSeq > previous.completionSeq && !quietBackgroundWait) {
+        schedulePhoneCompletion(termId, receipt, completionCue, {
+          agent: current.agent ?? previous.agent,
+          startedAt: current.completionStartedAt ?? previous.processStartedAt,
         });
       }
       // Every eligible completion gets one cue. The shared audio player
@@ -3561,6 +3594,12 @@ export default function App() {
     setSharedPortActive(ports.some((port) => port.forward !== null));
   }, []);
 
+  const observeProcessPanel = useCallback((snapshot: ProcessSnapshot) => {
+    const stalled = agentSessions.observeProcesses(snapshot);
+    if (stalled) observePorts(snapshot.ports);
+    return stalled;
+  }, [observePorts]);
+
   useEffect(() => {
     if (!TAURI_RUNTIME) return;
     let disposed = false;
@@ -4309,7 +4348,7 @@ export default function App() {
               }}
               onShowOwner={(termId) => bus.emit("term:reveal", { termId })}
               ownerNames={portOwnerNames} otherOwners={otherPortOwners}
-              onPortsSnapshot={observePorts}
+              onProcessSnapshot={observeProcessPanel}
               section={toolsSection}
               onSection={setToolsSection}
             />

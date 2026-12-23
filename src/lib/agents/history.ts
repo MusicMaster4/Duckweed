@@ -1,3 +1,4 @@
+import { readStoredValue, saveDurably } from "../durableStorage";
 import {
   agentSessionsList,
   agentSessionTranscript,
@@ -20,7 +21,7 @@ export type { AgentSessionSummary };
 
 // Guarded for the test runner, which has no DOM: the pure helpers here are
 // worth exercising without one.
-const TAURI_RUNTIME = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const isTauriRuntime = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 /**
  * Agents whose past sessions Duckweed can both find and resume.
@@ -48,17 +49,57 @@ export function historyKey(agent: AgentId, cwd: string): string {
   return `${agent}\0${normalizeProjectPath(cwd)}`;
 }
 
+const TITLE_KEY = "duckweed:thread-titles:v1";
+
+function savedTitles(): Map<string, string> {
+  try {
+    const entries = JSON.parse(readStoredValue(TITLE_KEY) ?? "[]");
+    return new Map(entries.filter((entry: unknown) => Array.isArray(entry) &&
+      typeof entry[0] === "string" && typeof entry[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+export function rememberTitle(agent: AgentId, cwd: string, id: string, title: string): void {
+  if (!id || !title.trim()) return;
+  const titles = savedTitles();
+  const key = historyKey(agent, cwd) + "\0" + id;
+  titles.delete(key);
+  titles.set(key, title);
+  const raw = JSON.stringify([...titles].slice(-5000));
+  try {
+    (globalThis.window?.localStorage ?? globalThis.localStorage).setItem(TITLE_KEY, raw);
+  } catch {
+    // The native copy can still succeed when the WebView is out of space.
+  }
+  saveDurably(TITLE_KEY, raw);
+}
+
+// Keep the cache in provider form so a later rename also updates cached rows.
+function withSavedTitles<T extends { id: string; title: string }>(
+  agent: AgentId, cwd: string, rows: T[],
+): T[] {
+  const titles = savedTitles();
+  const prefix = historyKey(agent, cwd) + "\0";
+  return rows.map(row => {
+    const title = titles.get(prefix + row.id);
+    return title ? { ...row, title } : row;
+  });
+}
+
 /** Rows from the last successful listing, or null when there has been none. */
 export function cached(agent: AgentId, cwd: string): AgentSessionSummary[] | null {
-  return cache.get(historyKey(agent, cwd)) ?? null;
+  const rows = cache.get(historyKey(agent, cwd));
+  return rows ? withSavedTitles(agent, cwd, rows) : null;
 }
 
 /** Read the agent's session store. Resolves to `[]` when it has nothing. */
 export async function list(agent: AgentId, cwd: string): Promise<AgentSessionSummary[]> {
-  if (!TAURI_RUNTIME || !canResume(agent) || !cwd) return [];
+  if (!isTauriRuntime() || !canResume(agent) || !cwd) return [];
   const sessions = await agentSessionsList(agent, cwd);
   cache.set(historyKey(agent, cwd), sessions);
-  return sessions;
+  return withSavedTitles(agent, cwd, sessions);
 }
 
 /** The most recent session, for `--continue` at launch. */
@@ -73,7 +114,7 @@ export async function transcript(
   cwd: string,
   sessionId: string,
 ): Promise<AgentItem[]> {
-  if (!TAURI_RUNTIME || !sessionId || !cwd) return [];
+  if (!isTauriRuntime() || !sessionId || !cwd) return [];
   return agentSessionTranscript(agent, cwd, sessionId);
 }
 

@@ -8,6 +8,7 @@ import {
   processesList,
   type AppPort,
   type AppProcess,
+  type ProcessSnapshot,
 } from "../lib/ipc";
 import { isAgentTooling } from "../lib/agentProcesses";
 import { writeClipboardText } from "../lib/clipboard";
@@ -21,7 +22,7 @@ interface Props {
   /** Jump to the thread and pane that started a process. */
   onShowOwner?: (ownerId: string) => void;
   /** Reports every scan so activity outside the mounted tool stays visible. */
-  onSnapshot?: (ports: readonly AppPort[]) => void;
+  onSnapshot?: (snapshot: ProcessSnapshot) => ReadonlySet<number> | undefined;
 }
 
 /** One thing a thread started, with everything that thing started in turn. */
@@ -249,6 +250,7 @@ function AddressRow({
 
 interface JobProps {
   job: ProcessJob;
+  stalled?: boolean;
   scannedAt: number;
   query: string;
   threadOwners: string[];
@@ -259,7 +261,7 @@ interface JobProps {
 }
 
 export function ProcessCard({
-  job, scannedAt, query, threadOwners, projectListeners, busy, run, onError,
+  job, stalled, scannedAt, query, threadOwners, projectListeners, busy, run, onError,
 }: JobProps) {
   const [confirmStop, setConfirmStop] = useState(false);
   const [sharing, setSharing] = useState<string | null>(null);
@@ -323,6 +325,7 @@ export function ProcessCard({
         )}
         {job.self && <span>Thread process</span>}
         {job.tooling && <span>Agent tool</span>}
+        {stalled && <span title="The command timed out. The shell is still open without recent activity.">Stalled</span>}
         {job.children.length > 0 && (
           <span>{job.children.length} {job.children.length === 1 ? "child" : "children"}</span>
         )}
@@ -489,6 +492,7 @@ export function ProcessCard({
 export function ProcessesTool({ ownerNames: current, otherOwners, onSnapshot, onShowOwner }: Props) {
   const [processes, setProcesses] = useState<AppProcess[]>([]);
   const [ports, setPorts] = useState<AppPort[]>([]);
+  const [stalled, setStalled] = useState<ReadonlySet<number>>();
   const [scannedAt, setScannedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -513,7 +517,7 @@ export function ProcessesTool({ ownerNames: current, otherOwners, onSnapshot, on
       setPorts(snapshot.ports);
       setScannedAt(snapshot.scanned_at);
       setScanError(null);
-      onSnapshot?.(snapshot.ports);
+      setStalled(onSnapshot?.(snapshot));
     } catch (reason) {
       if (request.current === id) setScanError(String(reason));
     } finally {
@@ -673,6 +677,7 @@ export function ProcessesTool({ ownerNames: current, otherOwners, onSnapshot, on
                   <ProcessCard
                     key={`${job.pid}:${job.name}`}
                     job={job}
+                    stalled={stalled?.has(job.pid)}
                     scannedAt={scannedAt!}
                     query={query}
                     threadOwners={threadOwners}

@@ -25,6 +25,11 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
     /** Send a side chat message. Runs on the UI thread; false when it cannot be sent now. */
     var onSideSubmit: ((String) -> Boolean)? = null
     var onSideClose: (() -> Unit)? = null
+    /** Terminal key of the thread that has subagents to show, or null. */
+    private var agentsKey: String? = null
+    var agentMapOpen = false
+        private set
+    var onAgentMapChanged: (() -> Unit)? = null
 
     private inner class ReadyBridge {
         @JavascriptInterface
@@ -49,6 +54,22 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
         @JavascriptInterface
         fun closeSide() {
             post { onSideClose?.invoke() }
+        }
+
+        @JavascriptInterface
+        fun onAgents(terminalKey: String?, available: Boolean) {
+            post {
+                val next = terminalKey.takeIf { available }
+                if (agentsKey != next) {
+                    agentsKey = next
+                    onAgentMapChanged?.invoke()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onAgentMap(open: Boolean) {
+            post { setAgentMapOpen(open) }
         }
     }
 
@@ -82,6 +103,8 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 pageLoaded = false
                 jsReady = false
+                agentsKey = null
+                setAgentMapOpen(false)
                 onUnavailable?.invoke()
                 (parent as? android.view.ViewGroup)?.removeView(this@AgentExperienceView)
                 destroy()
@@ -162,6 +185,25 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
     /** Land on the newest message when the user explicitly opens a conversation. */
     fun stickToBottom() {
         if (jsReady) evaluateJavascript("window.duckweedStickToBottom?.()", null)
+    }
+
+    fun hasAgentMap(terminalKey: String) = jsReady && agentsKey == terminalKey
+
+    fun openAgentMap() {
+        if (jsReady) evaluateJavascript("window.duckweedOpenMap?.()", null)
+    }
+
+    /** Back leaves the open agent first, then the map. False when there is no map to leave. */
+    fun agentMapBack(): Boolean {
+        if (!agentMapOpen || !jsReady) return false
+        evaluateJavascript("window.duckweedMapBack?.()", null)
+        return true
+    }
+
+    private fun setAgentMapOpen(open: Boolean) {
+        if (agentMapOpen == open) return
+        agentMapOpen = open
+        onAgentMapChanged?.invoke()
     }
 
     fun pauseConversation() {

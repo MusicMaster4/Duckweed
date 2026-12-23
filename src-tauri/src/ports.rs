@@ -79,6 +79,7 @@ pub struct ProcessEntry {
     pub command: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub started_at: Option<u64>,
+    pub activity: Option<u64>,
     pub owner_id: String,
     pub owner_kind: String,
     /// When the thread's own shell or agent started. A helper an agent brings
@@ -1309,12 +1310,19 @@ fn find_tunnel_executable(name: &str, tools_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn owner_map(
-    processes: &[ProcessInfo],
-    terminals: &PtyManager,
-    agents: &AgentProcManager,
-) -> HashMap<u32, Owner> {
-    owner_map_from_roots(processes, managed_roots(terminals, agents))
+/// Use the same validated ancestry for jobs, listeners and stop requests.
+struct ManagedTree {
+    processes: Vec<ProcessInfo>,
+    roots: Vec<(u32, Owner)>,
+    owners: HashMap<u32, Owner>,
+}
+
+fn managed_tree(terminals: &PtyManager, agents: &AgentProcManager) -> ManagedTree {
+    managed_tree_from_roots(
+        process_tree::process_snapshot(),
+        managed_roots(terminals, agents),
+        process_tree::parent_check(),
+    )
 }
 
 /// The shell of every terminal and the launcher of every agent.
@@ -1392,7 +1400,7 @@ fn owned_processes(
         pids.sort_unstable();
     }
 
-    // The first owner to claim a root keeps it, matching `owner_map_from_roots`.
+    // The first owner to claim a root keeps it, matching `managed_tree_from_roots`.
     let mut anchors: Vec<(u32, Owner)> = Vec::new();
     let mut anchored: HashSet<u32> = HashSet::new();
     for (pid, owner) in roots {
@@ -1458,17 +1466,23 @@ fn owned_processes(
     listed
 }
 
-fn owner_map_from_roots(
-    processes: &[ProcessInfo],
-    roots: impl IntoIterator<Item = (u32, Owner)>,
-) -> HashMap<u32, Owner> {
-    let mut owners: HashMap<u32, Owner> = roots.into_iter().collect();
+fn managed_tree_from_roots(
+    mut processes: Vec<ProcessInfo>,
+    mut roots: Vec<(u32, Owner)>,
+    mut valid_parent: impl FnMut(u32, u32) -> bool,
+) -> ManagedTree {
+    let live: HashSet<u32> = processes.iter().map(|process| process.pid).collect();
+    roots.retain(|(pid, _)| live.contains(pid));
+    let mut owners = HashMap::new();
+    for (pid, owner) in &roots {
+        owners.entry(*pid).or_insert_with(|| owner.clone());
+    }
 
     // Index each parent once, then visit only descendants of managed roots.
     // Already-owned roots are never overwritten when one managed process is
     // nested inside another, and the visited map also bounds malformed cycles.
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for process in processes {
+    for process in &processes {
         children.entry(process.ppid).or_default().push(process.pid);
     }
     let mut pending: VecDeque<u32> = owners.keys().copied().collect();
@@ -1479,12 +1493,20 @@ fn owner_map_from_roots(
         let owner = owners[&parent].clone();
         for &pid in descendants {
             if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(pid) {
+                if !valid_parent(parent, pid) {
+                    continue;
+                }
                 entry.insert(owner.clone());
                 pending.push_back(pid);
             }
         }
     }
-    owners
+    processes.retain(|process| owners.contains_key(&process.pid));
+    ManagedTree {
+        processes,
+        roots,
+        owners,
+    }
 }
 
 /// Some interactive CLIs open loopback listeners for their own IPC. Those
@@ -1502,9 +1524,8 @@ pub fn snapshot(
     agents: &AgentProcManager,
     manager: &PortManager,
 ) -> PortSnapshot {
-    let processes = process_tree::process_snapshot();
-    let owners = owner_map(&processes, terminals, agents);
-    listening_ports(&processes, &owners, manager)
+    let tree = managed_tree(terminals, agents);
+    listening_ports(&tree.processes, &tree.owners, manager)
 }
 
 fn listening_ports(
@@ -1567,11 +1588,9 @@ pub fn processes(
     agents: &AgentProcManager,
     manager: &PortManager,
 ) -> ProcessSnapshot {
-    let table = process_tree::process_snapshot();
-    let roots = managed_roots(terminals, agents);
-    let owners = owner_map_from_roots(&table, roots.clone());
-    let ports = listening_ports(&table, &owners, manager);
-    let listed = owned_processes(&table, roots);
+    let tree = managed_tree(terminals, agents);
+    let ports = listening_ports(&tree.processes, &tree.owners, manager);
+    let listed = owned_processes(&tree.processes, tree.roots);
     let mut pids: HashSet<u32> = HashSet::new();
     for entry in &listed {
         pids.insert(entry.process.pid);
@@ -1591,6 +1610,7 @@ pub fn processes(
                     name: entry.process.name,
                     command: detail.command,
                     started_at: detail.started_at,
+                    activity: detail.activity,
                     owner_id: entry.owner.id,
                     owner_kind: entry.owner.kind.to_string(),
                     owner_started_at: details
@@ -1614,8 +1634,8 @@ pub fn stop_process(
     agents: &AgentProcManager,
     manager: &PortManager,
 ) -> Result<(), String> {
-    let table = process_tree::process_snapshot();
-    let listed = owned_processes(&table, managed_roots(terminals, agents));
+    let tree = managed_tree(terminals, agents);
+    let listed = owned_processes(&tree.processes, tree.roots);
     if !listed.iter().any(|entry| entry.process.pid == pid) {
         return Err("that process is no longer running under a Duckweed thread".to_string());
     }
@@ -1659,11 +1679,10 @@ pub fn forward(
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(250))
         {
-            let processes = process_tree::process_snapshot();
-            let owners = owner_map(&processes, &terminals, &agents);
+            let tree = managed_tree(&terminals, &agents);
             let mut entries: HashMap<u16, (u32, Vec<String>)> = HashMap::new();
             for listener in platform_listeners() {
-                let permitted = owners.get(&listener.pid).is_some_and(|owner| {
+                let permitted = tree.owners.get(&listener.pid).is_some_and(|owner| {
                     if listener.port == port {
                         owner.id == primary_owner
                     } else {
@@ -1671,7 +1690,7 @@ pub fn forward(
                     }
                 });
                 if !permitted
-                    || processes.iter().any(|process| {
+                    || tree.processes.iter().any(|process| {
                         process.pid == listener.pid && is_internal_cli_listener(&process.name)
                     })
                 {
@@ -2646,6 +2665,11 @@ mod tests {
     fn ownership_reaches_nested_children_in_any_snapshot_order() {
         let processes = vec![
             ProcessInfo {
+                pid: 10,
+                ppid: 1,
+                name: "shell".into(),
+            },
+            ProcessInfo {
                 pid: 12,
                 ppid: 11,
                 name: "node".into(),
@@ -2661,21 +2685,68 @@ mod tests {
                 name: "unrelated".into(),
             },
         ];
-        let owners = owner_map_from_roots(
-            &processes,
-            [(
+        let owners = managed_tree_from_roots(
+            processes,
+            vec![(
                 10,
                 Owner {
                     id: "term-1".into(),
                     kind: "terminal",
                 },
             )],
-        );
+            |_, _| true,
+        )
+        .owners;
         assert_eq!(
             owners.get(&12).map(|owner| owner.id.as_str()),
             Some("term-1")
         );
         assert!(!owners.contains_key(&90));
+    }
+
+    #[test]
+    fn recycled_parent_pids_cannot_claim_jobs_or_listeners() {
+        let process = |pid, ppid, name: &str| ProcessInfo {
+            pid,
+            ppid,
+            name: name.into(),
+        };
+        let processes = vec![
+            process(10, 1, "cmd.exe"),
+            process(11, 10, "claude.exe"),
+            process(12, 11, "pythonw.exe"), // Child of the previous PID 11.
+            process(13, 12, "server.exe"),
+            process(14, 11, "rg.exe"),
+            process(15, 11, "bash.exe"),
+            process(16, 15, "node.exe"), // Older than bash, newer than Claude.
+            process(17, 11, "worker.exe"),
+            process(18, 99, "orphan.exe"),
+        ];
+        let owner = Owner {
+            id: "thread".into(),
+            kind: "agent",
+        };
+        let times = HashMap::from([
+            (10, 100),
+            (11, 101),
+            (12, 50),
+            (13, 200),
+            (14, 101),
+            (15, 150),
+            (16, 140),
+        ]);
+        let tree = managed_tree_from_roots(
+            processes,
+            vec![(10, owner.clone()), (99, owner)],
+            process_tree::check_parent_times(|pid| times.get(&pid).copied()),
+        );
+        // Equal or unavailable timestamps preserve the reported relationship.
+        for pid in [12, 13, 16, 18, 99] {
+            assert!(!tree.owners.contains_key(&pid));
+        }
+        let listed = owned_processes(&tree.processes, tree.roots);
+        let jobs: Vec<_> = listed.iter().map(|row| row.process.pid).collect();
+        assert_eq!(jobs, [14, 15, 17]);
     }
 
     #[test]
@@ -2786,9 +2857,9 @@ mod tests {
                 name: "unmanaged".into(),
             },
         ];
-        let owners = owner_map_from_roots(
-            &processes,
-            [
+        let owners = managed_tree_from_roots(
+            processes.to_vec(),
+            vec![
                 (
                     10,
                     Owner {
@@ -2804,7 +2875,9 @@ mod tests {
                     },
                 ),
             ],
-        );
+            |_, _| true,
+        )
+        .owners;
         assert_eq!(owners[&10].id, "terminal");
         assert_eq!(owners[&11].id, "agent");
         assert_eq!(owners[&12].id, "agent");

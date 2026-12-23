@@ -395,6 +395,17 @@ function mergeSubagentMeta(
     };
   }
 
+  // Claude embeds child rows directly, bypassing the normal tool and
+  // assistant reducers. Bound even the newest row before caching it.
+  if (nestedItem.kind === "tool") {
+    nestedItem = {
+      ...nestedItem,
+      output: clampEnd(nestedItem.output, MAX_TOOL_OUTPUT),
+      changes: boundChanges(nestedItem.changes),
+    };
+  } else if (nestedItem.kind === "assistant" || nestedItem.kind === "thinking") {
+    nestedItem = { ...nestedItem, text: clampEnd(nestedItem.text, MAX_TEXT) };
+  }
   const items = baseItems.slice();
   const index = items.findIndex((item) => item.id === nestedItem.id);
   if (index < 0) {

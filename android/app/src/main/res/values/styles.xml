@@ -1,0 +1,121 @@
+<!-- Shared pieces of the phone UI, sized for touch from the desktop's own controls. -->
+<resources>
+    <style name="Duckweed" parent="" />
+
+    <style name="Duckweed.IconButton">
+        <item name="android:layout_width">@dimen/icon_touch_target</item>
+        <item name="android:layout_height">@dimen/icon_touch_target</item>
+        <item name="android:background">@drawable/icon_button</item>
+        <item name="android:padding">@dimen/icon_button_padding</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="tint">@color/duckweed_text_dim</item>
+    </style>
+
+    <style name="Duckweed.NavButton" parent="Duckweed.IconButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:padding">15dp</item>
+        <item name="tint">@color/nav_item_color</item>
+    </style>
+
+    <style name="Duckweed.Search">
+        <item name="android:layout_height">42dp</item>
+        <item name="android:background">@drawable/search_field</item>
+        <item name="android:drawablePadding">9dp</item>
+        <item name="android:paddingStart">11dp</item>
+        <item name="android:paddingEnd">11dp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:inputType">text</item>
+        <item name="android:imeOptions">actionSearch</item>
+        <item name="android:textColor">@color/duckweed_text</item>
+        <item name="android:textColorHint">@color/duckweed_text_faint</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <style name="Duckweed.Button">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">@dimen/mobile_action_height</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:background">@drawable/button_secondary</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/duckweed_text</item>
+        <item name="android:textSize">13.5sp</item>
+    </style>
+
+    <!-- A single accent word under an empty state, like the desktop sidebar. -->
+    <style name="Duckweed.Button.Link">
+        <item name="android:background">@drawable/icon_button</item>
+        <item name="android:textColor">@color/duckweed_accent</item>
+    </style>
+
+    <!-- Model and effort under the message, like the desktop composer. -->
+    <style name="Duckweed.Button.Chip">
+        <item name="android:layout_height">40dp</item>
+        <item name="android:background">@drawable/icon_button</item>
+        <item name="android:drawablePadding">6dp</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:textColor">@color/duckweed_text_dim</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <!-- One line in Settings. -->
+    <style name="Duckweed.Button.Row">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/sheet_row</item>
+        <item name="android:drawablePadding">12dp</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:gravity">center_vertical|start</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textSize">14.5sp</item>
+        <item name="drawableTint">@color/duckweed_text_dim</item>
+    </style>
+
+    <style name="Duckweed.Section">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:paddingTop">20dp</item>
+        <item name="android:paddingBottom">6dp</item>
+        <item name="android:textColor">@color/duckweed_text_faint</item>
+        <item name="android:textSize">12.5sp</item>
+    </style>
+
+    <style name="Duckweed.Note">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textColor">@color/duckweed_text_faint</item>
+        <item name="android:textSize">12.5sp</item>
+    </style>
+
+    <style name="Duckweed.Switch">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/sheet_row</item>
+        <item name="android:drawablePadding">12dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:textColor">@color/duckweed_text</item>
+        <item name="android:textSize">14.5sp</item>
+        <item name="android:thumb">@drawable/switch_thumb</item>
+        <item name="track">@drawable/switch_track</item>
+        <item name="switchMinWidth">36dp</item>
+        <item name="drawableTint">@color/duckweed_text_dim</item>
+    </style>
+</resources>

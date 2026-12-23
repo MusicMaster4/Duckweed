@@ -5,7 +5,6 @@ export interface SampledFrame {
   offset: number;
   x: number;
   y: number;
-  scale: number;
   opacity: number;
 }
 
@@ -18,7 +17,6 @@ export interface SampledDot {
 const DEFAULT_SAMPLES = 96;
 /** How far a dropped sample may sit from the straight line that replaces it. */
 const POSITION_TOLERANCE = 0.03;
-const SCALE_TOLERANCE = 0.012;
 const OPACITY_TOLERANCE = 0.02;
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -28,7 +26,6 @@ function frameOf(pose: Pose, offset: number): SampledFrame {
     offset,
     x: pose.x,
     y: pose.y,
-    scale: pose.s ?? 1,
     opacity: Math.max(0, Math.min(1, pose.o ?? 1)),
   };
 }
@@ -39,7 +36,6 @@ function withinTolerance(a: SampledFrame, b: SampledFrame, middle: SampledFrame)
   return (
     Math.abs(mix(a.x, b.x) - middle.x) <= POSITION_TOLERANCE &&
     Math.abs(mix(a.y, b.y) - middle.y) <= POSITION_TOLERANCE &&
-    Math.abs(mix(a.scale, b.scale) - middle.scale) <= SCALE_TOLERANCE &&
     Math.abs(mix(a.opacity, b.opacity) - middle.opacity) <= OPACITY_TOLERANCE
   );
 }
@@ -76,8 +72,8 @@ function simplify(frames: SampledFrame[]): SampledFrame[] {
 
 /**
  * How much a movement shows, 0 to 1: the mean over the loop and over the dots
- * of opacity times area. A movement whose dots shrink with depth or fade while
- * they wrap draws less than one whose dots are always whole.
+ * of opacity. A movement whose dots fade while they wrap round an edge draws
+ * less than one whose dots are always there.
  */
 export function inkOf(dots: readonly SampledDot[]): number {
   let total = 0;
@@ -85,7 +81,7 @@ export function inkOf(dots: readonly SampledDot[]): number {
     for (let index = 1; index < dot.frames.length; index += 1) {
       const a = dot.frames[index - 1]!;
       const b = dot.frames[index]!;
-      const mean = (a.opacity * a.scale ** 2 + b.opacity * b.scale ** 2) / 2;
+      const mean = (a.opacity + b.opacity) / 2;
       total += mean * (b.offset - a.offset);
     }
   }
@@ -109,7 +105,6 @@ export function sampleChoreography(choreography: Choreography): SampledDot[] {
         offset: Math.round(frame.offset * 10000) / 10000,
         x: round(frame.x),
         y: round(frame.y),
-        scale: round(frame.scale),
         opacity: round(frame.opacity),
       })),
     };

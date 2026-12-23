@@ -15,6 +15,7 @@ mod discord_presence;
 mod fs;
 mod git;
 mod launch;
+mod main_window;
 mod memory;
 mod mobile_push;
 mod openrouter;
@@ -166,7 +167,7 @@ fn webview_failed_reason_name(code: i32) -> &'static str {
     }
 }
 
-const DURABLE_SETTING_KEYS: [&str; 14] = [
+const DURABLE_SETTING_KEYS: [&str; 15] = [
     "duckweed:state:v1",
     "duckweed:workspace-recovery:v1",
     "duckweed:inbox:v1",
@@ -182,6 +183,7 @@ const DURABLE_SETTING_KEYS: [&str; 14] = [
     "duckweed:cooldown-pools:v1",
     "duckweed:project-settings:v1",
     "duckweed:project-providers:v1",
+    "duckweed:thread-titles:v1",
     "duckweed:onboarding:v1",
     COMMAND_HISTORY_KEY,
 ];
@@ -1086,20 +1088,18 @@ fn home_path() -> PathBuf {
 /// The page's answer to a ping from the interface watch. Reaching this at
 /// all is the signal: the page ran a task and its IPC still works.
 #[tauri::command]
-async fn renderer_pulse(heap_mb: Option<u64>) -> Result<(), String> {
-    ui_watch::pulse(heap_mb);
+async fn renderer_pulse(heap_mb: Option<u64>, frame_ms: Option<u64>) -> Result<(), String> {
+    ui_watch::pulse(heap_mb, frame_ms);
     Ok(())
 }
 
 /// Reveal the initially hidden window only after React has painted its shell.
 #[tauri::command]
 fn frontend_ready(app: AppHandle) -> Result<(), String> {
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(());
-    };
-    let _ = disable_browser_accelerator_keys(&window);
-    window.show().map_err(|error| error.to_string())?;
-    window.set_focus().map_err(|error| error.to_string())
+    if let Some(window) = main_window::get(&app) {
+        let _ = disable_browser_accelerator_keys(&window);
+    }
+    main_window::reveal(&app).map_err(|error| error.to_string())
 }
 
 /// Toggle OS fullscreen and stretch the webview to the monitor.
@@ -1115,8 +1115,7 @@ fn toggle_window_fullscreen(
     app: AppHandle,
     restore: State<'_, FullscreenRestore>,
 ) -> Result<bool, String> {
-    let window = app
-        .get_webview_window("main")
+    let window = main_window::get(&app)
         .ok_or_else(|| "main window missing".to_string())?;
     let next = !window.is_fullscreen().map_err(|error| error.to_string())?;
     // Stay off for the whole fullscreen stay. Re-enabling here would let
@@ -1148,7 +1147,7 @@ fn toggle_window_fullscreen(
 /// Second pass after the HWND has actually grown into exclusive fullscreen.
 #[tauri::command]
 fn sync_webview_bounds(app: AppHandle) -> Result<(), String> {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = main_window::get(&app) else {
         return Ok(());
     };
     let fullscreen = window.is_fullscreen().unwrap_or(false);
@@ -1440,8 +1439,9 @@ fn watch_project(
 }
 
 #[tauri::command]
-fn workspace_paths(path: String) -> Result<Vec<WorkspacePath>, String> {
-    fs::workspace_paths(&path)
+async fn workspace_paths(path: String) -> Result<Vec<WorkspacePath>, String> {
+    // Walking a large checkout takes seconds, which the UI thread cannot spare.
+    blocking(move || fs::workspace_paths(&path)).await
 }
 
 #[tauri::command]
@@ -1466,7 +1466,7 @@ fn project_search_cancel(manager: State<'_, SearchGeneration>, generation: u64) 
 
 #[cfg(not(debug_assertions))]
 fn focus_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = main_window::get(app) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -1498,14 +1498,23 @@ fn disable_browser_accelerator_keys(window: &tauri::WebviewWindow) -> tauri::Res
     })
 }
 
-/// Reload the document after WebView2 loses its renderer process.
+/// Everything a freshly created WebView needs before its page takes over.
+fn prepare_webview(window: &tauri::WebviewWindow) {
+    let _ = disable_browser_accelerator_keys(window);
+    let _ = recover_failed_webview(window);
+}
+
+/// Recover after WebView2 loses one of its processes.
 ///
 /// Without this handler WebView2 can leave the native window alive with a
-/// black surface or its generic localhost-style refresh page. A document
-/// reload keeps the Tauri process and its PTYs alive while React rebuilds.
+/// black surface or its generic localhost-style refresh page. A lost renderer
+/// only needs a document reload. A lost browser process takes the WebView with
+/// it, so the interface watch replaces the window. Either way this process and
+/// its agents stay alive while React rebuilds.
 #[cfg(windows)]
-fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+fn recover_failed_webview(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let app = window.app_handle().clone();
+    let label = window.label().to_owned();
     let crash_log_path = app
         .path()
         .app_log_dir()
@@ -1515,6 +1524,8 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
         use webview2_com::{
             Microsoft::Web::WebView2::Win32::{
                 COREWEBVIEW2_PROCESS_FAILED_KIND,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
                 COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
                 COREWEBVIEW2_PROCESS_FAILED_REASON, ICoreWebView2ProcessFailedEventArgs,
                 ICoreWebView2ProcessFailedEventArgs2,
@@ -1525,6 +1536,10 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
 
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else { return };
+            let mut browser_pid = 0;
+            if core.BrowserProcessId(&mut browser_pid).is_ok() {
+                main_window::note_browser(browser_pid);
+            }
             let handler = ProcessFailedEventHandler::create(Box::new(
                 move |sender, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
                     if let (Some(_), Some(args)) = (sender, args) {
@@ -1558,6 +1573,11 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
 
                         let renderer_exited =
                             kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                        // A window that was already replaced has nothing to recover.
+                        let current = main_window::is_current(&label);
+                        let browser_exited = current
+                            && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                            && !main_window::system_is_shutting_down();
                         let (active_agent_sessions, protocol_frames, protocol_bytes) = app
                             .try_state::<AgentProcManager>()
                             .map(|manager| {
@@ -1583,8 +1603,10 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                                 protocol_frames_forwarded: protocol_frames,
                                 protocol_bytes_forwarded: protocol_bytes,
                                 system_memory: memory::status(),
-                                recovery_action: if renderer_exited {
+                                recovery_action: if renderer_exited && current {
                                     "reload_renderer"
+                                } else if browser_exited {
+                                    "replace_window"
                                 } else {
                                     "record_only"
                                 }
@@ -1600,7 +1622,11 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                         // session and makes a recoverable pause look like a
                         // conversation reset. Reload only after WebView2 says
                         // the renderer actually exited.
-                        if renderer_exited {
+                        if browser_exited {
+                            ui_watch::browser_exited();
+                        } else if current && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                            ui_watch::gpu_exited();
+                        } else if renderer_exited && current {
                             // The next page needs time to load before its
                             // silence can count against it.
                             ui_watch::renderer_restarted();
@@ -1612,7 +1638,7 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
                                 if let Some(manager) = app.try_state::<AgentProcManager>() {
                                     manager.recover_renderer();
                                 }
-                                if let Some(window) = app.get_webview_window("main") {
+                                if let Some(window) = main_window::get(&app) {
                                     let _ = window.reload();
                                 }
                             });
@@ -1628,7 +1654,7 @@ fn recover_failed_webview_renderer(window: &tauri::WebviewWindow) -> tauri::Resu
 }
 
 #[cfg(not(windows))]
-fn recover_failed_webview_renderer(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+fn recover_failed_webview(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -1651,6 +1677,11 @@ fn isolate_dev_webview_profile() {
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir);
 }
 
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN
+}
+
 fn main() {
     // Packaged Unix GUI apps start outside a login shell. Repair PATH before
     // shell and agent discovery so Homebrew and user-installed CLIs stay visible.
@@ -1664,11 +1695,6 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let startup_intent = launch::parse_args(&args);
-
-    let window_state_flags = tauri_plugin_window_state::StateFlags::SIZE
-        | tauri_plugin_window_state::StateFlags::POSITION
-        | tauri_plugin_window_state::StateFlags::MAXIMIZED
-        | tauri_plugin_window_state::StateFlags::FULLSCREEN;
 
     let builder = tauri::Builder::default();
     let agent_processes = AgentProcManager::default();
@@ -1706,7 +1732,8 @@ fn main() {
         // event and the final app-exit event.
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(window_state_flags)
+                .with_state_flags(window_state_flags())
+                .map_label(main_window::state_label)
                 .build(),
         )
         .manage(PtyManager::default())
@@ -1722,12 +1749,11 @@ fn main() {
         .manage(PendingLaunch(Mutex::new(startup_intent)))
         .manage(FullscreenRestore::default())
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = main_window::get(app.handle()) {
                 if let Some(icon) = app.default_window_icon().cloned() {
                     window.set_icon(icon)?;
                 }
-                let _ = disable_browser_accelerator_keys(&window);
-                let _ = recover_failed_webview_renderer(&window);
+                prepare_webview(&window);
             }
             app.state::<AgentProcManager>().start_approval_monitor();
             pty::start_busy_monitor(app.handle().clone())?;
@@ -1853,6 +1879,11 @@ fn main() {
         .on_window_event(|window, event| {
             // Make sure we never leave orphaned shells behind.
             if let tauri::WindowEvent::Destroyed = event {
+                // A replaced window goes away while its agents carry on.
+                if !main_window::is_current(window.label()) {
+                    return;
+                }
+                main_window::destroy_retired(window.app_handle());
                 project_describe::cancel_all();
                 if let Some(manager) = window.app_handle().try_state::<PtyManager>() {
                     manager.kill_all();

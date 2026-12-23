@@ -1,8 +1,14 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_pressed="true">
-        <shape android:shape="oval"><solid android:color="#68C94A" /></shape>
-    </item>
-    <item>
-        <shape android:shape="oval"><solid android:color="@color/duckweed_accent" /></shape>
-    </item>
-</selector>
+<!-- A 34dp disc inside a full touch target. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="5dp">
+    <selector>
+        <item android:state_enabled="false">
+            <shape android:shape="oval"><solid android:color="@color/duckweed_hover" /></shape>
+        </item>
+        <item android:state_pressed="true">
+            <shape android:shape="oval"><solid android:color="@color/duckweed_accent_line" /></shape>
+        </item>
+        <item>
+            <shape android:shape="oval"><solid android:color="@color/duckweed_accent_dim" /></shape>
+        </item>
+    </selector>
+</inset>

@@ -227,8 +227,7 @@ describe("mobile pairing continuity", () => {
 
     expect(store).toContain('read_at INTEGER');
     expect(store).toContain("fun markRead(messageId: String");
-    expect(adapter).toContain("R.drawable.message_card_unread");
-    expect(adapter).toContain("message.readAt == null");
+    expect(adapter).toContain("message.readAt == null -> R.color.duckweed_unread");
   });
 
   test("notification read actions clear mobile and desktop unread state", () => {
@@ -305,12 +304,22 @@ describe("mobile pairing continuity", () => {
     expect(desktop).toContain("agentSessions.submit(term, input.text, input.images,");
   });
 
+  test("a background wait under Running notifies the phone only when the work ends", () => {
+    const desktop = read("src/App.tsx");
+
+    expect(desktop).toContain("current.completionSeq > previous.completionSeq && !quietBackgroundWait");
+    expect(desktop).toContain("if (!previousWaits.has(id)) cancelPendingMobileCompletionsForTerm(id);");
+    expect(desktop).toContain("schedulePhoneCompletion(id, receipt, cue,");
+  });
+
   test("mobile primary navigation leaves connection and updates inside settings", () => {
     const layout = read("android/app/src/main/res/layout/activity_main.xml");
 
-    expect(layout).toContain('android:text="Activity"');
-    expect(layout).toContain('android:text="Projects"');
-    expect(layout).toContain('android:text="Threads"');
+    // The bar shows icons only, so its names must reach screen readers and long presses.
+    for (const page of ["Threads", "Projects", "Prompts", "Activity"]) {
+      expect(layout).toContain(`android:contentDescription="${page}"`);
+      expect(layout).toContain(`android:tooltipText="${page}"`);
+    }
     expect(layout).toContain('android:id="@+id/settings_button"');
     expect(layout).not.toContain('android:id="@+id/nav_connections"');
     expect(layout).not.toContain('android:id="@+id/nav_updates"');

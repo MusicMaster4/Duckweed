@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import duck from "../../src-tauri/icons/32x32.png";
 import { ThreadIcon } from "./ThreadIcon";
+import { PANEL_ICONS } from "../lib/icons";
 import { toggleFullscreen } from "../lib/window";
 
 interface Props {
@@ -89,8 +90,7 @@ export function TitleBar({
               15px. The old shallow-tooth path collapsed into a blob.
             */}
             <svg viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="8" cy="8" r="2" />
-              <path d="M6.44 3.94 6.61 1.45h2.78l.17 2.49a4.35 4.35 0 0 1 1.18.68l2.24-1.1 1.39 2.41-2.07 1.39a4.35 4.35 0 0 1 0 1.36l2.07 1.39-1.39 2.41-2.24-1.1a4.35 4.35 0 0 1-1.18.68l-.17 2.49H6.61l-.17-2.49a4.35 4.35 0 0 1-1.18-.68l-2.24 1.1-1.39-2.41 2.07-1.39a4.35 4.35 0 0 1 0-1.36L1.63 5.93l1.39-2.41 2.24 1.1a4.35 4.35 0 0 1 1.18-.68z" />
+              <path d={PANEL_ICONS.settings} />
             </svg>
           </button>
         )}

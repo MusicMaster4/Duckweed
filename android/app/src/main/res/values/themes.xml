@@ -1,13 +1,41 @@
 <resources>
-    <style name="Base.Theme.DuckweedCompanion" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <!-- Always dark, like the desktop. A DayNight parent painted menus white on phones in light mode. -->
+    <style name="Base.Theme.DuckweedCompanion" parent="Theme.AppCompat.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@color/duckweed_background</item>
         <item name="android:navigationBarColor">@color/duckweed_background</item>
         <item name="android:windowBackground">@color/duckweed_background</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:colorControlHighlight">#267BE05A</item>
+        <item name="android:colorControlHighlight">@color/duckweed_hover</item>
+        <item name="android:datePickerDialogTheme">@style/Theme.DuckweedCompanion.Picker</item>
+        <item name="android:timePickerDialogTheme">@style/Theme.DuckweedCompanion.Picker</item>
         <item name="colorAccent">@color/duckweed_accent</item>
     </style>
     <style name="Theme.DuckweedCompanion" parent="Base.Theme.DuckweedCompanion" />
+
+    <!-- The window behind a sheet. The sheet draws its own scrim and card. -->
+    <style name="Theme.DuckweedCompanion.Sheet" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorControlHighlight">@color/duckweed_hover</item>
+        <item name="colorAccent">@color/duckweed_accent</item>
+    </style>
+
+    <!-- System date and time pickers, in the sheet's colors. -->
+    <style name="Theme.DuckweedCompanion.Picker" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/duckweed_accent</item>
+        <item name="android:colorBackground">@color/duckweed_surface_high</item>
+        <item name="android:colorPrimary">@color/duckweed_surface</item>
+        <item name="android:colorPrimaryDark">@color/duckweed_background</item>
+        <item name="android:windowBackground">@drawable/sheet_surface</item>
+        <item name="android:textColorPrimary">@color/duckweed_text</item>
+        <item name="android:textColorSecondary">@color/duckweed_text_dim</item>
+    </style>
 </resources>

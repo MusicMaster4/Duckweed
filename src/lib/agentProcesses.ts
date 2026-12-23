@@ -17,6 +17,10 @@ export function isAgentTooling(process: AppProcess, listening: boolean, items?: 
   if (process.owner_kind !== "agent" || process.depth !== 0) return false;
   const text = `${process.name} ${process.command ?? ""}`;
   if (/(^|[^a-z])mcp([^a-z]|$)|modelcontextprotocol|app-server/i.test(text)) return true;
+  // Claude starts its persistent search helper on the first search, which
+  // can be minutes into a turn. Its executable can be Claude itself.
+  if (/^(?:claude|rg)(?:\.exe)?$/i.test(process.name) &&
+      /^(?:"[^"]+"|\S+)\s+--ant-search-server(?:\s|$)/.test(process.command ?? "")) return true;
   // A server someone can open is worth showing however early it started.
   if (listening) return false;
   const { started_at: start, owner_started_at: owner } = process;
@@ -29,11 +33,12 @@ export function isAgentTooling(process: AppProcess, listening: boolean, items?: 
 export function backgroundProcessOwners(
   processes: readonly AppProcess[],
   items: (owner: string) => readonly AgentItem[] | undefined,
+  stalled: ReadonlySet<number> = new Set(),
 ): Set<string> {
   const owners = new Set<string>();
   for (const process of processes) {
     if (process.owner_kind !== "agent" || process.depth !== 0) continue;
-    if (!isAgentTooling(process, false, items(process.owner_id))) owners.add(process.owner_id);
+    if (!stalled.has(process.pid) && !isAgentTooling(process, false, items(process.owner_id))) owners.add(process.owner_id);
   }
   return owners;
 }

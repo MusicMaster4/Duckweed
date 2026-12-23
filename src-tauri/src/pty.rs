@@ -250,7 +250,7 @@ pub fn start_busy_monitor(app: AppHandle) -> Result<(), String> {
         .name("pty-busy-monitor".into())
         .spawn(move || loop {
             std::thread::sleep(BUSY_POLL);
-            if app.get_webview_window("main").is_none() {
+            if crate::main_window::get(&app).is_none() {
                 break;
             }
             let Some(manager) = app.try_state::<PtyManager>() else {

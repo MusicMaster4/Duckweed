@@ -1,0 +1,19 @@
+<!-- The desktop's settings switch, scaled for touch. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:bottom="4dp" android:left="4dp" android:right="4dp" android:top="4dp">
+        <selector>
+            <item android:state_checked="true">
+                <shape android:shape="oval">
+                    <size android:width="14dp" android:height="14dp" />
+                    <solid android:color="@color/duckweed_accent" />
+                </shape>
+            </item>
+            <item>
+                <shape android:shape="oval">
+                    <size android:width="14dp" android:height="14dp" />
+                    <solid android:color="@color/duckweed_text_faint" />
+                </shape>
+            </item>
+        </selector>
+    </item>
+</layer-list>

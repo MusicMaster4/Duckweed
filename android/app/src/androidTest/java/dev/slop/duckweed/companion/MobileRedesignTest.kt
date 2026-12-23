@@ -122,6 +122,104 @@ class MobileRedesignTest {
         }
     }
 
+    @Test fun projectsAreInAGridOnTheFirstFrame() {
+        val seeded = snapshot("codex")
+        // Idle threads only: a running title animates forever, and every scenario call waits for an idle UI.
+        val project = seeded.projects[0].copy(terminals = seeded.projects[0].terminals.map { it.copy(status = "idle") })
+        WorkspaceStore(context).put(seeded.copy(projects = (1..4).map { project.copy(id = "project-$it", name = "Project $it") }))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.project_list).adapter?.itemCount == 4 }; ready }
+            val columnsPerFrame = mutableListOf<Int>()
+            scenario.onActivity { activity ->
+                val list = activity.findViewById<RecyclerView>(R.id.project_list)
+                list.viewTreeObserver.addOnDrawListener {
+                    if (list.isShown && list.childCount > 0) {
+                        columnsPerFrame += (0 until list.childCount).map { list.getChildAt(it).left }.distinct().size
+                    }
+                }
+                activity.findViewById<View>(R.id.nav_projects).performClick()
+            }
+            await { var drawn = false; scenario.onActivity { drawn = columnsPerFrame.isNotEmpty() }; drawn }
+            scenario.onActivity { assertEquals("Column counts drawn", setOf(3), columnsPerFrame.toSet()) }
+        }
+    }
+
+    @Test fun threadMenuOpensTheAgentMapAndBackLeavesItStepByStep() {
+        fun worker(id: String, label: String, parent: String?, status: String) = JSONObject().put("id", id).put("callId", id)
+            .put("at", now - 400).put("kind", "tool").put("tool", "task").put("name", "Agent").put("title", label)
+            .put("command", JSONObject.NULL).put("output", "").put("status", status).put("changes", JSONArray())
+            .put("subagent", JSONObject().put("label", label).put("prompt", "Work on $label").apply { parent?.let { put("parentCallId", it) } })
+        val seeded = snapshot("claude")
+        val terminal = seeded.projects[0].terminals[0]
+        val experience = JSONObject(terminal.experience!!)
+        experience.getJSONArray("items").put(worker("audit", "Audit the relay", null, "done")).put(worker("tests", "Write relay tests", "audit", "pending"))
+        // Idle: a running title animates forever, and every scenario call waits for an idle UI.
+        WorkspaceStore(context).put(seeded.copy(projects = listOf(seeded.projects[0].copy(
+            terminals = listOf(terminal.copy(status = "idle", experience = experience.put("status", "idle").toString()))))))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 1 }; ready }
+            scenario.onActivity { it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0)!!.itemView.performClick() }
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<AgentExperienceView>(R.id.conversation_experience).hasAgentMap("$pairId:$terminalId") }; ready }
+            screenshot("mobile-agent-thread.png")
+            scenario.onActivity { it.findViewById<View>(R.id.conversation_more).performClick() }
+            await { tapText("Agent map") }
+            await { js(scenario, "document.querySelectorAll('.amap-tree li').length") == "3" }
+            await { var hidden = false; scenario.onActivity { hidden = !it.findViewById<View>(R.id.conversation_composer).isShown && !it.findViewById<View>(R.id.conversation_controls).isShown }; hidden }
+            screenshot("mobile-agent-map.png")
+            js(scenario, "document.querySelectorAll('.amap-tree li button')[1].click()")
+            await { js(scenario, "document.querySelector('.amap h2').textContent") == "\"Audit the relay\"" }
+            screenshot("mobile-agent-map-detail.png")
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            await { js(scenario, "document.querySelector('.amap h2').textContent") == "\"Agent map\"" }
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            await { var back = false; scenario.onActivity { back = it.findViewById<View>(R.id.conversation_composer).isShown && it.findViewById<View>(R.id.conversation_controls).isShown }; back }
+            assertEquals("null", js(scenario, "document.querySelector('.amap')"))
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            await { var closed = false; scenario.onActivity { closed = !it.findViewById<View>(R.id.conversation_detail).isShown }; closed }
+        }
+    }
+
+    @Test fun threadMenuHasNoAgentMapWithoutSubagents() {
+        val seeded = snapshot("codex")
+        WorkspaceStore(context).put(seeded.copy(projects = listOf(seeded.projects[0].copy(terminals = seeded.projects[0].terminals.map { it.copy(status = "idle") }))))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 1 }; ready }
+            scenario.onActivity { it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0)!!.itemView.performClick() }
+            await { js(scenario, "document.querySelector('.mobile-conversation') !== null") == "true" }
+            scenario.onActivity { it.findViewById<View>(R.id.conversation_more).performClick() }
+            await { findText("New conversation") != null }
+            assertNull(findText("Agent map"))
+        }
+    }
+
+    private fun findText(text: String) = instrumentation.uiAutomation.rootInActiveWindow
+        ?.findAccessibilityNodeInfosByText(text)?.firstOrNull { it.text?.toString() == text }
+
+    private fun tapText(text: String): Boolean {
+        var node = findText(text) ?: return false
+        while (!node.isClickable) node = node.parent ?: return false
+        return node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    @Test fun startupArtMovesWithoutPageFocus() {
+        val seeded = snapshot("claude")
+        val terminal = seeded.projects[0].terminals[0]
+        val empty = JSONObject(terminal.experience!!).put("status", "idle").put("started", false).put("items", JSONArray()).toString()
+        WorkspaceStore(context).put(seeded.copy(projects = listOf(seeded.projects[0].copy(
+            terminals = listOf(terminal.copy(status = "idle", experience = empty, conversation = emptyList()))))))
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            await { var ready = false; scenario.onActivity { ready = it.findViewById<RecyclerView>(R.id.conversations_list).adapter?.itemCount == 1 }; ready }
+            scenario.onActivity { it.findViewById<RecyclerView>(R.id.conversations_list).findViewHolderForAdapterPosition(0)!!.itemView.performClick() }
+            val art = "(document.querySelector('.agent-ascii-loader pre') || {}).textContent || ''"
+            await { js(scenario, art).length > 20 }
+            scenario.onActivity { it.findViewById<EditText>(R.id.conversation_input).requestFocus() }
+            await { js(scenario, "document.hasFocus()") == "false" }
+            val frames = (1..8).map { Thread.sleep(250); js(scenario, art) }
+            screenshot("mobile-startup-art.png")
+            assertTrue("Only ${frames.distinct().size} distinct frames", frames.distinct().size > 3)
+        }
+    }
+
     private fun js(scenario: ActivityScenario<MainActivity>, script: String): String {
         var result = ""
         val latch = CountDownLatch(1)

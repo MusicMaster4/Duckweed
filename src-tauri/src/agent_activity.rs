@@ -330,7 +330,7 @@ pub fn start_monitor(app: AppHandle) -> Result<(), String> {
         .name("agent-activity-monitor".into())
         .spawn(move || loop {
             std::thread::sleep(POLL);
-            if app.get_webview_window("main").is_none() {
+            if crate::main_window::get(&app).is_none() {
                 break;
             }
             if let Some(manager) = app.try_state::<AgentActivityManager>() {

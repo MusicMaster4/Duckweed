@@ -82,6 +82,11 @@ const MAX_HISTORY_ITEMS = 1_000;
 const MAX_HISTORY_DETAIL_BYTES = 4 * 1024 * 1024;
 /** Subagent detail is lazy and intentionally bounded independently of root history. */
 const CHILD_HISTORY_PAGE_SIZE = 8;
+// A page can contain several MB of commands and images. In a large fleet,
+// keep live events and metadata, and fetch full pages when a row is opened.
+const LAZY_CHILD_HISTORY_THRESHOLD = 12;
+const MAX_BACKGROUND_READS = 4;
+const STATUS_READS_PER_TICK = 8;
 const FAST_SERVICE_TIER = "priority";
 const DEFAULT_SERVICE_TIER = "default";
 /** Matches the native log monitor's guard for Codex auto-continuations. */
@@ -381,6 +386,7 @@ interface ChildThread {
   workingSince: number;
   /** Epoch ms of the latest live event delivered for this child thread. */
   lastLiveEventAt: number;
+  lastPollOrder: number;
   /** Latest `liveStatusVersion` checked for background terminals after settling. */
   lastTerminalCheckVersion: number;
   streamed: Set<string>;
@@ -628,6 +634,39 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
    */
   let rootContext: AdapterContext | null = null;
   const childStatusPollsInFlight = new Set<string>();
+  let pollOrder = 0;
+
+  // One budget for all background reads sharing this proxy. Waiting for a
+  // slot must not start an RPC timeout or enqueue writes ahead of a prompt,
+  // an approval, or Stop. Small requests still start synchronously.
+  type ReadResult = Record<string, unknown>;
+  const waitingReads: Array<() => void> = [];
+  let activeReads = 0;
+  let readsClosed = false;
+
+  function releaseRead(): void {
+    activeReads--;
+    waitingReads.shift()?.();
+  }
+
+  function backgroundRead(run: () => Promise<ReadResult>): Promise<ReadResult> {
+    if (readsClosed) return Promise.reject({ code: "duckweed_closed" });
+    if (activeReads >= MAX_BACKGROUND_READS) {
+      return new Promise((resolve, reject) => {
+        waitingReads.push(() => backgroundRead(run).then(resolve, reject));
+      });
+    }
+    activeReads++;
+    const result = run();
+    void result.then(releaseRead, releaseRead);
+    return result;
+  }
+
+  function closeReads(): void {
+    readsClosed = true;
+    for (const start of waitingReads.splice(0)) start();
+  }
+
   let childDiscoveryInFlight: Promise<void> | null = null;
   let childDiscoveryRequested = false;
   let childDiscoveryShouldSynthesize = false;
@@ -786,6 +825,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       verifyUntil: 0,
       workingSince: 0,
       lastLiveEventAt: 0,
+      lastPollOrder: 0,
       lastTerminalCheckVersion: -1,
       streamed: new Set<string>(),
       state: newChildState(childThreadId),
@@ -867,7 +907,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     child.verifyUntil = Date.now() + CHILD_VERIFY_WINDOW_MS;
     if (childPollIntervalMs <= 0) return;
     ensureChildStatusPolling(ctx);
-    pollActiveChildren(rootContext ?? ctx);
+    pollActiveChildren(rootContext ?? ctx, child);
   }
 
   function isDirectChildPath(parentPath: string, path: string): boolean {
@@ -1149,18 +1189,23 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
    * authority that ends a "running" row when every notification about the
    * child was missed, and the one that confirms a messaged child restarted.
    */
-  function pollActiveChildren(ctx: AdapterContext): void {
-    if (disposed || hydratingResume || !threadId) return;
+  function pollActiveChildren(ctx: AdapterContext, target?: ChildThread): void {
+    if (disposed || readsClosed || hydratingResume || !threadId) return;
     if (!hasActiveChildrenOrSpawns()) {
       stopChildStatusPolling();
       return;
     }
-    if (pendingChildSpawns.size > 0) {
+    if (!target && pendingChildSpawns.size > 0) {
       void discoverChildThreads(ctx);
     }
     const now = Date.now();
-    for (const [childThreadId, child] of children) {
-      if (!childNeedsStatusPoll(child)) continue;
+    // Rotate quiet children fairly. A peer message only asks about its
+    // recipient, even when dozens of other children are waiting for tools.
+    const candidates = [...children].filter(([, child]) =>
+      (!target || child === target) && childNeedsStatusPoll(child));
+    candidates.sort((a, b) => a[1].lastPollOrder - b[1].lastPollOrder);
+    let remaining = STATUS_READS_PER_TICK;
+    for (const [childThreadId, child] of candidates) {
       if (hydratingChildren.has(childThreadId) || childStatusPollsInFlight.has(childThreadId)) {
         continue;
       }
@@ -1176,16 +1221,17 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         continue;
       }
       const versionAtStart = child.liveStatusVersion;
+      child.lastPollOrder = ++pollOrder;
       childStatusPollsInFlight.add(childThreadId);
-      void requestWithTimeout(
+      void backgroundRead(() => requestWithTimeout(
         ctx,
         nextId++,
         "thread/read",
         { threadId: childThreadId, includeTurns: false },
         stopTimeoutMs,
-      )
+      ))
         .then((result) => {
-          if (disposed) return;
+          if (disposed || readsClosed) return;
           const current = children.get(childThreadId);
           // A live event that raced this read is newer than its answer.
           if (!current || current.liveStatusVersion !== versionAtStart) return;
@@ -1207,7 +1253,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           if (!childIsActive(current) || !snapshotMaySettle(current)) return;
           markChildStatus(current, snapshot, "snapshot");
           syncChild(childThreadId, ctx);
-          void hydrateChild(childThreadId, ctx, true);
+          if (children.size < LAZY_CHILD_HISTORY_THRESHOLD) void hydrateChild(childThreadId, ctx, true);
         })
         .catch(() => {
           // Ignore transient read errors; next poll or live event will retry.
@@ -1216,11 +1262,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           childStatusPollsInFlight.delete(childThreadId);
           if (!hasActiveChildrenOrSpawns()) stopChildStatusPolling();
         });
+      if (--remaining === 0) break;
     }
   }
 
   function ensureChildStatusPolling(ctx: AdapterContext): void {
-    if (disposed || childPollIntervalMs <= 0) return;
+    if (disposed || readsClosed || childPollIntervalMs <= 0) return;
     if (!hasActiveChildrenOrSpawns()) {
       stopChildStatusPolling();
       return;
@@ -1259,17 +1306,17 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     childThreadId: string,
     ctx: AdapterContext,
     force = false,
-    queueIfActive = false,
+    inspecting = false,
   ): Promise<boolean> {
-    if (persistedHistoryReplayDepth > 0) return Promise.resolve(false);
+    if (disposed || readsClosed || persistedHistoryReplayDepth > 0) return Promise.resolve(false);
     if (!force && hydratedChildren.has(childThreadId)) return Promise.resolve(true);
     const active = hydratingChildren.get(childThreadId);
     if (active) {
-      if (!force || !queueIfActive) return active;
+      if (!force || !inspecting) return active;
       const queued = queuedChildRefreshes.get(childThreadId);
       if (queued) return queued;
       const refresh = active
-        .then(() => hydrateChild(childThreadId, ctx, true))
+        .then(() => hydrateChild(childThreadId, ctx, true, true))
         .finally(() => {
           queuedChildRefreshes.delete(childThreadId);
         });
@@ -1277,13 +1324,15 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       return refresh;
     }
 
-    const versionAtStart = childFor(childThreadId).liveStatusVersion;
-    const metadataRequestId = nextId++;
-    const hydration = requestWithTimeout(ctx, metadataRequestId, "thread/read", {
+    const initial = childFor(childThreadId);
+    const versionAtStart = initial.liveStatusVersion;
+    const itemsAtStart = initial.state.items;
+    const hydration = backgroundRead(() => requestWithTimeout(ctx, nextId++, "thread/read", {
       threadId: childThreadId,
       includeTurns: false,
-    })
+    }))
       .then(async (result) => {
+        if (disposed || readsClosed) return false;
         const thread = asRecord(result.thread) ?? result;
         const child = childFor(childThreadId);
         child.label =
@@ -1295,14 +1344,19 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         child.parentThreadId ??= asString(thread.parentThreadId);
 
         let turns = asArray(thread.turns);
-        if (turns.length === 0) {
-          const pageRequestId = nextId++;
-          const page = await requestWithTimeout(ctx, pageRequestId, "thread/turns/list", {
+        const metadataOnly = !inspecting && children.size >= LAZY_CHILD_HISTORY_THRESHOLD;
+        // Steering and interrupting require a turn id even when the row
+        // stays closed and the service omitted the turn/started notification.
+        const needsTurnId = threadStatus(thread.status) === "working" &&
+          !child.currentTurnId && !hydratedTurnId(thread);
+        if (turns.length === 0 && (!metadataOnly || needsTurnId)) {
+          const page = await backgroundRead(() => requestWithTimeout(ctx, nextId++, "thread/turns/list", {
             threadId: childThreadId,
-            limit: CHILD_HISTORY_PAGE_SIZE,
+            limit: metadataOnly ? 1 : CHILD_HISTORY_PAGE_SIZE,
             sortDirection: "desc",
-            itemsView: "full",
-          });
+            itemsView: metadataOnly ? "summary" : "full",
+          }));
+          if (disposed || readsClosed) return false;
           turns = asArray(page.data).reverse();
         }
         const rawThreadStatus = threadStatus(thread.status);
@@ -1347,8 +1401,12 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // top of the existing state appended every historical message again
         // each time completion, status, or focus requested a refresh. Build a
         // fresh state so repeated reads are idempotent, then publish once.
-        let hydratedState = newChildState(childThreadId);
-        const hydratedStreamed = new Set<string>();
+        // A queued read may be overtaken by live output. In that case only
+        // reconcile metadata and status, never replace the newer transcript.
+        const keepLive = metadataOnly || child.state.items !== itemsAtStart ||
+          pendingChildStreamEvents.has(childThreadId);
+        let hydratedState = keepLive ? child.state : newChildState(childThreadId);
+        const hydratedStreamed = keepLive ? child.streamed : new Set<string>();
         const nested: AdapterContext = {
           ...ctx,
           emit: (event) => {
@@ -1357,7 +1415,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         };
         persistedHistoryReplayDepth += 1;
         try {
-          for (const rawTurn of turns) {
+          for (const rawTurn of keepLive ? [] : turns) {
             const turn = asRecord(rawTurn);
             if (!turn) continue;
             for (const rawItem of asArray(turn.items)) {
@@ -1408,7 +1466,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         child.streamed = hydratedStreamed;
         syncChild(childThreadId, ctx);
         ensureChildStatusPolling(ctx);
-        hydratedChildren.add(childThreadId);
+        if (!keepLive) hydratedChildren.add(childThreadId);
         return true;
       })
       .catch(() => {
@@ -1639,7 +1697,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       timer = setTimeout(() => {
         finish(() => {
           const cancelledBeforeDelivery = ctx.cancelPendingSend?.(id) === true;
-          notify(ctx, "$/cancelRequest", { id });
+          if (!cancelledBeforeDelivery) notify(ctx, "$/cancelRequest", { id });
           reject({
             cancelledBeforeDelivery,
             code: method === "thread/resume" || method === "thread/fork" || method === "thread/turns/list" ? RESUME_TIMEOUT : "duckweed_rpc_timeout",
@@ -1709,7 +1767,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   function rootIdleForRebind(): boolean {
     return Boolean(threadId) && !disposed && !rootTurnMayBeActive && currentTurnId === null &&
       rootStartRequestId === null && rootPendingCompletion === null && rootSteerRequestsInFlight === 0 &&
-      !hydratingResume && !openingThread && !pendingSideThread && !activeSideThreadId;
+      !hydratingResume && !openingThread && !pendingSideThread && !activeSideThreadId &&
+      !hasActiveChildrenOrSpawns();
   }
 
   /**
@@ -1737,16 +1796,21 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     await desktopRebind;
   }
 
-  async function hasBackgroundTerminals(ctx: AdapterContext, target: string): Promise<boolean> {
-    try {
-      const threads = [target, ...children.keys()];
-      const results = await Promise.all(threads.map((id) =>
-        requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId: id, limit: 1 }, stopTimeoutMs)));
-      return results.some((result) => asArray(result.data).length > 0);
-    } catch (error) {
+  // A slow probe can span several desktop and idle checks. Join it rather
+  // than queue a second sweep of the same children on every timer tick.
+  const terminalProbes = new Map<string, Promise<boolean>>();
+  function hasBackgroundTerminals(ctx: AdapterContext, target: string): Promise<boolean> {
+    const pending = terminalProbes.get(target);
+    if (pending) return pending;
+    const threads = [target, ...children.keys()];
+    const probe = readTerminals(ctx, threads, 1)
+      .then(results => children.size !== threads.length - 1 ||
+        results.some(result => asArray(result.data).length > 0))
       // Services without the method have no terminals to preserve.
-      return asRecord(error)?.code !== -32601;
-    }
+      .catch(error => asRecord(error)?.code !== -32601)
+      .finally(() => { terminalProbes.delete(target); });
+    terminalProbes.set(target, probe);
+    return probe;
   }
 
   /** A thread without turns has no rollout to resume, so open a fresh one. */
@@ -1886,6 +1950,25 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     );
   }
 
+  // Only queue one group at a time. Stop scanning on the first failed
+  // group or as soon as a suspension probe finds a running terminal.
+  function readTerminals(ctx: AdapterContext, threads: string[], limit: 1 | 100): Promise<ReadResult[]> {
+    const results: ReadResult[] = [];
+    function nextGroup(offset: number): Promise<ReadResult[]> {
+      const group = threads.slice(offset, offset + MAX_BACKGROUND_READS);
+      const page = Promise.all(group.map(id => backgroundRead(() =>
+        requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId: id, limit }, stopTimeoutMs))));
+      if (group.length === threads.length) return page;
+      return page.then(rows => {
+        results.push(...rows);
+        if (results.length === threads.length ||
+            (limit === 1 && rows.some(row => asArray(row.data).length > 0))) return results;
+        return nextGroup(results.length);
+      });
+    }
+    return nextGroup(0);
+  }
+
   // Include child terminals in the same snapshot used by the task panel,
   // PID attribution and idle suspension. Process ids are scoped to a thread.
   const terminalTargets = new Map<string, { threadId: string; processId: string }>();
@@ -1911,8 +1994,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         checkedVersions.set(childId, child.liveStatusVersion);
       }
     }
-    const results = await Promise.all(threads.map(id =>
-      requestWithTimeout(ctx, nextId++, "thread/backgroundTerminals/list", { threadId: id, limit: 100 }, stopTimeoutMs)));
+    const results = await readTerminals(ctx, threads, 100);
     if (disposed || parent !== threadId || scan !== terminalScan) return lastTerminalTasks;
     const pids = new Set<number>();
     const tasks: AgentRuntimeTask[] = [];
@@ -4689,6 +4771,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     authenticate,
 
     connectionLost: () => {
+      closeReads();
+      stopChildStatusPolling();
       recoveringAudio = false;
       for (const waiting of [...pending.values()]) {
         waiting.reject({ code: "duckweed_connection_closed", message: "Codex disconnected. Your message has been kept for retry." });
@@ -4699,6 +4783,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     dispose: async (ctx, options) => {
       if (disposed) return;
       disposed = true;
+      closeReads();
       if (authPollTimer !== null) clearInterval(authPollTimer);
       if (childStreamFlushTimer !== null) clearTimeout(childStreamFlushTimer);
       stopChildStatusPolling();

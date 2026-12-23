@@ -7,63 +7,78 @@
     android:background="@color/duckweed_background"
     android:orientation="vertical">
 
+    <!-- One title per screen. The pages below start directly with their content. -->
     <LinearLayout
         android:id="@+id/top_header"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="52dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="@dimen/screen_gutter"
-        android:paddingTop="6dp"
-        android:paddingEnd="@dimen/screen_gutter"
-        android:paddingBottom="2dp">
+        android:paddingEnd="4dp">
 
         <ImageView
+            android:id="@+id/header_mark"
             android:layout_width="24dp"
             android:layout_height="24dp"
-            android:layout_marginEnd="8dp"
-            android:src="@mipmap/ic_launcher_round"
-            android:importantForAccessibility="no" />
+            android:layout_marginStart="14dp"
+            android:importantForAccessibility="no"
+            android:src="@mipmap/ic_launcher_round" />
 
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium" android:text="Duckweed"
-                android:gravity="center_vertical"
-                android:textColor="@color/duckweed_text" android:textSize="19sp" />
-        </LinearLayout>
-
-        <View
-            android:id="@+id/connection_dot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
-            android:background="@drawable/status_dot" />
+        <ImageButton
+            android:id="@+id/header_back"
+            style="@style/Duckweed.IconButton"
+            android:contentDescription="Back"
+            android:layout_marginStart="4dp"
+            android:visibility="gone"
+            app:tint="@color/duckweed_text"
+            android:src="@drawable/ic_back" />
 
         <TextView
-            android:id="@+id/header_connection_status"
-            android:layout_width="wrap_content"
+            android:id="@+id/header_title"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="7dp"
+            android:layout_marginStart="9dp"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="-0.01"
             android:maxLines="1"
-            android:text="Offline"
-            android:textColor="@color/duckweed_text_faint"
-            android:textSize="11sp" />
+            android:text="Duckweed"
+            android:textColor="@color/duckweed_text"
+            android:textSize="17sp" />
+
+        <LinearLayout
+            android:id="@+id/connection_area"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/icon_touch_target"
+            android:background="@drawable/icon_button"
+            android:gravity="center"
+            android:minWidth="36dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <TextView
+                android:id="@+id/header_connection_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="7dp"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:textColor="@color/duckweed_text_faint"
+                android:textSize="12sp" />
+
+            <View
+                android:id="@+id/connection_dot"
+                android:layout_width="7dp"
+                android:layout_height="7dp"
+                android:background="@drawable/status_dot" />
+        </LinearLayout>
 
         <ImageButton
             android:id="@+id/settings_button"
-            android:layout_width="@dimen/icon_touch_target"
-            android:layout_height="@dimen/icon_touch_target"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/nav_item"
+            style="@style/Duckweed.IconButton"
             android:contentDescription="Open settings"
-            android:padding="@dimen/icon_button_padding"
-            android:src="@drawable/ic_settings"
-            app:tint="@color/duckweed_text_dim" />
+            android:src="@drawable/ic_settings" />
     </LinearLayout>
 
     <FrameLayout
@@ -81,125 +96,52 @@
                 android:layout_height="match_parent"
                 android:orientation="vertical"
                 android:paddingStart="@dimen/screen_gutter"
-                android:paddingTop="10dp"
+                android:paddingTop="@dimen/space_xs"
                 android:paddingEnd="@dimen/screen_gutter">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium"
-                android:text="Activity"
-                android:textColor="@color/duckweed_text"
-                android:textSize="24sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Recent agent responses. Unread work is outlined in red."
-                android:textColor="@color/duckweed_text_faint"
-                android:textSize="13sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/message_card"
-                android:gravity="center_vertical"
-                android:minHeight="68dp"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="12dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="12dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical"
-                    android:paddingEnd="12dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="Notifications"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="14sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="Controls alerts only. Responses are always saved."
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <androidx.appcompat.widget.SwitchCompat
-                    android:id="@+id/notifications_toggle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:contentDescription="Enable agent completion notifications"
-                    android:minWidth="48dp" />
-            </LinearLayout>
-
-            <FrameLayout
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="12dp"
-                android:layout_weight="1">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/message_list"
+                <FrameLayout
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clipToPadding="false"
-                    android:paddingBottom="20dp"
-                    android:scrollbars="vertical" />
+                    android:layout_height="0dp"
+                    android:layout_marginTop="@dimen/space_sm"
+                    android:layout_weight="1">
 
-                <LinearLayout
-                    android:id="@+id/empty_state"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:gravity="center_horizontal"
-                    android:orientation="vertical"
-                    android:paddingTop="24dp"
-                    android:paddingBottom="24dp">
-
-                    <dev.slop.duckweed.companion.DuckAsciiView
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/message_list"
                         android:layout_width="match_parent"
-                        android:layout_height="0dp"
-                        android:layout_weight="1"
-                        android:importantForAccessibility="no" />
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="20dp" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="Quiet for now"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="16sp" />
-
-                    <TextView
+                    <LinearLayout
+                        android:id="@+id/empty_state"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_height="match_parent"
                         android:gravity="center"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp"
-                        android:text="Responses will arrive here after you connect a Duckweed desktop."
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="13sp" />
-                    <Button android:id="@+id/activity_empty_action"
-                        android:layout_width="wrap_content" android:layout_height="48dp"
-                        android:layout_marginTop="18dp" android:background="@drawable/button_secondary"
-                        android:paddingStart="20dp" android:paddingEnd="20dp" android:text="Connect desktop"
-                        android:textAllCaps="false" android:textColor="@color/duckweed_text" android:textSize="13sp" />
-                </LinearLayout>
-            </FrameLayout>
+                        android:orientation="vertical"
+                        android:paddingBottom="48dp"
+                        android:visibility="gone">
+
+                        <dev.slop.duckweed.companion.DuckAsciiView
+                            android:layout_width="match_parent"
+                            android:layout_height="170dp"
+                            android:importantForAccessibility="no" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:gravity="center"
+                            android:text="Quiet for now."
+                            android:textColor="@color/duckweed_text_dim"
+                            android:textSize="14sp" />
+
+                        <Button
+                            android:id="@+id/activity_empty_action"
+                            style="@style/Duckweed.Button.Link"
+                            android:layout_marginTop="4dp"
+                            android:text="Connect desktop" />
+                    </LinearLayout>
+                </FrameLayout>
             </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
@@ -214,159 +156,167 @@
                 android:layout_height="match_parent"
                 android:orientation="vertical"
                 android:paddingStart="@dimen/screen_gutter"
-                android:paddingTop="10dp"
+                android:paddingTop="@dimen/space_xs"
                 android:paddingEnd="@dimen/screen_gutter">
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-            <EditText android:id="@+id/project_search"
-                android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1"
-                android:layout_marginTop="0dp" android:background="@drawable/search_field"
-                android:drawableStart="@drawable/ic_search" android:drawablePadding="10dp"
-                android:paddingStart="14dp" android:paddingEnd="14dp"
-                android:singleLine="true" android:inputType="text" android:imeOptions="actionSearch"
-                android:hint="Search projects, paths or agents" android:contentDescription="Search projects, paths or agents"
-                android:textColor="@color/duckweed_text" android:textColorHint="@color/duckweed_text_faint"
-                android:textSize="14sp" />
-
-            <ImageButton
-                android:id="@+id/quick_terminal"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/button_secondary"
-                android:contentDescription="Quick terminal"
-                android:tooltipText="Quick terminal"
-                android:padding="12dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_project_terminal"
-                app:tint="@color/duckweed_text_dim" />
-            </LinearLayout>
-            <FrameLayout
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="@dimen/space_lg"
-                android:layout_weight="1">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/project_list"
+                <EditText
+                    android:id="@+id/project_search"
+                    style="@style/Duckweed.Search"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clipToPadding="false"
-                    android:paddingBottom="20dp" />
-
-                <LinearLayout
-                    android:id="@+id/projects_empty"
+                    android:contentDescription="Search projects, paths or agents"
+                    android:hint="Find a project" />
+                <FrameLayout
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:padding="24dp">
+                    android:layout_height="0dp"
+                    android:layout_marginTop="@dimen/space_sm"
+                    android:layout_weight="1">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="No projects"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="16sp" />
-
-                    <TextView
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/project_list"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="7dp"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="20dp" />
+
+                    <LinearLayout
+                        android:id="@+id/projects_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
                         android:gravity="center"
-                        android:text="Connect a running Duckweed desktop to see its projects here."
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="13sp" />
-                    <Button android:id="@+id/projects_empty_action"
-                        android:layout_width="wrap_content" android:layout_height="48dp"
-                        android:layout_marginTop="18dp" android:background="@drawable/button_secondary"
-                        android:paddingStart="20dp" android:paddingEnd="20dp" android:text="Connect desktop"
-                        android:textAllCaps="false" android:textColor="@color/duckweed_text" android:textSize="13sp" />
-                </LinearLayout>
-            </FrameLayout>
+                        android:orientation="vertical"
+                        android:paddingBottom="48dp"
+                        android:visibility="gone">
+
+                        <dev.slop.duckweed.companion.AgentAsciiView
+                            android:layout_width="match_parent"
+                            android:layout_height="170dp"
+                            android:importantForAccessibility="no" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:gravity="center"
+                            android:text="No projects."
+                            android:textColor="@color/duckweed_text_dim"
+                            android:textSize="14sp" />
+
+                        <Button
+                            android:id="@+id/projects_empty_action"
+                            style="@style/Duckweed.Button.Link"
+                            android:layout_marginTop="4dp"
+                            android:text="Connect desktop" />
+                    </LinearLayout>
+                </FrameLayout>
             </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout android:id="@+id/conversations_page"
-            android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
-        <LinearLayout
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/conversations_page"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:orientation="vertical"
-            android:paddingStart="@dimen/screen_gutter"
-            android:paddingTop="10dp"
-            android:paddingEnd="@dimen/screen_gutter">
+            android:visibility="gone">
 
-            <EditText android:id="@+id/conversation_search"
-                android:layout_width="match_parent" android:layout_height="48dp"
-                android:layout_marginTop="0dp" android:background="@drawable/search_field"
-                android:drawableStart="@drawable/ic_search" android:drawablePadding="10dp"
-                android:paddingStart="14dp" android:paddingEnd="14dp"
-                android:singleLine="true" android:inputType="text" android:imeOptions="actionSearch"
-                android:hint="Search threads" android:contentDescription="Search threads"
-                android:textColor="@color/duckweed_text" android:textColorHint="@color/duckweed_text_faint"
-                android:textSize="14sp" />
-            <HorizontalScrollView
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:fillViewport="true"
-                android:scrollbars="none">
-                <LinearLayout android:id="@+id/conversation_filters"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
-            <dev.slop.duckweed.companion.SwipeFilterLayout
-                android:id="@+id/conversations_swipe"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="@dimen/space_lg"
-                android:layout_weight="1">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/conversations_list"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clipToPadding="false"
-                    android:paddingBottom="20dp" />
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/screen_gutter"
+                android:paddingTop="@dimen/space_xs"
+                android:paddingEnd="@dimen/screen_gutter">
 
                 <LinearLayout
-                    android:id="@+id/conversations_empty"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:padding="24dp">
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <TextView
+                    <EditText
+                        android:id="@+id/conversation_search"
+                        style="@style/Duckweed.Search"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:contentDescription="Search threads"
+                        android:hint="Search threads" />
+
+                    <ImageButton
+                        android:id="@+id/new_thread"
+                        style="@style/Duckweed.IconButton"
+                        android:contentDescription="New thread"
+                        android:layout_marginStart="4dp"
+                        app:tint="@color/duckweed_accent"
+                        android:src="@drawable/ic_new" />
+
+                    <ImageButton
+                        android:id="@+id/quick_terminal"
+                        style="@style/Duckweed.IconButton"
+                        android:contentDescription="Quick terminal"
+                        android:src="@drawable/ic_terminal" />
+                </LinearLayout>
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fillViewport="true"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/conversation_filters"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="No open threads"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="16sp" />
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
-                    <TextView
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:background="@color/duckweed_border" />
+
+                <dev.slop.duckweed.companion.SwipeFilterLayout
+                    android:id="@+id/conversations_swipe"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_weight="1">
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/conversations_list"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="7dp"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="20dp" />
+
+                    <LinearLayout
+                        android:id="@+id/conversations_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
                         android:gravity="center"
-                        android:text="Open a terminal on desktop to continue it from this phone."
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="13sp" />
-                    <Button android:id="@+id/conversations_empty_action"
-                        android:layout_width="wrap_content" android:layout_height="48dp"
-                        android:layout_marginTop="18dp" android:background="@drawable/button_secondary"
-                        android:paddingStart="20dp" android:paddingEnd="20dp" android:text="Connect desktop"
-                        android:textAllCaps="false" android:textColor="@color/duckweed_text" android:textSize="13sp" />
-                </LinearLayout>
-            </dev.slop.duckweed.companion.SwipeFilterLayout>
-        </LinearLayout>
+                        android:orientation="vertical"
+                        android:paddingBottom="48dp"
+                        android:visibility="gone">
+
+                        <dev.slop.duckweed.companion.DuckAsciiView
+                            android:layout_width="match_parent"
+                            android:layout_height="170dp"
+                            android:importantForAccessibility="no" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:gravity="center"
+                            android:text="No open threads."
+                            android:textColor="@color/duckweed_text_dim"
+                            android:textSize="14sp" />
+
+                        <Button
+                            android:id="@+id/conversations_empty_action"
+                            style="@style/Duckweed.Button.Link"
+                            android:layout_marginTop="4dp"
+                            android:text="Connect desktop" />
+                    </LinearLayout>
+                </dev.slop.duckweed.companion.SwipeFilterLayout>
+            </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
         <ScrollView
@@ -374,342 +324,176 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true"
+            android:scrollbars="none"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingStart="@dimen/screen_gutter"
-                android:paddingTop="10dp"
-                android:paddingEnd="@dimen/screen_gutter"
-                android:paddingBottom="24dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="Settings"
-                    android:textColor="@color/duckweed_text"
-                    android:textSize="24sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Connections, sync health, notifications, and updates."
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="13sp" />
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="28dp">
 
                 <dev.slop.duckweed.companion.AgentAsciiView
                     android:layout_width="match_parent"
-                    android:layout_height="120dp"
-                    android:layout_marginTop="12dp"
+                    android:layout_height="132dp"
                     android:importantForAccessibility="no" />
 
+                <TextView
+                    android:id="@+id/connection_health"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:textColor="@color/duckweed_text"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/connection_last_sync"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:gravity="center"
+                    android:textColor="@color/duckweed_text_faint"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    style="@style/Duckweed.Section"
+                    android:text="Desktop" />
+
+                <TextView
+                    android:id="@+id/pairing_status"
+                    style="@style/Duckweed.Note"
+                    android:paddingBottom="6dp" />
+
+                <Button
+                    android:id="@+id/scan_button"
+                    style="@style/Duckweed.Button.Row"
+                    android:text="Pair desktop"
+                    app:drawableStartCompat="@drawable/ic_plus" />
+
+                <Button
+                    android:id="@+id/retry_connection_button"
+                    style="@style/Duckweed.Button.Row"
+                    android:text="Sync now"
+                    app:drawableStartCompat="@drawable/ic_history" />
+
+                <Button
+                    android:id="@+id/disconnect_button"
+                    style="@style/Duckweed.Button.Row"
+                    android:text="Disconnect"
+                    android:textColor="@color/duckweed_error"
+                    android:visibility="gone"
+                    app:drawableTint="@color/duckweed_error"
+                    app:drawableStartCompat="@drawable/ic_close" />
+
+                <TextView
+                    style="@style/Duckweed.Section"
+                    android:text="Phone" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/notifications_toggle"
+                    style="@style/Duckweed.Switch"
+                    android:contentDescription="Enable agent completion notifications"
+                    android:text="Notifications"
+                    app:drawableStartCompat="@drawable/ic_bell" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/app_lock_toggle"
+                    style="@style/Duckweed.Switch"
+                    android:contentDescription="@string/app_lock_summary"
+                    android:text="@string/app_lock_title"
+                    app:drawableStartCompat="@drawable/ic_lock" />
+
+                <Button
+                    android:id="@+id/notification_settings_button"
+                    style="@style/Duckweed.Button.Row"
+                    android:text="Alert settings"
+                    app:drawableEndCompat="@drawable/ic_chevron_right"
+                    app:drawableStartCompat="@drawable/ic_settings" />
+
+                <Button
+                    android:id="@+id/battery_settings_button"
+                    style="@style/Duckweed.Button.Row"
+                    android:text="Battery use"
+                    app:drawableEndCompat="@drawable/ic_chevron_right"
+                    app:drawableStartCompat="@drawable/ic_battery" />
+
+                <TextView
+                    android:id="@+id/notification_health"
+                    style="@style/Duckweed.Note"
+                    android:paddingTop="6dp" />
+
+                <TextView
+                    style="@style/Duckweed.Section"
+                    android:text="Version" />
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_md"
-                    android:background="@drawable/message_card"
-                    android:orientation="vertical"
-                    android:padding="@dimen/space_lg">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="Notification link"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/pairing_status"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:lineSpacingExtra="2dp"
-                        android:textColor="@color/duckweed_text_dim"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/connection_health"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
-                        android:fontFamily="sans-serif-medium"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/connection_last_sync"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="12sp" />
-
-                    <Button
-                        android:id="@+id/retry_connection_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="12dp"
-                        android:background="@drawable/button_secondary"
-                        android:text="Retry connection"
-                        android:textAllCaps="false"
-                        android:textColor="@color/duckweed_text_dim"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_md"
-                    android:background="@drawable/message_card"
                     android:gravity="center_vertical"
-                    android:minHeight="72dp"
                     android:orientation="horizontal"
-                    android:paddingStart="@dimen/space_lg"
-                    android:paddingTop="@dimen/space_md"
-                    android:paddingEnd="@dimen/space_md"
-                    android:paddingBottom="@dimen/space_md">
+                    android:paddingStart="10dp"
+                    android:paddingEnd="0dp">
 
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:orientation="vertical"
-                        android:paddingEnd="@dimen/space_md">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="sans-serif-medium"
-                            android:text="@string/app_lock_title"
-                            android:textColor="@color/duckweed_text"
-                            android:textSize="14sp" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="@dimen/space_xs"
-                            android:text="@string/app_lock_summary"
-                            android:textColor="@color/duckweed_text_faint"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/app_lock_toggle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="@dimen/icon_touch_target"
-                        android:contentDescription="@string/app_lock_title"
-                        android:minWidth="@dimen/icon_touch_target" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_md"
-                    android:background="@drawable/message_card"
-                    android:orientation="vertical"
-                    android:padding="@dimen/space_lg">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="Background alerts"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/notification_health"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:lineSpacingExtra="2dp"
-                        android:textColor="@color/duckweed_text_dim"
-                        android:textSize="13sp" />
-
-                    <Button
-                        android:id="@+id/notification_settings_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:layout_marginTop="12dp"
-                        android:background="@drawable/button_secondary"
-                        android:text="Notification settings"
-                        android:textAllCaps="false"
-                        android:textColor="@color/duckweed_text_dim" />
-
-                    <Button
-                        android:id="@+id/battery_settings_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/button_secondary"
-                        android:text="Battery settings"
-                        android:textAllCaps="false"
-                        android:textColor="@color/duckweed_text_dim" />
-                </LinearLayout>
-
-                <Button
-                    android:id="@+id/scan_button"
-                    android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="@dimen/space_md"
-                    android:background="@drawable/button_primary"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="Scan pairing code"
-                    android:textAllCaps="false"
-                    android:textColor="@color/duckweed_accent_ink"
-                    android:textSize="14sp" />
-
-                <Button
-                    android:id="@+id/disconnect_button"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="@dimen/space_sm"
-                    android:background="@drawable/button_secondary"
-                    android:text="Disconnect all desktops"
-                    android:textAllCaps="false"
-                    android:textColor="@color/duckweed_text_dim"
-                    android:textSize="13sp"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_lg"
-                    android:gravity="center"
-                    android:text="Agent, project, and response data are encrypted end to end."
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="12sp" />
-
-                <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingStart="0dp"
-                android:paddingTop="24dp"
-                android:paddingEnd="0dp"
-                android:paddingBottom="24dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="Updates"
-                    android:textColor="@color/duckweed_text"
-                    android:textSize="24sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Keep this companion on the same channel as your desktop."
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="13sp" />
-
-                <dev.slop.duckweed.companion.AgentAsciiView
-                    android:layout_width="match_parent"
-                    android:layout_height="120dp"
-                    android:layout_marginTop="12dp"
-                    android:importantForAccessibility="no" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/message_card"
-                    android:orientation="vertical"
-                    android:padding="@dimen/space_lg">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:orientation="vertical">
 
                         <LinearLayout
-                            android:layout_width="0dp"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:fontFamily="sans-serif-medium"
-                                android:text="Duckweed Companion"
-                                android:textColor="@color/duckweed_text"
-                                android:textSize="15sp" />
+                            android:orientation="horizontal">
 
                             <TextView
                                 android:id="@+id/current_version"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="3dp"
-                                android:textColor="@color/duckweed_text_faint"
-                                android:textSize="12sp" />
+                                android:fontFamily="monospace"
+                                android:textColor="@color/duckweed_text"
+                                android:textSize="13sp" />
+
+                            <TextView
+                                android:id="@+id/update_channel"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:fontFamily="monospace"
+                                android:textColor="@color/duckweed_accent"
+                                android:textSize="13sp" />
                         </LinearLayout>
 
                         <TextView
-                            android:id="@+id/update_channel"
-                            android:layout_width="wrap_content"
+                            android:id="@+id/update_status"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:background="@drawable/chip_accent"
-                            android:fontFamily="sans-serif-medium"
-                            android:paddingStart="11dp"
-                            android:paddingTop="6dp"
-                            android:paddingEnd="11dp"
-                            android:paddingBottom="6dp"
-                            android:textColor="@color/duckweed_accent"
-                            android:textSize="11sp" />
+                            android:layout_marginTop="3dp"
+                            android:textColor="@color/duckweed_text_faint"
+                            android:textSize="12.5sp"
+                            android:visibility="gone" />
                     </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/update_status"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="18dp"
-                        android:lineSpacingExtra="2dp"
-                        android:text="Check GitHub for a newer build on this channel."
-                        android:textColor="@color/duckweed_text_dim"
-                        android:textSize="13sp" />
-
-                    <ProgressBar
-                        android:id="@+id/update_progress"
-                        style="?android:attr/progressBarStyleHorizontal"
-                        android:layout_width="match_parent"
-                        android:layout_height="3dp"
-                        android:layout_marginTop="14dp"
-                        android:indeterminate="true"
-                        android:indeterminateTint="@color/duckweed_accent"
-                        android:visibility="gone" />
 
                     <Button
                         android:id="@+id/update_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="52dp"
-                        android:layout_marginTop="16dp"
-                        android:background="@drawable/button_primary"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="Check for updates"
-                        android:textAllCaps="false"
-                        android:textColor="@color/duckweed_accent_ink"
-                        android:textSize="14sp" />
+                        style="@style/Duckweed.Button.Link"
+                        android:text="Check" />
                 </LinearLayout>
 
-                <TextView
+                <ProgressBar
+                    android:id="@+id/update_progress"
+                    style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:gravity="center"
-                    android:text="Android will ask you to confirm the installation. The downloaded APK is verified before it opens."
-                    android:textColor="@color/duckweed_text_faint"
-                    android:textSize="12sp" />
+                    android:layout_height="3dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginEnd="10dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/duckweed_accent"
+                    android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/legacy_usage_limits"
@@ -717,43 +501,28 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:visibility="gone">
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="28dp"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="@string/usage_limits_title"
-                        android:textColor="@color/duckweed_text"
-                        android:textSize="24sp" />
 
                     <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/usage_limits_summary"
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="13sp" />
+                        style="@style/Duckweed.Section"
+                        android:text="@string/usage_limits_title" />
 
                     <LinearLayout
                         android:id="@+id/usage_limits_content"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
                         android:orientation="vertical" />
 
                     <TextView
                         android:id="@+id/usage_limits_empty"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:background="@drawable/message_card"
-                        android:gravity="center"
-                        android:padding="20dp"
-                        android:text="@string/usage_limits_empty"
-                        android:textColor="@color/duckweed_text_faint"
-                        android:textSize="12sp" />
+                        style="@style/Duckweed.Note"
+                        android:text="@string/usage_limits_empty" />
                 </LinearLayout>
-                </LinearLayout>
+
+                <TextView
+                    style="@style/Duckweed.Note"
+                    android:layout_marginTop="24dp"
+                    android:gravity="center"
+                    android:text="End-to-end encrypted" />
             </LinearLayout>
         </ScrollView>
 
@@ -762,32 +531,29 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="@color/duckweed_background"
+            android:clickable="true"
             android:orientation="vertical"
-            android:paddingStart="@dimen/detail_gutter"
-            android:paddingTop="10dp"
-            android:paddingEnd="@dimen/detail_gutter"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="58dp"
+                android:layout_height="52dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/project_back"
-                    android:layout_width="@dimen/icon_touch_target"
-                    android:layout_height="@dimen/icon_touch_target"
-                    android:background="@drawable/nav_item"
+                    style="@style/Duckweed.IconButton"
                     android:contentDescription="Back to projects"
-                    android:padding="@dimen/icon_button_padding"
-                    android:src="@drawable/ic_back"
-                    app:tint="@color/duckweed_text" />
+                    app:tint="@color/duckweed_text"
+                    android:src="@drawable/ic_back" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="2dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -795,51 +561,53 @@
                         android:id="@+id/project_detail_title"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:drawablePadding="8dp"
                         android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
+                        android:gravity="center_vertical"
                         android:maxLines="1"
                         android:textColor="@color/duckweed_text"
-                        android:textSize="19sp" />
+                        android:textSize="16sp" />
 
                     <TextView
                         android:id="@+id/project_detail_meta"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="1dp"
                         android:ellipsize="end"
                         android:maxLines="1"
                         android:textColor="@color/duckweed_text_faint"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
 
-                <Button
+                <ImageButton
                     android:id="@+id/project_new_terminal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:paddingStart="12dp" android:paddingEnd="12dp"
-                    android:background="@drawable/button_secondary"
-                    android:text="New thread"
-                    android:textAllCaps="false"
-                    android:textColor="@color/duckweed_text_dim"
-                    android:textSize="12sp" />
+                    style="@style/Duckweed.IconButton"
+                    android:contentDescription="New thread"
+                    app:tint="@color/duckweed_accent"
+                    android:src="@drawable/ic_new" />
             </LinearLayout>
 
             <TextView
                 android:id="@+id/project_path"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:fontFamily="monospace"
+                android:layout_marginStart="10dp"
+                android:layout_marginTop="2dp"
+                android:layout_marginEnd="10dp"
                 android:ellipsize="start"
+                android:fontFamily="monospace"
                 android:maxLines="1"
-                android:textColor="@color/duckweed_text_dim"
+                android:textColor="@color/duckweed_text_faint"
                 android:textSize="12sp" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/terminal_list"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginTop="9dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
                 android:paddingBottom="20dp" />
@@ -850,32 +618,29 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="@color/duckweed_background"
+            android:clickable="true"
             android:orientation="vertical"
-            android:paddingStart="@dimen/detail_gutter"
-            android:paddingTop="10dp"
-            android:paddingEnd="@dimen/detail_gutter"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="58dp"
+                android:layout_height="52dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/conversation_back"
-                    android:layout_width="@dimen/icon_touch_target"
-                    android:layout_height="@dimen/icon_touch_target"
-                    android:background="@drawable/nav_item"
+                    style="@style/Duckweed.IconButton"
                     android:contentDescription="Back"
-                    android:padding="@dimen/icon_button_padding"
-                    android:src="@drawable/ic_back"
-                    app:tint="@color/duckweed_text" />
+                    app:tint="@color/duckweed_text"
+                    android:src="@drawable/ic_back" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="2dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -883,74 +648,98 @@
                         android:id="@+id/conversation_title"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:drawablePadding="8dp"
                         android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
+                        android:gravity="center_vertical"
                         android:maxLines="1"
                         android:textColor="@color/duckweed_text"
-                        android:textSize="17sp" />
+                        android:textSize="16sp" />
 
                     <TextView
                         android:id="@+id/conversation_status"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="1dp"
                         android:ellipsize="end"
                         android:maxLines="1"
                         android:textColor="@color/duckweed_text_faint"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
-                <Button android:id="@+id/conversation_mark_read"
-                    android:layout_width="wrap_content" android:layout_height="48dp"
-                    android:background="@drawable/nav_item" android:text="Mark read"
-                    android:textAllCaps="false" android:textColor="@color/duckweed_accent"
-                    android:paddingStart="12dp" android:paddingEnd="12dp"
-                    android:textSize="13sp" android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/conversation_mark_read"
+                    style="@style/Duckweed.IconButton"
+                    android:contentDescription="Mark read"
+                    android:visibility="gone"
+                    app:tint="@color/duckweed_accent"
+                    android:src="@drawable/ic_check" />
+
+                <ImageButton
+                    android:id="@+id/conversation_more"
+                    style="@style/Duckweed.IconButton"
+                    android:contentDescription="Thread actions"
+                    android:src="@drawable/ic_more" />
             </LinearLayout>
 
-            <LinearLayout android:id="@+id/conversation_controls"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:gravity="center_vertical" android:orientation="horizontal"
-                android:layout_marginBottom="6dp" android:visibility="gone">
-                <Button android:id="@+id/conversation_model"
-                    android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
-                    android:background="@drawable/button_secondary" android:text="Model" android:textAllCaps="false"
-                    android:ellipsize="end" android:maxLines="1" android:textColor="@color/duckweed_text"
-                    android:textSize="12sp" android:paddingStart="12dp" android:paddingEnd="12dp" />
-                <Button android:id="@+id/conversation_effort"
-                    android:layout_width="wrap_content" android:layout_height="44dp" android:layout_marginStart="6dp"
-                    android:background="@drawable/button_secondary" android:text="Effort" android:textAllCaps="false"
-                    android:textColor="@color/duckweed_text" android:textSize="12sp"
-                    android:paddingStart="12dp" android:paddingEnd="12dp" />
-                <ImageButton android:id="@+id/conversation_stop"
-                    android:layout_width="44dp" android:layout_height="44dp" android:layout_marginStart="4dp"
-                    android:background="@drawable/nav_item" android:contentDescription="Stop agent turn"
-                    android:padding="14dp" android:src="@drawable/ic_stop" app:tint="@color/duckweed_error" />
-                <ImageButton android:id="@+id/conversation_more"
-                    android:layout_width="44dp" android:layout_height="44dp" android:layout_marginStart="4dp"
-                    android:background="@drawable/nav_item" android:contentDescription="Thread actions"
-                    android:padding="12dp" android:src="@drawable/ic_more" app:tint="@color/duckweed_text" />
-            </LinearLayout>
+            <TextView
+                android:id="@+id/conversation_retry"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/icon_button"
+                android:drawablePadding="8dp"
+                android:gravity="center_vertical"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:textColor="@color/duckweed_error"
+                android:textSize="13sp"
+                android:visibility="gone"
+                android:accessibilityLiveRegion="polite"
+                android:ellipsize="end"
+                android:focusable="true"
+                android:maxLines="3"
+                android:minHeight="44dp"
+                app:drawableStartCompat="@drawable/ic_history"
+                app:drawableTint="@color/duckweed_error" />
 
-            <TextView android:id="@+id/conversation_retry"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:background="@drawable/nav_item" android:gravity="center_vertical"
-                android:minHeight="48dp" android:padding="8dp" android:maxLines="3"
-                android:ellipsize="end" android:textSize="13sp" android:focusable="true"
-                android:accessibilityLiveRegion="polite" android:textColor="@color/duckweed_error"
-                android:visibility="gone" />
+            <TextView
+                android:id="@+id/conversation_background_notice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/icon_button"
+                android:drawablePadding="8dp"
+                android:gravity="center_vertical"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:textColor="@color/duckweed_attention"
+                android:textSize="13sp"
+                android:visibility="gone"
+                android:accessibilityLiveRegion="polite"
+                android:minHeight="32dp"
+                android:text="Waiting for background work"
+                app:drawableStartCompat="@drawable/ic_background_wait" />
 
-            <TextView android:id="@+id/conversation_background_notice"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"
-                android:drawableStart="@drawable/ic_background_wait" android:drawablePadding="8dp"
-                android:gravity="center_vertical" android:accessibilityLiveRegion="polite"
-                android:text="Waiting for background work. The reply is ready, but a process the agent started is still running."
-                android:visibility="gone" />
-
-            <TextView android:id="@+id/conversation_schedule_notice"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:padding="8dp" android:textSize="12sp" android:textColor="@color/duckweed_text_dim"
-                android:visibility="gone" />
+            <TextView
+                android:id="@+id/conversation_schedule_notice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/icon_button"
+                android:drawablePadding="8dp"
+                android:gravity="center_vertical"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:textColor="@color/duckweed_attention"
+                android:textSize="13sp"
+                android:visibility="gone"
+                android:minHeight="44dp"
+                app:drawableStartCompat="@drawable/ic_clock"
+                app:drawableTint="@color/duckweed_attention" />
 
             <!-- Keep the composer outside this flexible region. When the IME
                  reduces the window, conversation content gives up height first
@@ -964,33 +753,42 @@
 
             <dev.slop.duckweed.companion.AgentExperienceView
                 android:id="@+id/conversation_experience"
-                android:layout_width="match_parent" android:layout_height="0dp"
-                android:layout_weight="1" android:visibility="gone" />
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:visibility="gone" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/conversation_list"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginTop="8dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
+                android:paddingStart="10dp"
                 android:paddingTop="8dp"
+                android:paddingEnd="10dp"
                 android:paddingBottom="8dp" />
 
-            <Button android:id="@+id/conversation_latest"
-                android:layout_width="wrap_content" android:layout_height="48dp"
-                android:layout_gravity="center_horizontal" android:layout_marginBottom="6dp"
-                android:background="@drawable/button_secondary" android:text="Jump to latest"
-                android:textAllCaps="false" android:textColor="@color/duckweed_text"
-                android:textSize="12sp" android:paddingStart="18dp" android:paddingEnd="18dp"
+            <ImageButton
+                android:id="@+id/conversation_latest"
+                style="@style/Duckweed.IconButton"
+                android:layout_gravity="center_horizontal"
+                android:background="@drawable/jump_button"
+                android:contentDescription="Jump to latest"
+                android:src="@drawable/ic_chevron"
                 android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/conversation_plan"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:layout_marginTop="4dp"
+                android:layout_marginEnd="8dp"
                 android:layout_marginBottom="8dp"
-                android:background="@drawable/plan_tracker_surface"
+                android:background="@drawable/message_card"
                 android:orientation="vertical"
                 android:paddingStart="12dp"
                 android:paddingTop="8dp"
@@ -1002,7 +800,7 @@
                     android:id="@+id/conversation_plan_head"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="?attr/selectableItemBackground"
+                    android:background="@drawable/icon_button"
                     android:gravity="center_vertical"
                     android:minHeight="42dp"
                     android:orientation="horizontal">
@@ -1018,7 +816,6 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:fontFamily="sans-serif-medium"
-                            android:letterSpacing="0.08"
                             android:text="Tasks"
                             android:textColor="@color/duckweed_accent"
                             android:textSize="11sp" />
@@ -1059,7 +856,7 @@
                     android:id="@+id/conversation_plan_progress"
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
-                    android:layout_height="4dp"
+                    android:layout_height="3dp"
                     android:layout_marginTop="4dp"
                     android:max="100"
                     android:progressDrawable="@drawable/plan_progress" />
@@ -1077,16 +874,16 @@
                 android:id="@+id/conversation_terminal"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
                 android:layout_marginBottom="8dp"
                 android:layout_weight="1"
                 android:background="@drawable/terminal_surface"
-                android:fadeScrollbars="false"
                 android:fontFamily="monospace"
                 android:gravity="top|start"
                 android:includeFontPadding="false"
                 android:lineSpacingExtra="2dp"
-                android:padding="14dp"
+                android:padding="12dp"
                 android:scrollbars="horizontal|vertical"
                 android:textColor="@color/duckweed_text"
                 android:textIsSelectable="true"
@@ -1097,11 +894,13 @@
                 android:id="@+id/conversation_approval"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginEnd="8dp"
                 android:layout_marginBottom="8dp"
                 android:background="@drawable/approval_card"
                 android:fillViewport="true"
-                android:padding="16dp"
+                android:padding="14dp"
                 android:visibility="gone">
 
                 <LinearLayout
@@ -1115,35 +914,36 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="sans-serif-medium"
                     android:textColor="@color/duckweed_text"
-                    android:textSize="14sp" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/approval_detail"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="7dp"
+                    android:layout_marginTop="5dp"
+                    android:lineSpacingExtra="2dp"
                     android:maxLines="4"
                     android:textColor="@color/duckweed_text_dim"
-                    android:textSize="12sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/approval_command"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="9dp"
-                    android:background="@color/duckweed_background"
+                    android:background="@drawable/diff_surface"
                     android:fontFamily="monospace"
                     android:maxLines="5"
                     android:padding="10dp"
-                    android:textColor="@color/duckweed_text_dim"
+                    android:textColor="@color/duckweed_text"
                     android:textIsSelectable="true"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <LinearLayout
                     android:id="@+id/approval_actions"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="4dp"
                     android:orientation="vertical" />
                 </LinearLayout>
             </dev.slop.duckweed.companion.MaxHeightScrollView>
@@ -1152,8 +952,10 @@
                 android:id="@+id/conversation_commands_scroll"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
                 android:layout_marginBottom="8dp"
-                android:background="@drawable/message_card"
+                android:background="@drawable/sheet_surface"
                 android:fillViewport="false"
                 android:visibility="gone">
 
@@ -1162,7 +964,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="6dp" />
+                    android:padding="5dp" />
             </dev.slop.duckweed.companion.MaxHeightScrollView>
 
             </LinearLayout>
@@ -1171,117 +973,138 @@
                 android:id="@+id/conversation_composer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginBottom="8dp"
                 android:background="@drawable/composer_background"
-                android:minHeight="58dp"
-                android:orientation="vertical"
-                android:padding="5dp">
+                android:orientation="vertical">
 
                 <LinearLayout
                     android:id="@+id/conversation_attachment_preview"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_marginTop="5dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_marginBottom="3dp"
-                    android:background="@drawable/message_card"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/attachment_surface"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:padding="7dp"
+                    android:paddingStart="6dp"
                     android:visibility="gone">
 
                     <ImageView
                         android:id="@+id/conversation_attachment_image"
-                        android:layout_width="@dimen/icon_touch_target"
-                        android:layout_height="@dimen/icon_touch_target"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="@drawable/attachment_surface"
                         android:contentDescription="Selected image preview"
                         android:scaleType="centerCrop" />
 
-                    <LinearLayout
+                    <TextView
+                        android:id="@+id/conversation_attachment_name"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="10dp"
                         android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/conversation_attachment_name"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="middle"
-                            android:fontFamily="sans-serif-medium"
-                            android:maxLines="1"
-                            android:textColor="@color/duckweed_text"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="Ready to send securely"
-                            android:textColor="@color/duckweed_text_faint"
-                            android:textSize="10sp" />
-                    </LinearLayout>
+                        android:ellipsize="middle"
+                        android:maxLines="1"
+                        android:textColor="@color/duckweed_text_dim"
+                        android:textSize="13sp" />
 
                     <ImageButton
                         android:id="@+id/conversation_attachment_remove"
-                        android:layout_width="@dimen/icon_touch_target"
-                        android:layout_height="@dimen/icon_touch_target"
-                        android:background="@drawable/nav_item"
+                        style="@style/Duckweed.IconButton"
                         android:contentDescription="Remove selected image"
-                        android:padding="@dimen/icon_button_padding"
-                        android:src="@drawable/ic_close"
-                        app:tint="@color/duckweed_text_dim" />
+                        android:src="@drawable/ic_close" />
                 </LinearLayout>
 
+                <!-- The message and its controls. A terminal has no controls, so
+                     the activity lays both out on one line there. -->
                 <LinearLayout
+                    android:id="@+id/conversation_composer_body"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="bottom"
-                    android:orientation="horizontal">
+                    android:orientation="vertical">
 
-                <ImageButton android:id="@+id/conversation_command_button"
-                    android:layout_width="@dimen/icon_touch_target" android:layout_height="@dimen/icon_touch_target"
-                    android:background="@drawable/nav_item" android:contentDescription="Browse agent commands"
-                    android:padding="@dimen/icon_button_padding" android:src="@drawable/ic_commands"
-                    app:tint="@color/duckweed_text_dim" />
-                <ImageButton
-                    android:id="@+id/conversation_attach"
-                    android:layout_width="@dimen/icon_touch_target"
-                    android:layout_height="@dimen/icon_touch_target"
-                    android:background="@drawable/nav_item"
-                    android:contentDescription="Attach an image"
-                    android:padding="@dimen/icon_button_padding"
-                    android:src="@drawable/ic_attach"
-                    app:tint="@color/duckweed_text_dim" />
+                    <EditText
+                        android:id="@+id/conversation_input"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@android:color/transparent"
+                        android:fontFamily="monospace"
+                        android:hint="Message this agent"
+                        android:inputType="textCapSentences|textMultiLine"
+                        android:maxLines="6"
+                        android:minHeight="44dp"
+                        android:paddingStart="14dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="8dp"
+                        android:textColor="@color/duckweed_text"
+                        android:textColorHint="@color/duckweed_text_faint"
+                        android:textSize="14sp" />
 
-                <EditText
-                    android:id="@+id/conversation_input"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:layout_weight="1"
-                    android:background="@android:color/transparent"
-                    android:hint="Message this terminal"
-                    android:inputType="textCapSentences|textMultiLine"
-                    android:maxLines="4"
-                    android:minHeight="48dp"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="8dp"
-                    android:textColor="@color/duckweed_text"
-                    android:textColorHint="@color/duckweed_text_faint"
-                    android:textSize="14sp" />
+                    <LinearLayout
+                        android:id="@+id/conversation_composer_footer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:paddingBottom="2dp">
 
-                <ImageButton
-                    android:id="@+id/conversation_send"
-                    android:layout_width="@dimen/icon_touch_target"
-                    android:layout_height="@dimen/icon_touch_target"
-                    android:background="@drawable/send_button"
-                    android:contentDescription="Send message"
-                    android:padding="@dimen/icon_button_padding"
-                    android:src="@drawable/ic_send"
-                    app:tint="@color/duckweed_accent_ink" />
+                        <ImageButton
+                            android:id="@+id/conversation_attach"
+                            style="@style/Duckweed.IconButton"
+                            android:contentDescription="Attach an image"
+                            android:src="@drawable/ic_attach" />
+
+                        <ImageButton
+                            android:id="@+id/conversation_command_button"
+                            style="@style/Duckweed.IconButton"
+                            android:contentDescription="Browse agent commands"
+                            android:layout_marginStart="-6dp"
+                            android:src="@drawable/ic_commands" />
+
+                        <LinearLayout
+                            android:id="@+id/conversation_controls"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <Button
+                                android:id="@+id/conversation_model"
+                                style="@style/Duckweed.Button.Chip"
+                                android:text="Model" />
+
+                            <Button
+                                android:id="@+id/conversation_effort"
+                                style="@style/Duckweed.Button.Chip"
+                                android:text="Effort" />
+                        </LinearLayout>
+
+                        <ImageButton
+                            android:id="@+id/conversation_stop"
+                            style="@style/Duckweed.IconButton"
+                            android:background="@drawable/stop_button"
+                            android:contentDescription="Stop agent turn"
+                            android:src="@drawable/ic_stop"
+                            android:visibility="gone"
+                            app:tint="@color/duckweed_text" />
+
+                        <ImageButton
+                            android:id="@+id/conversation_send"
+                            style="@style/Duckweed.IconButton"
+                            android:background="@drawable/send_button"
+                            android:contentDescription="Send message"
+                            android:src="@drawable/ic_send"
+                            app:tint="@color/send_icon_color" />
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
@@ -1289,42 +1112,71 @@
                 android:id="@+id/conversation_unavailable"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
+                android:background="@drawable/icon_button"
                 android:gravity="center"
-                android:text="Replying requires the current desktop version and an open terminal."
+                android:minHeight="36dp"
+                android:paddingBottom="8dp"
                 android:textColor="@color/duckweed_text_faint"
-                android:textSize="12sp"
+                android:textSize="12.5sp"
                 android:visibility="gone" />
         </LinearLayout>
 
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-            android:id="@+id/prompts_page" android:layout_width="match_parent"
-            android:layout_height="match_parent" android:visibility="gone">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
-                android:orientation="vertical" android:paddingStart="@dimen/screen_gutter"
-                android:paddingEnd="@dimen/screen_gutter" android:paddingTop="10dp">
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium" android:text="Prompt templates"
-                    android:textColor="@color/duckweed_text" android:textSize="24sp" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" android:text="Saved on desktop. Ready to copy into any chat."
-                    android:textColor="@color/duckweed_text_faint" android:textSize="13sp" />
-                <EditText android:id="@+id/prompt_search" android:layout_width="match_parent"
-                    android:layout_height="48dp" android:layout_marginTop="16dp"
-                    android:background="@drawable/search_field" android:drawableStart="@drawable/ic_search"
-                    android:drawablePadding="10dp" android:paddingStart="14dp" android:paddingEnd="14dp"
-                    android:singleLine="true" android:inputType="text" android:imeOptions="actionSearch"
-                    android:hint="Search title or prompt text" android:contentDescription="Search prompt templates"
-                    android:textColor="@color/duckweed_text" android:textColorHint="@color/duckweed_text_faint" android:textSize="14sp" />
-                <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
-                    android:layout_weight="1" android:layout_marginTop="12dp">
-                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/prompt_list"
-                        android:layout_width="match_parent" android:layout_height="match_parent"
-                        android:clipToPadding="false" android:paddingBottom="20dp" android:scrollbars="vertical" />
-                    <TextView android:id="@+id/prompts_empty" android:layout_width="match_parent"
-                        android:layout_height="match_parent" android:gravity="center" android:padding="24dp"
-                        android:text="Create a prompt template in Duckweed on your desktop. It will sync here automatically."
-                        android:textColor="@color/duckweed_text_dim" android:textSize="14sp" />
+            android:id="@+id/prompts_page"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/screen_gutter"
+                android:paddingTop="@dimen/space_xs"
+                android:paddingEnd="@dimen/screen_gutter">
+
+                <EditText
+                    android:id="@+id/prompt_search"
+                    style="@style/Duckweed.Search"
+                    android:layout_width="match_parent"
+                    android:contentDescription="Search prompt templates"
+                    android:hint="Search prompts" />
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="@dimen/space_sm"
+                    android:layout_weight="1">
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/prompt_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="20dp" />
+
+                    <LinearLayout
+                        android:id="@+id/prompts_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingBottom="48dp"
+                        android:visibility="gone">
+
+                        <dev.slop.duckweed.companion.AgentAsciiView
+                            android:layout_width="match_parent"
+                            android:layout_height="170dp"
+                            android:importantForAccessibility="no" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:gravity="center"
+                            android:text="No prompts."
+                            android:textColor="@color/duckweed_text_dim"
+                            android:textSize="14sp" />
+                    </LinearLayout>
                 </FrameLayout>
             </LinearLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
@@ -1334,109 +1186,60 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginStart="24dp"
-            android:layout_marginEnd="24dp"
-            android:layout_marginBottom="16dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="12dp"
             android:accessibilityLiveRegion="polite"
-            android:background="@drawable/pending_notice_surface"
-            android:elevation="8dp"
-            android:fontFamily="sans-serif-medium"
+            android:background="@drawable/sheet_surface"
             android:gravity="center"
+            android:lineSpacingExtra="2dp"
             android:maxLines="2"
             android:paddingStart="16dp"
-            android:paddingTop="12dp"
+            android:paddingTop="11dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="12dp"
-            android:text="Please wait. The desktop is still updating."
+            android:paddingBottom="11dp"
             android:textColor="@color/duckweed_text"
-            android:textSize="13sp"
+            android:textSize="13.5sp"
             android:visibility="gone" />
     </FrameLayout>
 
-    <FrameLayout
+    <LinearLayout
         android:id="@+id/bottom_nav"
         android:layout_width="match_parent"
-        android:layout_height="68dp"
-        android:clipToPadding="false"
-        android:paddingStart="0dp"
-        android:paddingTop="0dp"
-        android:paddingEnd="0dp"
-        android:paddingBottom="0dp">
+        android:layout_height="53dp"
+        android:background="@drawable/nav_bar"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="1dp"
+        android:paddingEnd="12dp">
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@drawable/nav_bar"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:padding="6dp">
-
-        <TextView
+        <ImageButton
             android:id="@+id/nav_conversations"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@drawable/nav_item"
-            android:clickable="true"
-            android:drawableTop="@drawable/ic_responses"
-            android:drawablePadding="3dp"
-            android:drawableTint="@color/nav_item_color"
-            android:focusable="true"
-            android:fontFamily="sans-serif-medium"
-            android:gravity="center"
-            android:includeFontPadding="false"
-            android:maxLines="1"
-            android:text="Threads"
+            style="@style/Duckweed.NavButton"
             android:contentDescription="Threads"
-            android:textColor="@color/nav_item_color"
-            android:textSize="12sp" />
+            android:src="@drawable/ic_threads"
+            android:tooltipText="Threads" />
 
-
-        <TextView
+        <ImageButton
             android:id="@+id/nav_projects"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@drawable/nav_item"
-            android:clickable="true"
-            android:drawableTop="@drawable/ic_projects"
-            android:drawablePadding="3dp"
-            android:drawableTint="@color/nav_item_color"
-            android:focusable="true"
-            android:fontFamily="sans-serif-medium"
-            android:gravity="center"
-            android:includeFontPadding="false"
-            android:maxLines="1"
-            android:text="Projects"
-            android:textColor="@color/nav_item_color"
-            android:textSize="12sp" />
+            style="@style/Duckweed.NavButton"
+            android:contentDescription="Projects"
+            android:src="@drawable/ic_folder"
+            android:tooltipText="Projects" />
 
-        <TextView android:id="@+id/nav_prompts" android:layout_width="0dp"
-            android:layout_height="match_parent" android:layout_weight="1"
-            android:background="@drawable/nav_item" android:clickable="true" android:focusable="true"
-            android:drawableTop="@drawable/ic_prompts" android:drawablePadding="3dp"
-            android:drawableTint="@color/nav_item_color" android:fontFamily="sans-serif-medium"
-            android:gravity="center" android:includeFontPadding="false" android:maxLines="1"
-            android:text="Prompts" android:textColor="@color/nav_item_color" android:textSize="12sp" />
+        <ImageButton
+            android:id="@+id/nav_prompts"
+            style="@style/Duckweed.NavButton"
+            android:contentDescription="Prompts"
+            android:src="@drawable/ic_prompts"
+            android:tooltipText="Prompts" />
 
-        <TextView
+        <ImageButton
             android:id="@+id/nav_responses"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@drawable/nav_item"
-            android:clickable="true"
-            android:drawableTop="@drawable/ic_activity"
-            android:drawablePadding="3dp"
-            android:drawableTint="@color/nav_item_color"
-            android:focusable="true"
-            android:fontFamily="sans-serif-medium"
-            android:gravity="center"
-            android:includeFontPadding="false"
-            android:maxLines="1"
-            android:text="Activity"
-            android:textColor="@color/nav_item_color"
-            android:textSize="12sp" />
-        </LinearLayout>
-    </FrameLayout>
+            style="@style/Duckweed.NavButton"
+            android:contentDescription="Activity"
+            android:src="@drawable/ic_pulse"
+            android:tooltipText="Activity" />
+
+    </LinearLayout>
 </LinearLayout>

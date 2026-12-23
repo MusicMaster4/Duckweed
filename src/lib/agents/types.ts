@@ -268,6 +268,8 @@ export interface AgentRuntimeTask {
   command?: string;
   cwd?: string;
   startedAt?: number;
+  /** A timed-out shell still open without recent work. Keep it protected on close. */
+  stalledPid?: number;
 }
 
 /** How a follow-up submitted during an active turn should be delivered. */

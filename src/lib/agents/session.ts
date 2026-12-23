@@ -48,7 +48,7 @@ import {
 } from "./events";
 import { hasActiveSubagents } from "./subagents";
 import { hasBackgroundWork, hasRuntimeWork } from "./activity";
-import { latest as latestSession, transcript as sessionTranscript } from "./history";
+import { latest as latestSession, rememberTitle, transcript as sessionTranscript } from "./history";
 import { AGENT_PROGRAMS, freshAgentLaunch, type AgentLaunch } from "./launch";
 import {
   CLAUDE_AI_LOGIN_SHADOWED_NOTICE,
@@ -108,6 +108,7 @@ const TAURI_RUNTIME =
 const STREAM_FLUSH_INTERVAL_MS = 50;
 
 interface Session {
+  pendingTitle?: string;
   termId: string;
   instanceId: string;
   frameSequence: number;
@@ -541,6 +542,17 @@ export function subscribe(termId: string, callback: () => void): () => void {
   };
 }
 
+// A generated name can arrive before the provider assigns its session ID.
+// Keep it on this session instance so a replacement chat cannot inherit it.
+export function rememberThreadTitle(termId: string, title: string): void {
+  const session = sessions.get(termId);
+  if (!session || session.disposed) return;
+  const { agent, cwd, sessionId } = session.state;
+  const id = session.pendingResume?.id ?? sessionId ?? session.launch.resumeId;
+  if (id) rememberTitle(agent, cwd, id, title);
+  else session.pendingTitle = title;
+}
+
 export function get(termId: string): AgentSessionState | null {
   return sessions.get(termId)?.state ?? null;
 }
@@ -617,10 +629,21 @@ export function hibernatedState(termId: string): AgentSessionState | null {
 
 // The periodic scan and the pre-suspension scan can finish out of order.
 let lastProcessScan = 0;
-export function observeProcesses(snapshot: ProcessSnapshot): void {
+export function observeProcesses(snapshot: ProcessSnapshot): ReadonlySet<number> | undefined {
   if (snapshot.scanned_at < lastProcessScan) return;
   lastProcessScan = snapshot.scanned_at;
-  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items);
+  const stalled = new Set<number>();
+  for (const session of sessions.values()) {
+    if (session.disposed || !session.adapter.observeProcesses) continue;
+    session.adapter.observeProcesses(session.state, snapshot, session.context);
+    for (const task of session.state.runtimeTasks ?? []) {
+      if (task.stalledPid && snapshot.processes.some(p =>
+        p.pid === task.stalledPid && p.owner_id === session.termId && p.owner_kind === "agent")) {
+        stalled.add(task.stalledPid);
+      }
+    }
+  }
+  const owners = backgroundProcessOwners(snapshot.processes, id => get(id)?.items, stalled);
   for (const session of sessions.values()) {
     const active = owners.has(session.termId);
     if (session.disposed || !!session.state.hasBackgroundProcess === active) continue;
@@ -628,6 +651,7 @@ export function observeProcesses(snapshot: ProcessSnapshot): void {
     session.lastActivityAt = Date.now();
     notifyNow(session);
   }
+  return stalled;
 }
 
 /** Check daemon-owned jobs that a local process-tree snapshot cannot see. */
@@ -1362,6 +1386,10 @@ function emitNow(session: Session, event: AgentEvent): void {
     next.draftThreadId = undefined;
   }
   session.state = next;
+  if (session.pendingTitle && next.sessionId) {
+    rememberTitle(next.agent, next.cwd, next.sessionId, session.pendingTitle);
+    session.pendingTitle = undefined;
+  }
   if (
     backgroundChanged ||
     event.type === "user" ||
@@ -2901,6 +2929,7 @@ async function applyResume(session: Session, sessionId: string, title: string, s
   if (session.state.draftThreadId && session.state.sessionId !== sessionId) {
     session.state = { ...session.state, draftThreadId: undefined };
   }
+  session.pendingTitle = undefined;
   session.launch = { ...session.launch, resumeId: sessionId };
   const failed = () => {
     if (session.disposed || session.reconnecting) return;

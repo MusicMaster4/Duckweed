@@ -216,6 +216,21 @@ describe("renderer memory bounds", () => {
     expect(state.items[0]).toMatchObject({ text: "Keep the parent conversation" });
   });
 
+  test("bounds a single embedded Claude tool result even when it is the newest row", () => {
+    const state = applyEvent(blank(), {
+      type: "tool", callId: "parent", subagentItem: {
+        kind: "tool", id: "nested", callId: "read", at: 1, name: "Read",
+        tool: "read", title: "Read", status: "done", command: null, changes: [],
+        output: "x".repeat(2_000_000) + "last line",
+      },
+    });
+    const parent = state.items[0];
+    const child = parent.kind === "tool" && parent.subagent?.items?.[0];
+    if (!child || child.kind !== "tool") throw new Error("Missing tool result");
+    expect(child.output.length).toBe(20_001);
+    expect(child.output.endsWith("last line")).toBeTrue();
+  });
+
   test("caps a single streamed response", () => {
     const state = applyEvent(blank(), {
       type: "assistant-delta",
