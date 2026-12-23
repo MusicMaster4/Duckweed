@@ -6,9 +6,15 @@ The Android companion opens Threads with the last selected filter. Threads are g
 
 Android bundles the desktop React timeline for Codex, Claude, Grok, Cursor, and OpenCode. Thinking, tool calls, plans, goals, subagent details, and provider animations use the same components and normalized session state as desktop. The native header, approvals, questions, composer, and image attachments surround that timeline.
 
-The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials or a JavaScript native bridge. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
+The renderer loads packaged assets through WebViewAssetLoader, blocks network requests and navigation, and receives JSON data without pairing credentials. Its JavaScript bridge only sends and closes side chats and reports the state of the agent map. If the WebView renderer fails, the native transcript remains available. Connectivity changes pause the live state and disable unavailable controls.
 
 Incoming updates preserve scroll position. Jump to latest follows new content again. Outgoing messages appear immediately. A desktop rejection replaces a relay acknowledgement with the reason and a retry action. The retry dialog shows the original text and checks the current destination. An agent prompt cannot be retried as shell input. When an older record lacks a mode, the dialog explicitly identifies the current destination before sending. A schedule clears the composer once the relay accepts it, and a failed schedule restores the draft.
+
+## Agent map
+
+Threads with subagents offer **Agent map** in the three-dot menu and in the subagent list. The phone draws the delegation tree as a single column that only scrolls down, using the desks and colors of the desktop map. Lines take the color of the agent that delegated, and a dotted end marks a queued worker. Status filters show a flat list, and the newest message stays at the bottom.
+
+Tap an agent to see its status, who delegated to it, its own delegates, its transcript and its messages. Back returns to the previous agent, then to the map, then to the conversation. The composer and the model controls are hidden while the map is open; approvals stay visible. The map reads the history stored on the phone, so it stays available while the desktop is offline.
 
 ## Agent controls
 

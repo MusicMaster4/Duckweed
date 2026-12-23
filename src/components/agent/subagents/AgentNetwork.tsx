@@ -5,7 +5,8 @@ import type { AgentItem, AgentSessionState } from "../../../lib/agents/types";
 import { ThreadIcon } from "../../ThreadIcon";
 import { AgentDesk, agentTone, DESK_HEAD, DESK_HEAD_RADIUS } from "./AgentDesk";
 
-const stepsTaken = (items: AgentItem[]) => items.reduce((sum, item) =>
+/** Finished and running tool calls, which set the height of the paper stack. */
+export const stepsTaken = (items: AgentItem[]) => items.reduce((sum, item) =>
   sum + (item.kind === "tool" && item.tool !== "task" ? 1 : 0), 0);
 
 /** The selected agent, everyone above it and everyone it set to work. */

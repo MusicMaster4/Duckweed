@@ -429,6 +429,11 @@ class MainActivity : AppCompatActivity() {
         conversationExperience = findViewById(R.id.conversation_experience)
         conversationExperience.onSideSubmit = ::sendSideMessage
         conversationExperience.onSideClose = { sendAgentControl("close_side", quiet = true) }
+        conversationExperience.onAgentMapChanged = {
+            if (conversationExperience.agentMapOpen) dismissKeyboard()
+            refreshConversationAvailability()
+            updateSlashCommandSuggestions()
+        }
         conversationExperience.onUnavailable = {
             experienceUnavailable = true
             conversationExperience.visibility = View.GONE
@@ -444,7 +449,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.conversation_model).setOnClickListener { showAgentChoice("model") }
         findViewById<View>(R.id.conversation_effort).setOnClickListener { showAgentChoice("effort") }
         findViewById<View>(R.id.conversation_stop).setOnClickListener { sendAgentControl("interrupt") }
-        findViewById<View>(R.id.conversation_more).setOnClickListener { showConversationActions() }
+        findViewById<View>(R.id.conversation_more).setOnClickListener {
+            // Everything but the map changes the desktop thread, so it needs the desktop.
+            val target = selectedTarget
+            showConversationActions(mapOnly = target != null &&
+                (!isDesktopOnline(target.pairId) || target.terminal.status == "exited"))
+        }
         conversationList = findViewById(R.id.conversation_list)
         conversationLatest = findViewById(R.id.conversation_latest)
         conversationTerminal = findViewById(R.id.conversation_terminal)
@@ -761,9 +771,18 @@ class MainActivity : AppCompatActivity() {
         showPage(page)
     }
 
+    /** The map uses the space of the controls and composer until it closes. */
+    private fun agentMapShown() = !experienceUnavailable && conversationExperience.agentMapOpen &&
+        conversationExperience.visibility == View.VISIBLE
+
+    private fun hasAgentMap(target: ConversationTarget) = !experienceUnavailable &&
+        conversationExperience.visibility == View.VISIBLE &&
+        conversationExperience.hasAgentMap("${target.pairId}:${target.terminal.id}")
+
     private fun navigateBack(): Boolean {
         when {
-            conversationDetail.visibility == View.VISIBLE -> closeConversation()
+            conversationDetail.visibility == View.VISIBLE ->
+                if (!agentMapShown() || !conversationExperience.agentMapBack()) closeConversation()
             projectDetail.visibility == View.VISIBLE -> closeProject()
             else -> {
                 while (pageHistory.isNotEmpty()) {
@@ -2974,7 +2993,7 @@ class MainActivity : AppCompatActivity() {
         val waitingForDecision = target.terminal.permission != null
         val decisionPending = pendingDecision(target) != null
         val canCompose = paired && open && !waitingForDecision
-        conversationComposer.visibility = if (canCompose) View.VISIBLE else View.GONE
+        conversationComposer.visibility = if (canCompose && !agentMapShown()) View.VISIBLE else View.GONE
         conversationAttach.visibility =
             if (canCompose && target.terminal.mode == "conversation") View.VISIBLE else View.GONE
         findViewById<View>(R.id.conversation_command_button).visibility = conversationAttach.visibility
@@ -3183,7 +3202,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAgentControls(target: ConversationTarget) {
         val visible = target.terminal.mode == "conversation"
-        findViewById<View>(R.id.conversation_controls).visibility = if (visible) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.conversation_controls).visibility = if (visible && !agentMapShown()) View.VISIBLE else View.GONE
         if (!visible) return
         val online = isDesktopOnline(target.pairId) && target.terminal.status != "exited"
         fun choice(kind: String, fallback: String) {
@@ -3202,7 +3221,7 @@ class MainActivity : AppCompatActivity() {
             visibility = if (target.terminal.isWorking) View.VISIBLE else View.GONE
             isEnabled = online
         }
-        findViewById<View>(R.id.conversation_more).isEnabled = online
+        findViewById<View>(R.id.conversation_more).isEnabled = online || hasAgentMap(target)
     }
 
     private fun showAgentChoice(kind: String) {
@@ -3217,10 +3236,12 @@ class MainActivity : AppCompatActivity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun showConversationActions() {
+    private fun showConversationActions(mapOnly: Boolean = false) {
         val target = selectedTarget ?: return
         dismissKeyboard()
         val actions = buildList {
+            if (hasAgentMap(target)) add("Agent map" to "agent_map")
+            if (mapOnly) return@buildList
             if (WorkspaceFilter.canSettle(target)) add("Settle" to "settle")
             if (WorkspaceFilter.canMarkUnread(target)) add("Mark as unread" to "mark_unread")
             if (outgoingMessages.values.any { it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed" } ||
@@ -3238,6 +3259,7 @@ class MainActivity : AppCompatActivity() {
                     "retry_message" -> (outgoingMessages.values + conversationHistory).lastOrNull {
                         it.pairId == target.pairId && it.terminalId == target.terminal.id && it.deliveryState == "failed"
                     }?.let(::retryConversationMessage)
+                    "agent_map" -> conversationExperience.openAgentMap()
                     "schedule" -> showScheduleMessage()
                     "settle" -> settleThread(target)
                     "mark_unread" -> markThreadUnread(target)
@@ -3565,7 +3587,7 @@ class MainActivity : AppCompatActivity() {
         val value = conversationInput.text.toString()
         val catalog = target?.terminal?.commands.orEmpty()
         val visible = target != null && target.terminal.mode == "conversation" &&
-            target.terminal.status != "exited" && target.terminal.permission == null &&
+            target.terminal.status != "exited" && target.terminal.permission == null && !agentMapShown() &&
             SlashCommandPolicy.isQuery(value, catalog)
         if (!visible) {
             conversationCommandsScroll.visibility = View.GONE

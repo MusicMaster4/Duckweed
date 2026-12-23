@@ -459,8 +459,14 @@ direct messages and dims everyone outside its chain of delegation. Select an
 arrow or a message line to see just that pair's exchanges.
 The map shows the child's working folder when reported and otherwise identifies
 the thread's project. Some providers report delivery without message text or
-only expose a final result. Android shows the map for the current thread with
-the history available on the device.
+only expose a final result.
+
+On Android, open the map from the subagent list or from **Agent map** in the
+thread's three-dot menu, which appears when the thread has subagents. It lists
+the same desks top to bottom, with each worker indented under the agent that
+delegated to it. Filter by status, tap an agent for its transcript and
+messages, or open **Messages** to follow every exchange. It uses the history
+available on the device, so it also works while the desktop is offline.
 
 The model picker reads the active CLI's catalog. Opening the model or effort
 menu, using the corresponding slash commands, or returning to the app lets

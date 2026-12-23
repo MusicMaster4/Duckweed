@@ -5,7 +5,7 @@ import { AppErrorBoundary } from "../components/AppErrorBoundary";
 import { AgentGoalIndicator } from "../components/agent/AgentGoalIndicator";
 import { AgentSideChat } from "../components/agent/AgentSideQuestion";
 import { PlanTracker } from "../components/agent/official/OfficialShared";
-import { SubagentMap } from "../components/agent/subagents/SubagentMap";
+import { MobileAgentMap } from "./MobileAgentMap";
 import { SubagentUiProvider } from "../components/agent/subagents/SubagentUiContext";
 import { SubagentFocus } from "../components/agent/subagents/SubagentFocus";
 import { subagentForCallId, subagentRosters } from "../lib/agents/subagents";
@@ -37,6 +37,10 @@ interface DuckweedBridge {
   /** Send a side chat message. False when the phone cannot send it now. */
   sendSide?: (text: string) => boolean;
   closeSide?: () => void;
+  /** Whether this thread has subagents, so its menu can offer the agent map. */
+  onAgents?: (terminalKey: string, available: boolean) => void;
+  /** The open map takes the space of the composer, and Back belongs to it. */
+  onAgentMap?: (open: boolean) => void;
 }
 
 declare global {
@@ -46,6 +50,8 @@ declare global {
     duckweedMergeHistory: (terminalKey: string, epoch: string, olderItems: AgentItem[]) => void;
     duckweedPause: () => void;
     duckweedStickToBottom: () => void;
+    duckweedOpenMap: () => void;
+    duckweedMapBack: () => void;
     duckweedBridge?: DuckweedBridge;
   }
 }
@@ -80,7 +86,7 @@ function Conversation() {
   const [update, setUpdate] = useState<Update | null>(null);
   const [online, setOnline] = useState(true);
   const [paused, setPaused] = useState(false);
-  const [mapCall, setMapCall] = useState<string>();
+  const [mapOpen, setMapOpen] = useState(false);
   const [focused, setFocused] = useState<string | null>(null);
   const [jump, setJump] = useState(false);
   const [items, setItems] = useState<AgentItem[]>([]);
@@ -132,9 +138,11 @@ function Conversation() {
       pinned.current = true;
       setJump(false);
       setFocused(null);
+      setMapOpen(false);
       setVisibleCount(INITIAL_WINDOW);
       scheduleFollow();
     };
+    window.duckweedOpenMap = () => setMapOpen(true);
     window.duckweedSetOnline = (nextOnline: boolean) => setOnline(nextOnline);
     window.duckweedMergeHistory = (terminalKey: string, epoch: string, olderItems: AgentItem[]) => {
       if (!olderItems || olderItems.length === 0) return;
@@ -175,7 +183,7 @@ function Conversation() {
         pinned.current = true;
         setJump(false);
         setFocused(null);
-        setMapCall(undefined);
+        setMapOpen(false);
         setVisibleCount(INITIAL_WINDOW);
       }
       const nextEpoch = incomingEpoch !== "empty"
@@ -199,6 +207,7 @@ function Conversation() {
       window.duckweedMergeHistory = () => {};
       window.duckweedPause = () => {};
       window.duckweedStickToBottom = () => {};
+      window.duckweedOpenMap = () => {};
     };
   }, [saveCache, scheduleFollow]);
 
@@ -257,6 +266,15 @@ function Conversation() {
   );
   const plan = useMemo(() => latestWorkflow(items), [items]);
   const rosters = useMemo(() => subagentRosters(items), [items]);
+  const terminalKey = update ? activeTerminalKeyRef.current : "";
+  const hasAgents = rosters.length > 0;
+  useEffect(() => {
+    if (terminalKey) window.duckweedBridge?.onAgents?.(terminalKey, hasAgents);
+  }, [terminalKey, hasAgents]);
+  const showMap = mapOpen && hasAgents;
+  useEffect(() => { window.duckweedBridge?.onAgentMap?.(showMap); }, [showMap]);
+  const openMap = useCallback(() => setMapOpen(true), []);
+  const closeMap = useCallback(() => setMapOpen(false), []);
   const child = useMemo(() => (focused ? subagentForCallId(items, focused) : null), [items, focused]);
   const timelineSource = useMemo(
     () => (plan ? visibleItems.filter(item => item.kind !== "plan") : visibleItems),
@@ -342,7 +360,7 @@ function Conversation() {
   const variant = session.agent === "codex" ? "chatgpt" : session.agent;
   const remoteOlderRemaining = Math.max(0, (experience.totalItems ?? items.length) - items.length);
 
-  return <SubagentUiProvider onShowMap={setMapCall} agent={session.agent} now={Date.now()} rosters={rosters}
+  return <SubagentUiProvider onShowMap={openMap} agent={session.agent} now={Date.now()} rosters={rosters}
     peekedCallId={null} onPeek={setFocused} onOpen={setFocused}
     onClosePeek={() => setFocused(null)}>
     <main data-agent={session.agent} className="mobile-conversation" style={{ "--agent-accent": session.accent } as React.CSSProperties}>
@@ -378,8 +396,7 @@ function Conversation() {
           autoFocus={false} />
       </div>}
     </main>
-    {mapCall && <SubagentMap thread={{ session }} initialCall={mapCall}
-      offline={!online || paused} onClose={() => setMapCall(undefined)} />}
+    {showMap && <MobileAgentMap session={session} offline={!online || paused} onClose={closeMap} />}
   </SubagentUiProvider>;
 }
 animateWithoutFocus();

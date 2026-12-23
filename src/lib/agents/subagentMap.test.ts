@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentGraph, agentLayout, agentTree, flightPath, noteSpot, orderPath, pairId } from "./subagentMap";
+import { agentGraph, agentLayout, agentRows, agentTree, flightPath, noteSpot, orderPath, pairId } from "./subagentMap";
 import type { SubagentMeta, ToolItem } from "./types";
 
 function task(callId: string, subagent: SubagentMeta = {}): ToolItem {
@@ -108,5 +108,28 @@ describe("agent map", () => {
     const corner = noteSpot({ x: 0, y: 0 }, 180, 48, bounds, []);
     expect(corner.x).toBeGreaterThanOrEqual(0);
     expect(corner.y).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("agent rows", () => {
+  const rows = (...pairs: [string, string][]) => agentRows(new Map(pairs));
+
+  test("lists every agent right below its delegator, in delegation order", () => {
+    expect(rows(["a", "root"], ["b", "root"], ["a1", "a"], ["a2", "a"], ["a11", "a1"])
+      .map(row => [row.id, row.depth])).toEqual([["root", 0], ["a", 1], ["a1", 2], ["a11", 3], ["a2", 2], ["b", 1]]);
+    expect(rows()).toEqual([{ id: "root", depth: 0, last: true, through: [] }]);
+  });
+
+  test("runs a delegator's line past a branch only while more delegates follow", () => {
+    const byId = new Map(rows(["a", "root"], ["b", "root"], ["a1", "a"], ["a2", "a"], ["a11", "a1"], ["b1", "b"])
+      .map(row => [row.id, row]));
+    expect(byId.get("a11")!.through).toEqual([{ id: "root", depth: 0 }, { id: "a", depth: 1 }]);
+    expect(byId.get("a2")).toMatchObject({ last: true, through: [{ id: "root", depth: 0 }] });
+    expect(byId.get("b1")!.through).toEqual([]);
+  });
+
+  test("handles a very deep chain", () => {
+    const chain = Array.from({ length: 5000 }, (_, i): [string, string] => ["d" + i, i ? "d" + (i - 1) : "root"]);
+    expect(rows(...chain).at(-1)).toMatchObject({ id: "d4999", depth: 5000, through: [] });
   });
 });

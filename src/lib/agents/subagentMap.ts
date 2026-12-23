@@ -116,6 +116,37 @@ export function agentLayout(parents: Map<string, string>) {
   return { seats, children, steps: maxDepth + 1, width: MARGIN_X * 2 + columns * COLUMN, height: (maxDepth + 1) * ROW };
 }
 
+export interface AgentRow {
+  id: string;
+  depth: number;
+  /** The last delegate of its parent, where the parent's line ends. */
+  last: boolean;
+  /** Ancestors above the parent whose line still runs past this row. */
+  through: { id: string; depth: number }[];
+}
+
+/** The same delegation tree as one column of rows, for screens too narrow for the staircase. */
+export function agentRows(parents: Map<string, string>): AgentRow[] {
+  const children = new Map<string, string[]>();
+  for (const [id, parent] of parents) {
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent)!.push(id);
+  }
+  const rows: AgentRow[] = [];
+  const pending: AgentRow[] = [{ id: "root", depth: 0, last: true, through: [] }];
+  while (pending.length) {
+    const row = pending.pop()!;
+    rows.push(row);
+    const branch = children.get(row.id) ?? [];
+    const above = rows.length > 1 && !row.last
+      ? [...row.through, { id: parents.get(row.id)!, depth: row.depth - 1 }] : row.through;
+    for (let i = branch.length - 1; i >= 0; i--) {
+      pending.push({ id: branch[i], depth: row.depth + 1, last: i === branch.length - 1, through: above });
+    }
+  }
+  return rows;
+}
+
 const round = (value: number) => Math.round(value * 10) / 10;
 
 /** Right-angled line that leaves a delegator, turns once and drops onto a delegate. */
