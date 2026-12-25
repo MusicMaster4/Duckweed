@@ -101,7 +101,7 @@
 .amap .agent-sub-focus-head { display: none; }
 .amap .agent-sub-focus-prompt p, .amap .agent-sub-focus-details dd, .amap .agent-sub-nested-message { font-size: 14px; }
 .amap .agent-sub-focus-prompt p:not(.is-truncated) { user-select: text; }
-.amap[data-offline=true] .desk-person { animation: none; }
+.amap[data-offline=true] :is(.desk-person, .desk-shimmer) { animation: none; }
 
 /* Sideways there is only room for the tree. The Messages tab keeps the newest one. */
 @media (max-height: 420px) { .amap-latest { display: none; } }

@@ -150,8 +150,16 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
     const from = at(boss);
     const to = head(id);
     const y = to.y - DESK_HEAD_RADIUS - 3;
-    return [{ id, boss, link,
-      d: orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, { x: to.x, y: y - 9 }, y - 22),
+    const end = { x: to.x, y: y - 9 };
+    const d = orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, end, y - 22);
+    // Arrows to one side overlap, so each only answers for its own stretch: from
+    // where the delegate before it turned off. The nearest one keeps the trunk.
+    const way = Math.sign(to.x - from.x);
+    const team = layout.children.get(boss)!;
+    const before = team[team.indexOf(id) - way];
+    const turned = way && before ? head(before).x : undefined;
+    return [{ id, boss, link, d,
+      hit: turned !== undefined && (turned - from.x) * way >= 0 ? orderPath({ x: turned, y: y - 22 }, end, y - 22) : d,
       tip: "M" + (to.x - 9) + " " + (y - 12) + "h18l-9 12Z" }];
   });
 
@@ -191,12 +199,12 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
                 <AgentDesk index={i - 1} worker={worker} session={session} pile={taken.get(id)! / most}
                   status={worker?.status ?? (session.status === "working" ? "running" : session.status)} /></g>;
             })}
-            {orders.map(({ id, link, boss, d, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
+            {orders.map(({ id, link, boss, d, hit, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
               data-faded={faded(id)} aria-pressed={pair === link} aria-label={name(boss) + " delegated to " + name(id)}
               style={{ color: tone(boss) }} {...pressable(() => connect(link.id))}
               onPointerEnter={() => setPointed(id)} onPointerLeave={() => setPointed(undefined)}
               onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setPointed(id); }} onBlur={() => setPointed(undefined)}>
-              <path className="map-hit" d={d} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+              <path className="map-hit" d={hit} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
             </g>)}
             {/* Arrows share their trunk, so the lit ones are drawn again above all others. */}
             {orders.filter(({ id, link }) => id === pointed || link === pair).map(({ id, d, tip }) =>
@@ -210,6 +218,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
             const status = worker ? subagentStatusLabel(worker.status) : "Lead";
             const title = name(id);
             return <button key={id} type="button" className="map-name" data-hit data-beside={beside(id)} data-faded={faded(id)}
+              data-state={worker?.status}
               aria-pressed={active.includes(id)} aria-label={title + ", " + status}
               title={title + "\n" + status + (worker ? " · " + worker.activity : "")}
               style={{ left: p.x + (beside(id) ? 48 : 0), top: p.y + (beside(id) ? besideTop(id) : 54),

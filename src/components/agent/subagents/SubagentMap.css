@@ -95,7 +95,8 @@
 .map-step path { stroke: #2b332c; stroke-width: 3; }
 .map-hit { stroke: transparent; stroke-width: 18; }
 .map-order, .map-desk, .map-talk > [role=button] { cursor: pointer; outline: none; }
-.map-order-line { stroke: currentColor; stroke-width: 5.5; }
+/* The visible line runs under its siblings, so only the hit area takes the pointer. */
+.map-order-line { stroke: currentColor; stroke-width: 5.5; pointer-events: none; }
 .map-order-tip { fill: currentColor; stroke: none; }
 [data-state=pending] > .map-order-line { stroke-dasharray: 1 11; }
 .map-order-lit { color: var(--text); pointer-events: none; }
@@ -121,6 +122,7 @@
 .desk-person .agent-provider-icon { width: 28px; height: 28px; }
 .desk-lid { fill: color-mix(in srgb, currentColor 75%, white); stroke: var(--bg); stroke-width: .8; }
 .desk[data-state=pending] { opacity: .55; }
+.desk[data-state=done] .desk-body { opacity: .5; filter: grayscale(.85); }
 .desk[data-state=error] .desk-lid { fill: var(--rose); }
 .desk-mark circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
 .desk-mark path { stroke: #10130f; stroke-width: 2; }
@@ -128,6 +130,14 @@
 .desk[data-state=unknown] .desk-mark circle { fill: var(--text-dim); }
 .desk[data-state=running] .desk-person { animation: desk-breathe 3s ease-in-out infinite; animation-play-state: var(--agent-motion, running); }
 @keyframes desk-breathe { 50% { transform: translateY(-1.5px); } }
+.desk-shimmer { stroke: none; opacity: 0; pointer-events: none; }
+.desk[data-state=running] .desk-shimmer { animation: desk-shimmer 3.2s ease-in-out infinite; animation-play-state: var(--agent-motion, running); }
+/* Travels the 60 units of rug that the strip leaves free, along its right edge. */
+@keyframes desk-shimmer {
+  0% { opacity: 0; transform: none; }
+  25%, 50% { opacity: .34; }
+  75%, 100% { opacity: 0; transform: translate(51.96px, 30px); }
+}
 
 .map-name {
   position: absolute;
@@ -140,6 +150,7 @@
 .map-name[data-beside=true] { transform: none; text-align: left; }
 .map-name span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .map-name[data-beside=true] span { -webkit-line-clamp: 3; }
+.map-name[data-state=done] { color: var(--text-dim); }
 .map-name:is(:hover, [aria-pressed=true]) { color: var(--tone); }
 
 .map-talk { pointer-events: none; }
@@ -224,8 +235,8 @@
 @media (max-height: 480px) and (min-width: 560px) {
   .map-body { grid-template-columns: minmax(0, 1fr) 45%; grid-template-rows: 100%; }
 }
-.subagent-map[data-offline=true] :is(.desk-person, .map-courier, .map-note) { animation: none; }
+.subagent-map[data-offline=true] :is(.desk-person, .desk-shimmer, .map-courier, .map-note) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .desk[data-state=running] .desk-person, .map-courier, .map-note { animation: none; }
+  .desk[data-state=running] :is(.desk-person, .desk-shimmer), .map-courier, .map-note { animation: none; }
   .map-order, .map-desk, .map-name { transition: none; }
 }
