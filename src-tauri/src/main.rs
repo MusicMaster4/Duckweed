@@ -60,6 +60,9 @@ use shells::ShellInfo;
 use sound::SoundPlayer;
 use watch::ProjectWatchManager;
 
+#[global_allocator]
+static ALLOCATOR: memory::PatientAllocator = memory::PatientAllocator;
+
 #[derive(Default)]
 struct DurableSettings(Mutex<()>);
 
@@ -612,9 +615,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(job)
-        .await
-        .map_err(|error| error.to_string())?
+    memory::blocking(job).await?
 }
 
 #[tauri::command]
@@ -1513,7 +1514,7 @@ async fn project_search(
     generation: u64,
 ) -> Result<SearchResponse, String> {
     let current = manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    memory::blocking(move || {
         fs::search_projects(projects, query, generation, std::sync::Arc::new(current))
     })
     .await
@@ -1695,14 +1696,14 @@ fn recover_failed_webview(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                             // WebView2 callback. Release the UI thread before taking
                             // any channel locks, and reload only once ids are free.
                             let app = app.clone();
-                            tauri::async_runtime::spawn_blocking(move || {
+                            tauri::async_runtime::spawn(memory::blocking(move || {
                                 if let Some(manager) = app.try_state::<AgentProcManager>() {
                                     manager.recover_renderer();
                                 }
                                 if let Some(window) = main_window::get(&app) {
                                     let _ = window.reload();
                                 }
-                            });
+                            }));
                         }
                     }
                     Ok(())

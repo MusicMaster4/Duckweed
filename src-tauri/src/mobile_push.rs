@@ -2256,7 +2256,7 @@ fn schedule_completion(
         }
         // HTTP and credential-store access stay off the shared async threads.
         // Blocking work starts only after the cancellable delay has elapsed.
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = crate::memory::blocking(move || {
             let result = match send_blocking(&app, message) {
                 Ok(result) => result,
                 Err(error) => SendResult {
@@ -2287,9 +2287,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(job)
-        .await
-        .map_err(|error| error.to_string())?
+    crate::memory::blocking(job).await?
 }
 
 #[tauri::command]

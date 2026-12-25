@@ -66,6 +66,8 @@ const WATCHFUL_BEATS: u32 = 60;
 const BLANK_PICTURES: u32 = 10;
 /// Reading the picture takes milliseconds. The watch does not wait longer.
 const PICTURE_TIMEOUT: Duration = Duration::from_millis(500);
+/// At most one record per shortage of memory, which makes many calls wait.
+const MEMORY_RECORD_EVERY: Duration = Duration::from_secs(60);
 
 /// Self-contained, so it works in whatever document is current without
 /// anything installed by the app. Runs as an ordinary task on the page's main
@@ -551,8 +553,15 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             let mut watch = Watch::new();
             let mut replacing: Option<Replacement> = None;
             let mut blank_since: Option<Instant> = None;
+            let mut memory_recorded: Option<Instant> = None;
             loop {
                 std::thread::sleep(BEAT);
+                if memory_recorded.is_none_or(|at| at.elapsed() >= MEMORY_RECORD_EVERY) {
+                    if let Some(waited) = crate::memory::take_wait() {
+                        memory_recorded = Some(Instant::now());
+                        record(&app, &log, "memory_refused", waited, Some("waited"), None);
+                    }
+                }
                 if let Some(replacement) = replacing.as_mut().filter(|it| !it.job.is_finished()) {
                     if replacement.check() {
                         record(&app, &log, "window_replacement_stuck", replacement.since.elapsed(), Some("cancel"), None);

@@ -370,7 +370,7 @@ impl ControlClient {
         let connection = proxy_connection(&service.resolved, &service.options, 8 * 1024 * 1024)?;
         let (done, wait) = mpsc::channel();
         let pid = connection.child.id();
-        std::thread::spawn(move || {
+        crate::memory::spawn(move || {
             if wait.recv_timeout(Duration::from_secs(10)).is_err() {
                 kill_tree(pid);
             }
@@ -624,7 +624,7 @@ fn proxy_connection(
     // stalls, leaving the user's daemon and other clients untouched.
     let (done, wait) = mpsc::channel();
     let pid = child.id();
-    std::thread::spawn(move || {
+    crate::memory::spawn(move || {
         if wait.recv_timeout(Duration::from_secs(5)).is_err() {
             kill_tree(pid);
         }

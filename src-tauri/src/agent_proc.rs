@@ -663,7 +663,7 @@ impl AgentProcManager {
                     for decision in due {
                         let handle = handle.clone();
                         let inner = inner.clone();
-                        tauri::async_runtime::spawn_blocking(move || {
+                        tauri::async_runtime::spawn(crate::memory::blocking(move || {
                             let (stdin, approvals, channel) = {
                                 let process = handle.lock().unwrap();
                                 (
@@ -705,7 +705,7 @@ impl AgentProcManager {
                                     });
                                 }
                             }
-                        });
+                        }));
                     }
                 }
             }
@@ -947,8 +947,9 @@ impl AgentProcManager {
         let approvals = handle.lock().unwrap().approvals.clone();
         let cleared = approvals.try_lock().map(|mut queue| queue.clear()).is_ok();
         if !cleared {
-            // Rare contention. Clear as soon as the reader lets go.
-            thread::spawn(move || approvals.lock().unwrap().clear());
+            // Rare contention. Clear as soon as the reader lets go. Without
+            // memory for a thread, the waiter clears it once the agent is gone.
+            let _ = thread::Builder::new().spawn(move || approvals.lock().unwrap().clear());
         }
         let (stdin, requests, service, threads) = {
             let mut process = handle.lock().unwrap();
@@ -968,9 +969,10 @@ impl AgentProcManager {
         };
         // Cleanup also runs after the WebView disappears. Bound even the write
         // itself, not just the response wait, so backpressure cannot trap Stop.
+        // Nor does it wait for memory: ending the agent is what gives it back.
         let (done, wait) = mpsc::channel();
         if let Some(stdin) = stdin {
-            thread::spawn(move || {
+            let _ = thread::Builder::new().spawn(move || {
                 let mut input = stdin.lock().unwrap();
                 for frame in requests {
                     if input.send(&frame.to_string()).is_err() { break; }
