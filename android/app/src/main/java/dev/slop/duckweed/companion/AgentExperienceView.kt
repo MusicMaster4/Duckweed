@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -25,6 +26,8 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
     /** Send a side chat message. Runs on the UI thread; false when it cannot be sent now. */
     var onSideSubmit: ((String) -> Boolean)? = null
     var onSideClose: (() -> Unit)? = null
+    /** Ids of sends the page no longer tracks. Runs on the UI thread. */
+    var onSendsSettled: ((List<String>) -> Unit)? = null
     /** Terminal key of the thread that has subagents to show, or null. */
     private var agentsKey: String? = null
     var agentMapOpen = false
@@ -65,6 +68,14 @@ class AgentExperienceView @JvmOverloads constructor(context: Context, attrs: Att
                     onAgentMapChanged?.invoke()
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun onSettled(idsJson: String?) {
+            val ids = runCatching {
+                JSONArray(idsJson.orEmpty()).let { rows -> List(rows.length()) { rows.getString(it) } }
+            }.getOrDefault(emptyList())
+            if (ids.isNotEmpty()) post { onSendsSettled?.invoke(ids) }
         }
 
         @JavascriptInterface

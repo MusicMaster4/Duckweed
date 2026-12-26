@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mobileConversationTimeline, mobileDeliveryNotice, type MobileOutgoingMessage } from "./mobileConversation";
+import {
+  mobileConversationTimeline, mobileDeliveryNotice, RECEIVED_GRACE_MS, settledMobileSends,
+  type MobileDesktopState, type MobileOutgoingMessage,
+} from "./mobileConversation";
 import type { AgentImageAttachment, AgentItem, UserItem } from "./agents/types";
 
 const send = (id: string, at: number, text = id): MobileOutgoingMessage => ({ id, at, text, state: "sent" });
@@ -89,17 +92,73 @@ describe("mobile conversation order", () => {
 
   test("describes image delivery and failures", () => {
     const image = [photo("img", "data:image/jpeg;base64,AAAA")];
-    expect(mobileDeliveryNotice([])).toBeNull();
-    expect(mobileDeliveryNotice([{ ...send("a", 1), images: image }])?.text).toBe("Sending image to desktop...");
-    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "received" }])?.text).toContain("Desktop received your message");
-    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: image }]))
+    expect(mobileDeliveryNotice([], desktop())).toBeNull();
+    expect(mobileDeliveryNotice([{ ...send("a", 1), images: image }], desktop())?.text).toBe("Sending image to desktop...");
+    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "received" }], desktop())?.text).toContain("Desktop received your message");
+    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: image }], desktop()))
       .toEqual({ text: "Image not sent. Use Retry message to send it again.", failed: true });
     const several = [...image, photo("second", "data:image/jpeg;base64,BBBB")];
-    expect(mobileDeliveryNotice([{ ...send("a", 1), images: several }])?.text).toBe("Sending images to desktop...");
-    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: several }])?.text)
+    expect(mobileDeliveryNotice([{ ...send("a", 1), images: several }], desktop())?.text).toBe("Sending images to desktop...");
+    expect(mobileDeliveryNotice([{ ...send("a", 1), state: "failed", images: several }], desktop())?.text)
       .toBe("Images not sent. Use Retry message to send them again.");
   });
 });
+
+describe("mobile send receipts", () => {
+  const received = (at: number, text: string): MobileOutgoingMessage => ({ ...send("local", at, text), state: "received" });
+  const late = 1_000 + RECEIVED_GRACE_MS;
+
+  test("finishes a slash command that never appears in the chat", () => {
+    const command = received(1_000, "/compact");
+    expect(mobileDeliveryNotice([command], desktop({ now: 1_500 }))).toBeNull();
+    expect(settledMobileSends([], [command], desktop({ now: 1_500 }))).toEqual([]);
+    expect(settledMobileSends([], [command], desktop({ now: late }))).toEqual(["local"]);
+  });
+
+  test("finishes a received prompt from an earlier chat instead of waiting for days", () => {
+    const items = [answer("new chat", 9_000_000)];
+    expect(settledMobileSends(items, [received(1_000, "Hello")], desktop({ now: 9_000_000 }))).toEqual(["local"]);
+  });
+
+  test("finishes a send as soon as the desktop echoes it", () => {
+    const echo: AgentItem = { kind: "user", id: "desktop", at: 1_100, text: "Hello" };
+    expect(settledMobileSends([echo], [send("local", 1_000, "Hello")], desktop({ now: 1_200 }))).toEqual(["local"]);
+    expect(settledMobileSends([echo], [{ ...send("local", 1_000, "Hello"), state: "failed" }], desktop({ now: late }))).toEqual([]);
+  });
+
+  test("recognizes the echo of a prompt the desktop update cut short", () => {
+    const text = "word ".repeat(5_000);
+    const echo: AgentItem = { kind: "user", id: "desktop", at: 1_100, text: `${text.slice(0, 16_000)}\u2026` };
+    expect(mobileConversationTimeline([echo], [received(1_000, text)]).outgoing).toEqual([]);
+    const other: AgentItem = { ...echo, text: "w\u2026" };
+    expect(mobileConversationTimeline([other], [received(1_000, text)]).outgoing).toHaveLength(1);
+  });
+
+  test("keeps a queued prompt visible for as long as the turn runs", () => {
+    const message = received(1_000, "Next step");
+    const state = desktop({ now: late * 10, working: true, queued: ["Next step"] });
+    expect(settledMobileSends([], [message], state)).toEqual([]);
+    expect(mobileDeliveryNotice([message], state)?.text).toBe("Queued on desktop until the current turn ends.");
+    expect(settledMobileSends([], [message], { ...state, queued: [] })).toEqual(["local"]);
+  });
+
+  test("keeps the prompt without a stale notice while an older desktop is busy", () => {
+    const message = received(1_000, "Next step");
+    const state = desktop({ now: late, working: true, queued: undefined });
+    expect(settledMobileSends([], [message], state)).toEqual([]);
+    expect(mobileDeliveryNotice([message], state)).toBeNull();
+    expect(settledMobileSends([], [message], { ...state, working: false })).toEqual(["local"]);
+  });
+
+  test("waits for a live desktop and a relay receipt before giving up on an echo", () => {
+    expect(settledMobileSends([], [received(1_000, "Hello")], desktop({ now: late, online: false }))).toEqual([]);
+    expect(settledMobileSends([], [send("local", 1_000, "Hello")], desktop({ now: late }))).toEqual([]);
+  });
+});
+
+function desktop(state: Partial<MobileDesktopState> = {}): MobileDesktopState {
+  return { now: 1, online: true, working: false, queued: [], ...state };
+}
 
 function photo(id: string, dataUrl: string): AgentImageAttachment {
   return { id, name: `${id}.jpg`, mimeType: "image/jpeg", dataUrl, size: 3 };

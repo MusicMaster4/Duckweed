@@ -134,6 +134,11 @@ blocking navigation.
 Conversation history is read and decrypted off the UI thread, and sending uses
 a separate queue from background refreshes and delivery checks. Delivery states
 only advance after confirmation, even if network callbacks arrive out of order.
+A received prompt is finished once it appears in the desktop chat. Slash commands
+and prompts removed from the desktop queue never appear there, so the phone also
+finishes them two minutes after sending while the desktop is online. Prompts the
+desktop reports as queued stay visible until their turn. Finished sends are saved
+as delivered and do not return in a later chat.
 While a conversation is open, the companion checks the relay every three seconds
 and downloads pending updates directly, without waiting for an FCM wake-up.
 The desktop polls from native sync events so minimizing its window does not

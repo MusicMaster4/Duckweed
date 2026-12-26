@@ -13,7 +13,10 @@ import { subagentForCallId, subagentRosters } from "../lib/agents/subagents";
 import { emptyUsage, type AgentImageAttachment, type AgentItem, type AgentSessionState } from "../lib/agents/types";
 import { latestWorkflow } from "../lib/agentWorkflow";
 import type { MobileAgentExperience } from "../lib/mobileExperience";
-import { mobileConversationTimeline, mobileDeliveryNotice, type MobileOutgoingMessage } from "../lib/mobileConversation";
+import {
+  mobileConversationTimeline, mobileDeliveryNotice, RECEIVED_GRACE_MS, settledMobileSends,
+  type MobileDesktopState, type MobileOutgoingMessage,
+} from "../lib/mobileConversation";
 import { distanceFromBottom } from "../lib/agentScroll";
 import { animateWithoutFocus } from "../lib/animationActivity";
 import { nextMobilePinned } from "../lib/mobileScroll";
@@ -42,6 +45,8 @@ interface DuckweedBridge {
   onAgents?: (terminalKey: string, available: boolean) => void;
   /** The open map takes the space of the composer, and Back belongs to it. */
   onAgentMap?: (open: boolean) => void;
+  /** Sends that need no more tracking, as a JSON array of ids, so they never come back. */
+  onSettled?: (ids: string) => void;
 }
 
 declare global {
@@ -94,6 +99,7 @@ function Conversation() {
   const [visibleCount, setVisibleCount] = useState(INITIAL_WINDOW);
   const [pendingSide, setPendingSide] = useState<MobilePendingSide | null>(null);
   const [closedSide, setClosedSide] = useState<string | null>(null);
+  const [deliveryNow, setDeliveryNow] = useState(() => Date.now());
 
   const scroll = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -198,6 +204,7 @@ function Conversation() {
       const nextItems = mergeItems(base, value.experience.items ?? []);
       saveCache(terminalKey, nextEpoch, nextItems);
       setItems(nextItems);
+      setDeliveryNow(Date.now());
       setUpdate(value);
     };
     window.duckweedBridge?.onReady?.();
@@ -261,10 +268,34 @@ function Conversation() {
     }
   }, [items, focused, visibleCount, scheduleFollow]);
 
-  const { visibleItems, outgoing } = useMemo(
-    () => mobileConversationTimeline(items, update?.outgoing ?? [], update?.localImages ?? []),
-    [items, update?.outgoing, update?.localImages],
+  const desktop = useMemo<MobileDesktopState>(() => ({
+    now: deliveryNow,
+    online: online && !paused,
+    working: update?.experience.status === "working",
+    queued: update?.experience.queued,
+  }), [deliveryNow, online, paused, update?.experience.status, update?.experience.queued]);
+  const settled = useMemo(
+    () => settledMobileSends(items, update?.outgoing ?? [], desktop),
+    [items, update?.outgoing, desktop],
   );
+  const settledIds = settled.length > 0 ? JSON.stringify(settled) : "";
+  useEffect(() => { if (settledIds) window.duckweedBridge?.onSettled?.(settledIds); }, [settledIds]);
+  const { visibleItems, outgoing } = useMemo(
+    () => mobileConversationTimeline(
+      items,
+      (update?.outgoing ?? []).filter(message => !settled.includes(message.id)),
+      update?.localImages ?? [],
+    ),
+    [items, update?.outgoing, update?.localImages, settled],
+  );
+  // An idle desktop may send nothing else, so recheck when a receipt gets old.
+  useEffect(() => {
+    const waits = outgoing.filter(message => message.state === "received")
+      .map(message => message.at + RECEIVED_GRACE_MS - deliveryNow).filter(wait => wait > 0);
+    if (waits.length === 0) return;
+    const timer = window.setTimeout(() => setDeliveryNow(Date.now()), Math.min(...waits) + 50);
+    return () => window.clearTimeout(timer);
+  }, [outgoing, deliveryNow]);
   const plan = useMemo(() => latestWorkflow(items), [items]);
   const rosters = useMemo(() => subagentRosters(items), [items]);
   const terminalKey = update ? activeTerminalKeyRef.current : "";
@@ -349,7 +380,7 @@ function Conversation() {
   }, [update?.experience.sideConversation?.id]);
 
   if (!update) return <div className="mobile-loading" role="status">Opening</div>;
-  const deliveryNotice = mobileDeliveryNotice(outgoing);
+  const deliveryNotice = mobileDeliveryNotice(outgoing, desktop);
   const experience = update.experience;
   const session: AgentSessionState = {
     models: [], commands: [], pending: [], permission: null,

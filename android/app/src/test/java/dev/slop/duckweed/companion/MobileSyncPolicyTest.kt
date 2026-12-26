@@ -51,8 +51,20 @@ class MobileSyncPolicyTest {
         assertEquals("delivered", MobileSyncPolicy.nextDeliveryState("delivered", "received"))
         assertEquals("delivered", MobileSyncPolicy.nextDeliveryState("delivered", "failed"))
         assertEquals("received", MobileSyncPolicy.nextDeliveryState("received", "sent"))
+        assertEquals("delivered", MobileSyncPolicy.nextDeliveryState("received", "delivered"))
         assertEquals("sending", MobileSyncPolicy.nextDeliveryState("failed", "sending"))
         assertEquals("failed", MobileSyncPolicy.nextDeliveryState("sending", "failed"))
+    }
+
+    @Test
+    fun onlySendsWithoutAFailureCanSettle() {
+        val sent = CompletionRecord("id", 1_000, "You", "Project", "user", "/compact", null, deliveryState = "received")
+        assertTrue(MobileSyncPolicy.canSettle(sent))
+        assertTrue(MobileSyncPolicy.canSettle(sent.copy(deliveryState = "sent")))
+        assertFalse(MobileSyncPolicy.canSettle(sent.copy(deliveryState = "failed")))
+        assertFalse(MobileSyncPolicy.canSettle(sent.copy(rejectedByDesktop = true)))
+        assertFalse(MobileSyncPolicy.canSettle(sent.copy(kind = "completed")))
+        assertFalse(MobileSyncPolicy.canSettle(null))
     }
 
     @Test

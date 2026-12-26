@@ -11,6 +11,8 @@ export type MobileAgentExperience = Pick<AgentSessionState,
   focused: boolean;
   /** The open `/side` chat, so the phone can read and continue it. */
   sideConversation?: AgentSideConversation | null;
+  /** Start of each prompt still waiting for the current turn, for the open thread only. */
+  queued?: string[];
   conversationEpoch: string;
   totalItems?: number;
   startIndex?: number;
@@ -59,6 +61,8 @@ function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMed
   };
 }
 
+const QUEUED_PROMPTS = 20;
+const QUEUED_TEXT_BYTES = 240;
 const SIDE_TURNS = 8;
 const SIDE_BUDGET_BYTES = 32_000;
 
@@ -145,6 +149,9 @@ export function mobileAgentExperience(
     ...(focused && session.sideConversation
       ? { sideConversation: mobileSideConversation(session.sideConversation) }
       : {}),
+    ...(focused ? {
+      queued: session.pending.slice(-QUEUED_PROMPTS).map(prompt => truncateUtf8(prompt.text, QUEUED_TEXT_BYTES)),
+    } : {}),
     conversationEpoch: session.items[0]?.id ?? "empty",
     totalItems,
     startIndex: totalItems,

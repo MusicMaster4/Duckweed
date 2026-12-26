@@ -30,6 +30,14 @@ describe("mobile desktop experience", () => {
     const [sent] = mobileAgentExperience({ ...session, items: full }, true).items;
     expect(sent.kind === "user" && sent.images?.length).toBe(10);
   });
+  test("reports queued prompts for the open thread only", () => {
+    const pending = [{ id: "q1", text: "Next step", images: [] }, { id: "q2", text: "x".repeat(5_000), images: [] }];
+    const queued = mobileAgentExperience({ ...session, pending }, true).queued;
+    expect(queued?.[0]).toBe("Next step");
+    expect(utf8ByteLength(queued![1])).toBeLessThanOrEqual(240);
+    expect(mobileAgentExperience({ ...session }, true).queued).toEqual([]);
+    expect(mobileAgentExperience({ ...session, pending }).queued).toBeUndefined();
+  });
   test("bounds long UTF-8 transcripts without mutating the desktop", () => {
     const items = Array.from({ length: 90 }, (_, index) => ({ kind: "assistant" as const, id: `a${index}`, at: index, text: "??".repeat(12_000), streaming: index === 89 }));
     const focused = mobileAgentExperience({ ...session, items }, true);

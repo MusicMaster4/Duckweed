@@ -432,6 +432,7 @@ class MainActivity : AppCompatActivity() {
         conversationExperience = findViewById(R.id.conversation_experience)
         conversationExperience.onSideSubmit = ::sendSideMessage
         conversationExperience.onSideClose = { sendAgentControl("close_side", quiet = true) }
+        conversationExperience.onSendsSettled = ::settleSends
         conversationExperience.onAgentMapChanged = {
             if (conversationExperience.agentMapOpen) dismissKeyboard()
             refreshConversationAvailability()
@@ -4191,6 +4192,21 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else showNotice(error?.message ?: "Could not retry this message.", 5_000L)
                 refreshConversation()
+            }
+        }
+    }
+
+    /** Save finished sends, or they would wait for the desktop again on every open. */
+    private fun settleSends(ids: List<String>) {
+        if (isFinishing || isDestroyed) return
+        ids.forEach { outgoingMessages.remove(it) }
+        storageExecutor.execute {
+            MessageStore(this).use { store ->
+                ids.filter { MobileSyncPolicy.canSettle(store.message(it)) }
+                    .forEach { store.updateOutgoingState(it, "delivered") }
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && conversationDetail.visibility == View.VISIBLE) refreshConversation()
             }
         }
     }

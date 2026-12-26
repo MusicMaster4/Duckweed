@@ -15,6 +15,11 @@ object MobileSyncPolicy {
             progress.indexOf(current) > progress.indexOf(incoming)) current!! else incoming
     }
 
+    /** A refusal or failure that arrived meanwhile must stay visible for a retry. */
+    fun canSettle(message: CompletionRecord?): Boolean =
+        message?.kind == "user" && !message.rejectedByDesktop &&
+            (message.deliveryState == "sent" || message.deliveryState == "received")
+
     fun readBoundary(terminal: RemoteTerminal): Long? =
         terminal.readCompletionSeq ?: terminal.completionSeq.takeIf {
             terminal.unreadOnDesktop == false && it > 0L
