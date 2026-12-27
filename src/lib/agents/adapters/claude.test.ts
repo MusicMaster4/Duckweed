@@ -1496,6 +1496,138 @@ phase('Map')
     });
   });
 
+  describe("workflow agents", () => {
+    const phases = [
+      { type: "workflow_phase", index: 1, title: "Build" },
+      { type: "workflow_phase", index: 2, title: "Prove it" },
+    ];
+    const agent = (index: number, phaseIndex: number, state: string, extra = {}) => ({
+      type: "workflow_agent", index, phaseIndex, state, label: `agent ${index}`,
+      agentId: `a${index}`, model: "claude-opus-5-5", startedAt: 1, promptPreview: `Do part ${index}`, ...extra,
+    });
+    const progress = (...agents: unknown[]) => ({
+      type: "system", subtype: "task_progress", task_id: "task-123", tool_use_id: "workflow-1",
+      description: "Build: agent 1", summary: "Build the app", workflow_progress: [...phases, ...agents],
+    });
+    const notification = (status: string, extra = {}) => ({
+      type: "system", subtype: "task_notification", task_id: "task-123", tool_use_id: "workflow-1",
+      status, summary: `Dynamic workflow ${status}`, ...extra,
+    });
+    const launchResult = {
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "workflow-1",
+        content: "Workflow launched in background. Task ID: task-123" }] },
+    };
+    function start(h: ReturnType<typeof harness>) {
+      h.adapter.prompt({ text: "Build it", images: [] }, h.ctx);
+      h.feed({ type: "assistant", message: { content: [{
+        type: "tool_use", id: "workflow-1", name: "Workflow",
+        input: { script: "export const meta = {\n  name: 'build',\n  phases: [{ title: 'Build' }, { title: 'Prove it' }],\n}\n" },
+      }] } });
+      h.feed({ type: "system", subtype: "task_started", task_id: "task-123", tool_use_id: "workflow-1",
+        description: "Build the app", task_type: "local_workflow", workflow_name: "build" });
+    }
+    const fleet = (h: ReturnType<typeof harness>) => subagentsForTurn(h.state().items);
+    const steps = (h: ReturnType<typeof harness>) => {
+      const plan = h.state().items.find((item) => item.kind === "plan");
+      return plan?.kind === "plan" ? plan.steps.map((step) => step.status) : [];
+    };
+
+    test("shows each agent with its live activity and advances the phases", () => {
+      const h = harness();
+      start(h);
+      h.feed(launchResult);
+      h.feed(progress(agent(1, 1, "start"), agent(2, 1, "start", { startedAt: undefined })));
+      h.feed({ type: "result", subtype: "success", is_error: false });
+      expect(fleet(h)).toMatchObject([
+        { label: "agent 1", status: "running", activity: "Working", model: "claude-opus-5-5", prompt: "Do part 1" },
+        { label: "agent 2", status: "pending", activity: "Waiting to start" },
+      ]);
+      expect(steps(h)).toEqual(["running", "pending"]);
+
+      const second = progress(
+        agent(1, 1, "progress", { lastToolName: "Bash", lastToolSummary: "bun test" }),
+        agent(2, 1, "error", { error: "API Error: 400" }),
+      );
+      h.feed(second);
+      expect(fleet(h)).toMatchObject([
+        { status: "running", activity: "Bash: bun test" },
+        { status: "error", output: "API Error: 400" },
+      ]);
+      const before = h.events.length;
+      h.feed(second);
+      h.feed({ ...second, workflow_progress: undefined, workflow_agent_tool_calls: [{ index: 1, toolCalls: 9 }] });
+      expect(h.events).toHaveLength(before);
+
+      const built = agent(1, 1, "done", { resultPreview: '{"summary":"Built \\"it\\".\\nAll tests pass","files":["a' });
+      h.feed(progress(built, agent(2, 1, "error", { error: "API Error: 400" }), agent(3, 2, "start")));
+      expect(steps(h)).toEqual(["done", "running"]);
+      expect(fleet(h)[0]).toMatchObject({ status: "done", activity: 'Built "it".', output: 'Built "it".\nAll tests pass' });
+      expect(h.state().status).toBe("working");
+
+      h.feed(notification("completed", {
+        workflow_progress: [...phases, built, agent(3, 2, "done", { resultPreview: "Proved" })],
+      }));
+      expect(fleet(h).map((row) => row.status)).toEqual(["done", "error", "done"]);
+      expect(fleet(h)[2].output).toBe("Proved");
+      expect(steps(h)).toEqual(["done", "done"]);
+    });
+
+    test("stops the agents with their workflow and ignores late progress", () => {
+      const h = harness();
+      start(h);
+      h.feed(launchResult);
+      h.feed(progress(agent(1, 1, "start")));
+      h.feed(notification("killed"));
+      h.feed(progress(agent(1, 1, "progress")));
+      expect(fleet(h)).toMatchObject([{ status: "error", activity: "Delegated work stopped" }]);
+    });
+
+    test("a workflow that ends before its launch result stays ended", () => {
+      const h = harness();
+      start(h);
+      h.feed(progress(agent(1, 1, "start")));
+      h.feed(notification("completed"));
+      h.feed(launchResult);
+      h.feed({ type: "result", subtype: "success", is_error: false });
+      expect(fleet(h)).toMatchObject([{ status: "done" }]);
+      expect(h.state().status).toBe("idle");
+    });
+
+    test("brings the agents back when only the parent turn failed", () => {
+      const h = harness();
+      start(h);
+      h.feed(launchResult);
+      h.feed(progress(agent(1, 1, "start")));
+      h.feed({ type: "result", subtype: "error", is_error: true, result: "API Error: 529" });
+      expect(fleet(h)[0].status).toBe("error");
+      h.feed(progress(agent(1, 1, "progress", { lastToolName: "Read" })));
+      expect(fleet(h)).toMatchObject([{ status: "running", activity: "Using Read" }]);
+      expect(h.state().runtimeTasks).toMatchObject([{ kind: "workflow", status: "running" }]);
+    });
+
+    test("keeps running agents after reattaching to the same process", () => {
+      const before = harness();
+      start(before);
+      before.feed(launchResult);
+      before.feed(progress(agent(1, 1, "start")));
+      const items = before.state().items;
+
+      const attached = harness();
+      expect(attached.adapter.restore?.(before.adapter.checkpoint?.())).toBe(true);
+      attached.adapter.reattached?.(attached.ctx, items);
+      expect(attached.events.filter((event) => event.type === "tool")).toEqual([]);
+      attached.adapter.dispose?.();
+
+      const relaunched = harness();
+      relaunched.adapter.reattached?.(relaunched.ctx, items);
+      expect(relaunched.events).toContainEqual(expect.objectContaining({
+        type: "tool", callId: "workflow-1:agent-1", status: "error",
+      }));
+      relaunched.adapter.dispose?.();
+    });
+  });
+
   test("settles a background Workflow after its automatic final response", () => {
     const h = harness();
     h.feed({ type: "stream_event", event: { type: "message_start" } });

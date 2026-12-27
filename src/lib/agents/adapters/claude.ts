@@ -122,6 +122,18 @@ interface TrackedWorkflow {
   summary: string;
   phases: string[];
   status: "launching" | "running" | "completed" | "failed" | "stopped";
+  /** Claude itself reported the end, so later frames are only stragglers. */
+  ended?: boolean;
+  /** Agents the script started, by the call id of their transcript row. */
+  agents?: Record<string, WorkflowAgent>;
+}
+
+interface WorkflowAgent {
+  /** 1-based position in `phases`, or 0 when the script named no phase. */
+  phase: number;
+  status: ToolStatus;
+  /** What the row last showed. Every snapshot repeats all agents. */
+  shown: string;
 }
 
 type GoalToolAction = "create" | "get" | "update";
@@ -309,15 +321,81 @@ function workflowSteps(
   status: "running" | "completed",
 ): AgentPlanStep[] {
   const phases = workflow.phases.length ? workflow.phases : [workflow.summary || workflow.name];
-  return phases.map((text, index) => ({
-    text,
-    status:
-      status === "completed"
-        ? ("done" as const)
-        : index === 0
-          ? ("running" as const)
-          : ("pending" as const),
-  }));
+  const agents = Object.values(workflow.agents ?? {});
+  // Scripts only create a phase's agents on reaching it. Phases can overlap,
+  // so an earlier one with a working agent is still running.
+  const current = agents.reduce((latest, agent) => Math.max(latest, agent.phase), 1);
+  return phases.map((text, index) => {
+    const phase = index + 1;
+    const active = agents.some((agent) =>
+      agent.phase === phase && (agent.status === "running" || agent.status === "pending"));
+    return {
+      text,
+      status:
+        status === "completed" || (phase < current && !active)
+          ? ("done" as const)
+          : phase <= current
+            ? ("running" as const)
+            : ("pending" as const),
+    };
+  });
+}
+
+/**
+ * A readable version of an agent's result preview. Agents with a schema return
+ * JSON that Claude cuts short, so take the first text field without parsing it.
+ */
+function workflowResultText(preview: string): string {
+  const field = /^\s*\{\s*"[^"]+"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(preview)?.[1];
+  const text = field ? asString(parseJson(`{"text":"${field}"}`)?.text) : null;
+  return text?.trim() ? text : preview;
+}
+
+function workflowAgentRow(entry: Record<string, unknown>): {
+  status: ToolStatus;
+  output: string;
+  subagent: SubagentMeta;
+} {
+  const state = asString(entry.state)?.toLowerCase() ?? "";
+  const status: ToolStatus =
+    state === "done" || state === "completed"
+      ? "done"
+      : /^(?:error|failed|stopped|killed|cancell?ed|skipped)$/.test(state)
+        ? "error"
+        : typeof entry.startedAt === "number"
+          ? "running"
+          : "pending";
+  const output =
+    status === "done"
+      ? workflowResultText(asString(entry.resultPreview) ?? "")
+      : status === "error"
+        ? asString(entry.error) ?? ""
+        : "";
+  const lastTool = asString(entry.lastToolName);
+  const lastToolSummary = asString(entry.lastToolSummary);
+  const activity =
+    status === "pending"
+      ? "Waiting to start"
+      : status === "running"
+        ? lastTool
+          ? oneLine(lastToolSummary ? `${lastTool}: ${lastToolSummary}` : `Using ${lastTool}`)
+          : "Working"
+        : oneLine(output.split(/\r?\n/).find((line) => line.trim()) ?? "") ||
+          (status === "done" ? "Delegated work completed" : "Delegated work failed");
+  const role = asString(entry.agentType);
+  const model = asString(entry.model);
+  const prompt = asString(entry.promptPreview);
+  return {
+    status,
+    output,
+    subagent: {
+      label: asString(entry.label)?.trim() || `Agent ${entry.index}`,
+      activity,
+      ...(role ? { role } : {}),
+      ...(model ? { model } : {}),
+      ...(prompt ? { prompt } : {}),
+    },
+  };
 }
 
 function workflowLaunch(
@@ -665,6 +743,87 @@ export function createClaudeAdapter(): AgentAdapter {
       );
   }
 
+  /**
+   * Mirror a Workflow's agents as delegated work.
+   *
+   * They run inside the script and never appear as Agent calls or nested
+   * messages. These snapshots, sent about every ten seconds and whenever an
+   * agent starts or ends, are the only live record of them.
+   */
+  function trackWorkflowAgents(
+    workflow: TrackedWorkflow,
+    progress: unknown,
+    ctx: AdapterContext,
+  ): void {
+    if (workflow.ended) return;
+    const entries = asArray(progress)
+      .map(asRecord)
+      .filter((entry): entry is Record<string, unknown> => entry !== null);
+    if (!entries.length) return;
+    const stepsBefore = JSON.stringify(workflowSteps(workflow, "running"));
+    const phases = entries
+      .filter((entry) => entry.type === "workflow_phase")
+      .map((entry) => asString(entry.title)?.trim() ?? "");
+    if (phases.length && phases.every(Boolean)) workflow.phases = phases;
+
+    const agents = (workflow.agents ??= {});
+    let active = false;
+    for (const entry of entries) {
+      if (entry.type !== "workflow_agent" || typeof entry.index !== "number") continue;
+      const callId = `${workflow.callId}:agent-${entry.index}`;
+      const row = workflowAgentRow(entry);
+      if (row.status === "running" || row.status === "pending") active = true;
+      const shown = JSON.stringify(row);
+      const known = agents[callId];
+      agents[callId] = {
+        phase: typeof entry.phaseIndex === "number" ? entry.phaseIndex : 0,
+        status: row.status,
+        shown,
+      };
+      if (known?.shown === shown) continue;
+      ctx.emit({
+        type: "tool",
+        callId,
+        ...(known ? {} : { name: "Agent", tool: "task" as const }),
+        title: row.subagent.label,
+        ...row,
+      });
+    }
+
+    // A failed or interrupted parent turn does not always end its workflow.
+    if (active && workflow.status !== "running") {
+      workflow.status = "running";
+      emitRuntimeTasks(ctx);
+      ctx.emit({ type: "tool", callId: workflow.callId, status: "running" });
+    }
+    const steps = workflowSteps(workflow, "running");
+    if (latestWorkflowCallId === workflow.callId && JSON.stringify(steps) !== stepsBefore) {
+      ctx.emit({ type: "plan", planType: "workflow", steps });
+    }
+  }
+
+  /** The workflow is over, so no agent of it can still be working. */
+  function settleWorkflowAgents(workflow: TrackedWorkflow, ctx: AdapterContext): void {
+    const completed = workflow.status === "completed";
+    for (const [callId, agent] of Object.entries(workflow.agents ?? {})) {
+      if (agent.status !== "running" && agent.status !== "pending") continue;
+      agent.status = completed ? "done" : "error";
+      agent.shown = "";
+      ctx.emit({
+        type: "tool",
+        callId,
+        status: agent.status,
+        subagent: { activity: completed ? "Delegated work completed" : "Delegated work stopped" },
+      });
+    }
+  }
+
+  /** A row whose workflow this process still tracks as running. */
+  function isLiveWorkflowAgent(callId: string): boolean {
+    return [...workflowsByCallId.values()].some((workflow) =>
+      workflow.status === "running" && workflow.agents?.[callId] !== undefined);
+  }
+
   function settleRunningWork(
     ctx: AdapterContext,
     outcome: "done" | "error",
@@ -687,6 +846,7 @@ export function createClaudeAdapter(): AgentAdapter {
         workflow.status = "stopped";
         workflowChanged = true;
         ctx.emit({ type: "tool", callId, status: "error" });
+        settleWorkflowAgents(workflow, ctx);
       }
       if (workflowChanged) emitRuntimeTasks(ctx);
     }
@@ -1659,6 +1819,8 @@ export function createClaudeAdapter(): AgentAdapter {
         if (cwd) ctx.emit({ type: "tool", callId, subagent: { cwd } });
       }
       if (workflow && launch && !failed) {
+        // A very short workflow can end before its launch result arrives.
+        if (workflow.ended) continue;
         workflow.taskId = launch.taskId;
         if (launch.name) workflow.name = launch.name;
         if (launch.summary) workflow.summary = launch.summary;
@@ -1726,8 +1888,10 @@ export function createClaudeAdapter(): AgentAdapter {
             : undefined;
           if (stoppedWorkflowCallId && stoppedWorkflow) {
             stoppedWorkflow.status = "stopped";
+            stoppedWorkflow.ended = true;
             emitRuntimeTasks(ctx);
             ctx.emit({ type: "tool", callId: stoppedWorkflowCallId, status: "error" });
+            settleWorkflowAgents(stoppedWorkflow, ctx);
           }
         }
       }
@@ -1855,7 +2019,9 @@ export function createClaudeAdapter(): AgentAdapter {
     if (!workflow) return;
     const completed = notification.status === "completed";
     workflow.status = notification.status;
+    workflow.ended = true;
     emitRuntimeTasks(ctx);
+    settleWorkflowAgents(workflow, ctx);
     ctx.emit({
       type: "tool",
       callId,
@@ -1896,6 +2062,18 @@ export function createClaudeAdapter(): AgentAdapter {
     ) {
       const taskId = asString(frame.task_id);
       const toolUseId = asString(frame.tool_use_id);
+      // Progress can precede the launch result that names the task.
+      const workflow = workflowsByCallId.get(
+        (taskId ? workflowCallByTaskId.get(taskId) : undefined) ?? toolUseId ?? "",
+      );
+      if (workflow) {
+        if (taskId && !workflow.taskId) {
+          workflow.taskId = taskId;
+          workflowCallByTaskId.set(taskId, workflow.callId);
+        }
+        // The notification carries the last snapshot, with the final results.
+        trackWorkflowAgents(workflow, frame.workflow_progress, ctx);
+      }
       if (taskId && subtype === "task_notification") {
         const status = terminalTaskStatus(frame.status);
         if (status) {
@@ -2703,6 +2881,7 @@ export function createClaudeAdapter(): AgentAdapter {
         if (item.kind !== "tool" || item.tool !== "task") continue;
         if (item.status !== "running" && item.status !== "pending") continue;
         if (backgroundAgents.get(item.callId) === "running" || openSyncTools.has(item.callId)) continue;
+        if (isLiveWorkflowAgent(item.callId)) continue;
         ctx.emit({
           type: "tool",
           callId: item.callId,
