@@ -93,7 +93,10 @@ For a plain shell, right-click a project and choose **Open terminal**, use
 beside **Open folder** opens Duckweed's own reusable `experiments` folder in
 the app data directory.
 
-Unavailable folders turn gray and keep their place. Right-click or press
+Deleted or unavailable folders turn gray and keep their place for a day. After
+that they leave the list, but Duckweed keeps their name and description, so a
+search still finds them and marks deleted folders. A folder that comes back returns to the
+list. Right-click or press
 `Shift+F10` on a folder to open the [project preview](docs/images/duckweed-project-preview.png).
 It shows a description, file counts, open threads, local agent history
 and token ranking. Counts depend on available local records. Antigravity reports conversations without token totals.

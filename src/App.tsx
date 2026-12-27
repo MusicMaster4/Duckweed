@@ -665,25 +665,20 @@ export default function App() {
   // Recency changes without a tabs update, so navigation reads it on demand.
   const recentTabs = useCallback(() => navigationOrder(tabsRef.current, projectPins, tabActivity), [projectPins]);
   // Include pinned and restored folders from older workspaces, too.
-  const projectPaths = useMemo(() => uniqueProjectPaths(
+  const knownProjectPaths = useMemo(() => uniqueProjectPaths(
     [...projectPins, ...recents, ...openPaths],
   ), [projectPins, recents, openPaths]);
   const appearance = useProjectAppearance(tabs);
-  // Forget folders that stayed missing for a week. A folder with an open
-  // thread stays until that thread closes.
-  const forgetMissingProjects = useCallback((paths: string[]) => {
-    const gone = new Set(paths.map(projectKey).filter(key => !openKeys.has(key)));
-    if (!gone.size) return;
-    const keep = (list: string[]) => list.some(item => gone.has(projectKey(item)))
-      ? list.filter(item => !gone.has(projectKey(item))) : list;
-    setRecents(keep);
-    setProjectPins(keep);
-  }, [openKeys]);
-  const { catalog, settings: projectSettings, check: checkProjects } = useProjectCatalog(
-    projectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
-    forgetMissingProjects,
+  // Folders gone for a day leave every list, but recents and pins keep them so
+  // project search can still find them and they return if the folder does.
+  const { catalog, listed: projectPaths, settings: projectSettings, check: checkProjects } = useProjectCatalog(
+    knownProjectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
   );
-  const [colors, changeColor] = useProjectColors(tabs, projectPaths);
+  const listedRecents = useMemo(() => {
+    const listed = new Set(projectPaths.map(projectKey));
+    return recents.filter(path => listed.has(projectKey(path)));
+  }, [recents, projectPaths]);
+  const [colors, changeColor] = useProjectColors(tabs, knownProjectPaths);
   const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);
   const projectColor = project ? colors[projectKey(project.path)] : undefined;
   // The relay subscriptions follow terminal lifetimes, not every edit to a project.
@@ -2523,7 +2518,7 @@ export default function App() {
     const cwd = sourceAgent ? sourceAgent.cwd : inheritCwd();
     const launch = kind === "agent" && sourceId ? agentSessions.freshLaunch(sourceId) : null;
     if (!cwd || (!source.project && !sourceAgent && homeRef.current)) {
-      const path = lastProject.current ?? recents[0];
+      const path = lastProject.current ?? listedRecents[0];
       if (path) bus.emit("thread:open", { mode: "new", path });
       else showProjects();
       return;
@@ -2543,7 +2538,7 @@ export default function App() {
     }
     setTabs(prev => [...prev, next]);
     showThread(next.id);
-  }, [currentTab, createTerm, inheritCwd, spawnFor, showProjects, showThread, recents]);
+  }, [currentTab, createTerm, inheritCwd, spawnFor, showProjects, showThread, listedRecents]);
   const removeThreads = useCallback((closing: Tab[], wholeProject: boolean) => {
     const latest = tabsRef.current;
     const ids = new Set(closing.map(tab => tab.id));
@@ -4181,7 +4176,7 @@ export default function App() {
       }
     }
 
-    for (const path of recents) {
+    for (const path of listedRecents) {
       actions.push({
         id: `recent.${path}`,
         group: "Recent",
@@ -4220,7 +4215,7 @@ export default function App() {
     inputMode,
     openSibling,
     openProject,
-    recents,
+    listedRecents,
     shells,
     tabs,
     orderedTabs,
@@ -4529,7 +4524,7 @@ export default function App() {
             (!booted ? (
               <div className="booting">starting shell…</div>
             ) : home ? (
-              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors}
+              <ProjectHome catalog={catalog} projects={projects} paths={knownProjectPaths} colors={colors}
                 onOpen={openSelectedProject} onOpenTerminal={path => openDirect({ path, agent: null })}
                 agentLabel={projectLaunch ? agentPresentation(projectLaunch.agent, projectLaunch.program).label : undefined}
                 onBrowse={() => void openProject({ newTab: true }).catch(reportOpenError)}
@@ -4539,7 +4534,7 @@ export default function App() {
                 spawn={spawnFor(activeNode.term)} highlight={highlight}
                 completionFlash={completionHighlights ? completionFlashes.get(activeNode.term) ?? null : null}
                 unread={unreadTermIds.has(activeNode.term)}
-                project={displayProject} recents={recents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
+                project={displayProject} recents={listedRecents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
                 onNewThread={() => openSibling("agent")}
                 onReview={() => reviewTerm(activeNode.term)}
                 agentTargets={agentTargets} onAgentTargetHover={setHighlightedAgentTermId}

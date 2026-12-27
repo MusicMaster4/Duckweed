@@ -11,6 +11,8 @@ export interface ProjectEntry extends ProjectSearchEntry {
   attemptedAt?: number;
   /** First scan that found the folder gone. Cleared once it reappears. */
   missingSince?: number;
+  /** Gone long enough to leave the project list. Derived, never persisted. */
+  archived?: boolean;
   agent?: string;
   model?: string;
   fileCount?: number;
@@ -19,11 +21,23 @@ export interface ProjectEntry extends ProjectSearchEntry {
   embeddingVersion?: string;
 }
 
-/** A folder greyed out for this long leaves the project list. */
-export const MISSING_PROJECT_TTL = 7 * 24 * 60 * 60 * 1000;
+/** A folder greyed out for this long only shows up in search. */
+export const MISSING_PROJECT_TTL = 24 * 60 * 60 * 1000;
 
 export function projectExpired(entry: ProjectEntry | undefined, now = Date.now()) {
   return !!entry?.missingSince && entry.status !== "available" && now - entry.missingSince >= MISSING_PROJECT_TTL;
+}
+
+/** Split off folders that only search should show. An open thread keeps its folder listed. */
+export function splitArchived(paths: readonly string[], entries: ReadonlyMap<string, ProjectEntry>,
+  open?: Pick<ReadonlyMap<string, unknown>, "has">) {
+  const listed: string[] = [];
+  const archived: string[] = [];
+  for (const path of paths) {
+    const key = projectKey(path);
+    (entries.get(key)?.archived && !open?.has(key) ? archived : listed).push(path);
+  }
+  return { listed, archived };
 }
 
 export interface ProjectCatalog {
@@ -81,7 +95,7 @@ export async function loadEntries(): Promise<Map<string, ProjectEntry>> {
   });
 }
 
-export async function saveEntry(key: string, { status: _status, ...entry }: ProjectEntry) {
+export async function saveEntry(key: string, { status: _status, archived: _archived, ...entry }: ProjectEntry) {
   const db = await openDatabase();
   const transaction = db.transaction("projects", "readwrite");
   transaction.objectStore("projects").put({ key, entry });

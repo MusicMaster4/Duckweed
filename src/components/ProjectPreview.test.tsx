@@ -52,6 +52,7 @@ test("a missing folder stays searchable and openable without revealing its descr
   const html = projectHome([path]);
   expect(html).toContain("project-tile is-unavailable");
   expect(html).toContain("Folder not found.");
+  expect(html).toContain("Deleted</span>");
   expect(html).toContain("Open a terminal in " + path);
   expect(html).toContain("Unpin project lake");
   expect(html).toContain("Close project lake");
