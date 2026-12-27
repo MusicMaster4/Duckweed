@@ -634,7 +634,7 @@ describe("codex adapter", () => {
     h.feed({ id: reload.id, result: {} });
     await Promise.resolve(); await Promise.resolve();
     const calls = h.sent.filter((message) =>
-      ["skills/list", "app/list", "plugin/list", "hooks/list", "mcpServerStatus/list"].includes(
+      ["skills/list", "app/list", "plugin/installed", "hooks/list", "mcpServerStatus/list"].includes(
         String(message.method),
       ),
     );
@@ -679,7 +679,7 @@ describe("codex adapter", () => {
                 ],
                 nextCursor: null,
               }
-            : call.method === "plugin/list"
+            : call.method === "plugin/installed"
               ? { marketplaces: [] }
               : { data: [] };
       h.feed({ jsonrpc: "2.0", id: call.id, result });
@@ -687,7 +687,9 @@ describe("codex adapter", () => {
 
     expect(calls.find(call => call.method === "skills/list")?.params).toMatchObject({ forceReload: true });
     expect(calls.find(call => call.method === "app/list")?.params).toMatchObject({ forceRefetch: true, threadId: "thread_1" });
-    expect(calls.find(call => call.method === "plugin/list")?.params).toMatchObject({ forceRefetch: true });
+    expect(calls.find(call => call.method === "plugin/installed")?.params).toEqual({ cwds: [h.ctx.cwd] });
+    // The full catalog is large enough to end the service connection.
+    expect(h.sent.some(message => message.method === "plugin/list")).toBe(false);
     const extensions = await refresh;
     expect(extensions).toEqual([
       expect.objectContaining({
@@ -740,7 +742,7 @@ describe("codex adapter", () => {
     const reload = h.sent.find(message => message.method === "config/mcpServer/reload")!;
     h.feed({ id: reload.id, error: { code: -32601, message: "Method not found" } });
     await Promise.resolve(); await Promise.resolve();
-    for (const call of h.sent.filter(message => ["skills/list", "app/list", "plugin/list", "hooks/list", "mcpServerStatus/list"].includes(String(message.method)))) {
+    for (const call of h.sent.filter(message => ["skills/list", "app/list", "plugin/installed", "hooks/list", "mcpServerStatus/list"].includes(String(message.method)))) {
       h.feed({ id: call.id, result: call.method === "mcpServerStatus/list" ? { data: [
         { name: "connected", runtimeStatus: "connected" },
         { name: "starting", runtimeStatus: "starting" },

@@ -31,8 +31,8 @@ const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Cap on one WebSocket message from the shared Codex service. A message over
 /// it is a protocol error that ends the whole connection, so it must sit well
-/// above any legitimate response: `plugin/list` alone returns the full remote
-/// catalog, already over 11 MB. Messages over `MAX_LINE_BYTES` are still kept
+/// above any legitimate response. Do not request `plugin/list`: it returns the
+/// full remote catalog, which has outgrown this cap. Messages over `MAX_LINE_BYTES` are still kept
 /// out of the webview; this only decides whether the session survives them.
 const MAX_CODEX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 

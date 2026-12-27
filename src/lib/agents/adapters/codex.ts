@@ -1940,7 +1940,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     const calls: [AgentExtension["kind"], Promise<Record<string, unknown>>][] = [
       ["skill", request(ctx, "skills/list", { cwds: [ctx.cwd], forceReload: force })],
       ["app", request(ctx, "app/list", { forceRefetch: force, threadId })],
-      ["plugin", request(ctx, "plugin/list", { cwds: [ctx.cwd], forceRefetch: force })],
+      // Never `plugin/list`: it returns the whole remote marketplace, over
+      // 256 MB in one message, which ends the shared service connection.
+      ["plugin", request(ctx, "plugin/installed", { cwds: [ctx.cwd] })],
       ["hook", request(ctx, "hooks/list", { cwds: [ctx.cwd] })],
       ["mcp", request(ctx, "mcpServerStatus/list", { threadId })],
     ];
