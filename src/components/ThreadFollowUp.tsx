@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { FOLLOW_UPS, type Thread } from "../lib/threads";
-import { REPEAT_MINUTES, type TimedSend } from "../lib/scheduledSend";
+import { REPEAT_MINUTES, validRepeatCount, type TimedSend } from "../lib/scheduledSend";
 import { AgentProviderIcon } from "./agent/AgentProviderIcon";
+import { RepeatFields, repeatCount, repeatSettings } from "./RepeatFields";
 import { ThreadIcon } from "./ThreadIcon";
 import { useBackdropDismiss } from "../lib/dialogBackdrop";
 
@@ -25,8 +26,7 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
   const [selected, setSelected] = useState(() => new Set(targets.filter(t => t.term === active).map(t => t.term)));
   const [message, setMessage] = useState("");
   const [delay, setDelay] = useState(0);
-  const [minutes, setMinutes] = useState(0);
-  const [count, setCount] = useState(3);
+  const [settings, setSettings] = useState(repeatSettings);
   const [error, setError] = useState("");
   const backdrop = useBackdropDismiss(onClose);
   useEffect(() => {
@@ -35,8 +35,8 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
     el.querySelector("textarea")?.focus();
     return () => el.close();
   }, []);
-  const remaining = minutes ? count : 1;
-  const valid = message.trim() && selected.size > 0 && Number.isInteger(remaining) && remaining >= 1 && remaining <= 24;
+  const remaining = repeatCount(settings);
+  const valid = message.trim() && selected.size > 0 && validRepeatCount(remaining);
   function submit() {
     if (!valid) return;
     const at = Date.now() + (delay ? delay * 60_000 : 1000);
@@ -44,7 +44,7 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
     for (const { term, sessionId, agent } of targets) {
       if (!selected.has(term)) continue;
       if (!sessionId || !agent || !schedule(term, {
-        at, text: message.trim(), repeat: { minutes: minutes || 60, remaining, agent, sessionId },
+        at, text: message.trim(), repeat: { minutes: settings.minutes || 60, remaining, agent, sessionId },
       })) failed.add(term);
     }
     if (failed.size === 0) { onClose(); return; }
@@ -87,15 +87,7 @@ export function ThreadFollowUp({ threads, projectName, active, schedule, onClose
               {REPEAT_MINUTES.map(n => <option value={n} key={n}>In {n < 60 ? n + " min" : n / 60 + " h"}</option>)}
             </select>
           </label>
-          <label>Repeat
-            <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
-              <option value={0}>Once</option>
-              {REPEAT_MINUTES.map(n => <option value={n} key={n}>Every {n < 60 ? n + " min" : n / 60 + " h"}</option>)}
-            </select>
-          </label>
-          {!!minutes && <label>Sends per thread
-            <input type="number" min={1} max={24} value={count || ""} onChange={e => setCount(Number(e.target.value))} />
-          </label>}
+          <RepeatFields label="Sends per thread" value={settings} onChange={setSettings} />
         </div>
         <p>Each thread waits until idle. Drafts stay in place. Keep Duckweed open.</p>
         {error && <div role="alert">{error}</div>}

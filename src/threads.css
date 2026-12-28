@@ -456,9 +456,12 @@
 .thread-history small, .thread-history time { color: var(--text-faint); font-size: 11px; }
 .thread-history small { display: block; margin-top: 3px; }
 .thread-fields [role=alert] { color: var(--rose); }
-.thread-repeat { display: flex; gap: 9px; }
+.thread-repeat { display: flex; flex-wrap: wrap; gap: 9px; }
 .thread-repeat label { display: grid; gap: 5px; flex: 1; min-width: 0; }
 .thread-repeat select { font-size: 12px; padding: 6px; }
+.thread-repeat .repeat-unlimited { display: flex; flex: 0 0 100%; align-items: center; gap: 7px; cursor: pointer; }
+.repeat-unlimited input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.repeat-unlimited input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pane-tools-menu { overflow-y: auto; }
 
 @media (max-width: 980px) {

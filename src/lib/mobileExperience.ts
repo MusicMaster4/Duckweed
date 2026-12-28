@@ -33,7 +33,7 @@ function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAt
 }
 
 function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMedia = false): AgentItem {
-  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: imageMetadata(item.images) };
+  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget), "always"), images: imageMetadata(item.images) };
   if (item.kind === "assistant" || item.kind === "thinking") return { ...item, text: truncateUtf8(item.text, textBudget) };
   if (item.kind !== "tool") return { ...item };
   const outputBudget = compactMedia ? Math.min(512, textBudget) : Math.min(4_000, textBudget);
@@ -150,7 +150,7 @@ export function mobileAgentExperience(
       ? { sideConversation: mobileSideConversation(session.sideConversation) }
       : {}),
     ...(focused ? {
-      queued: session.pending.slice(-QUEUED_PROMPTS).map(prompt => truncateUtf8(prompt.text, QUEUED_TEXT_BYTES)),
+      queued: session.pending.slice(-QUEUED_PROMPTS).map(prompt => truncateUtf8(prompt.text, QUEUED_TEXT_BYTES, "always")),
     } : {}),
     conversationEpoch: session.items[0]?.id ?? "empty",
     totalItems,

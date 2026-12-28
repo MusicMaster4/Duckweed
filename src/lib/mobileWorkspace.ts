@@ -73,17 +73,22 @@ function codePointBytes(value: string, index: number): number {
 }
 
 /** Truncate at a UTF-8 boundary without splitting a surrogate pair. */
-export function truncateUtf8(value: string, maxBytes: number): string {
+export function truncateUtf8(value: string, maxBytes: number, ellipsis: "if-fits" | "always" = "if-fits"): string {
   if (maxBytes <= 0) return "";
   let end = 0;
+  let markedEnd = 0;
   let bytes = 0;
   while (end < value.length) {
     const width = codePointBytes(value, end);
     if (bytes + width > maxBytes) break;
     bytes += width;
     end += width === 4 ? 2 : 1;
+    // Keep the last boundary with room for the marker, but never shorten a complete value.
+    if (bytes + 3 <= maxBytes) markedEnd = end;
   }
   if (end === value.length) return value;
+  const reserveMarker = ellipsis === "always" && maxBytes >= 3;
+  if (reserveMarker) end = markedEnd;
 
   // Keep the same boundary behavior for a dangling high surrogate.
   while (end > 0) {
@@ -93,7 +98,7 @@ export function truncateUtf8(value: string, maxBytes: number): string {
     bytes -= 3;
   }
   const prefix = value.slice(0, end);
-  return bytes + 3 <= maxBytes ? `${prefix}\u2026` : prefix;
+  return reserveMarker || bytes + 3 <= maxBytes ? `${prefix}\u2026` : prefix;
 }
 
 /** Keep the newest terminal screen/scrollback without cutting UTF-8 text. */

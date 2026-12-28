@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mobileAgentExperience, mobileExperienceOlderItems, mobileSideConversation } from "./mobileExperience";
 import { fitMobileWorkspaceSnapshot, MOBILE_WORKSPACE_SNAPSHOT_BUDGET_BYTES, utf8ByteLength } from "./mobileWorkspace";
+import { mobileDeliveryNotice, RECEIVED_GRACE_MS, settledMobileSends } from "./mobileConversation";
 import { emptyUsage, type AgentSessionState } from "./agents/types";
 import type { MobileWorkspaceSnapshot } from "./ipc";
 
@@ -37,6 +38,29 @@ describe("mobile desktop experience", () => {
     expect(utf8ByteLength(queued![1])).toBeLessThanOrEqual(240);
     expect(mobileAgentExperience({ ...session }, true).queued).toEqual([]);
     expect(mobileAgentExperience({ ...session, pending }).queued).toBeUndefined();
+  });
+  test("keeps long prompts queued past the grace period until the desktop echoes them", () => {
+    for (const text of ["a".repeat(241), "a".repeat(236) + "\ud83e\udd86".repeat(100), "word ".repeat(5_000)]) {
+      const pending = [{ id: "q", text, images: [] }];
+      const { queued } = mobileAgentExperience({ ...session, pending }, true);
+      expect(queued![0]).toEndWith("\u2026");
+      expect(utf8ByteLength(queued![0])).toBeLessThanOrEqual(240);
+      const message = { id: "local", at: 1, state: "received", text };
+      const desktop = { now: RECEIVED_GRACE_MS + 2, online: true, working: true, queued };
+      expect(settledMobileSends([], [message], desktop)).toEqual([]);
+      expect(mobileDeliveryNotice([message], desktop)?.text).toContain("Queued on desktop");
+      const { items } = mobileAgentExperience({ ...session, items: [{ kind: "user", id: "echo", at: 2, text }] }, true);
+      expect(settledMobileSends(items, [message], desktop)).toEqual(["local"]);
+    }
+  });
+  test("leaves a complete 240-byte queue entry intact and distinct from longer prompts", () => {
+    const text = "a".repeat(240);
+    const pending = [{ id: "q", text, images: [] }];
+    const { queued } = mobileAgentExperience({ ...session, pending }, true);
+    expect(queued).toEqual([text]);
+    const message = { id: "local", at: 1, state: "received", text: text + "b" };
+    const desktop = { now: RECEIVED_GRACE_MS + 2, online: true, working: true, queued };
+    expect(settledMobileSends([], [message], desktop)).toEqual(["local"]);
   });
   test("bounds long UTF-8 transcripts without mutating the desktop", () => {
     const items = Array.from({ length: 90 }, (_, index) => ({ kind: "assistant" as const, id: `a${index}`, at: index, text: "??".repeat(12_000), streaming: index === 89 }));

@@ -160,7 +160,8 @@ to start from the current commit on a fresh
 in the original checkout. Closing a thread keeps its worktree on disk.
 
 **Follow up** schedules a message for one or more established agent threads.
-Choose when to start and optionally repeat up to 24 times per thread. Delivery
+Choose when to start and how often to repeat. Enter a total number of sends
+per thread or select **Repeat until canceled**. Delivery
 waits for each conversation to become idle. Missed intervals do not cause a
 burst after sleep. Keep Duckweed open and use **Scheduled** to inspect or
 cancel pending messages. To keep the computer awake until the queue clears,

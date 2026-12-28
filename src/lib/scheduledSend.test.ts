@@ -73,9 +73,22 @@ describe("recurring agent messages", () => {
       matchesRepeatDestination(entry, null) ? true : "paused").get("p")).toEqual([send]);
   });
 
-  test("rejects unbounded, empty and malformed schedules", () => {
+  test("counts down large totals and keeps unlimited sends on the same interval", () => {
+    for (const remaining of [25, 9_999, 10_000, Number.MAX_SAFE_INTEGER, "unlimited"] as const) {
+      const entry = { ...send, repeat: { ...repeat, remaining } };
+      expect(validRepeat(entry)).toBeTrue();
+      const next = deliverDueMessageQueues(new Map([["p", [entry]]]), 50, () => true);
+      expect(next.get("p")).toEqual([{
+        ...send, at: 50 + 3_600_000,
+        repeat: { ...repeat, remaining: remaining === "unlimited" ? remaining : remaining - 1 },
+      }]);
+    }
+  });
+
+  test("rejects empty and malformed schedules", () => {
     expect(validRepeat({ ...send, text: " " })).toBeFalse();
-    for (const invalid of [{ remaining: 25 }, { remaining: 0 }, { remaining: 1.5 },
+    for (const invalid of [{ remaining: Number.MAX_SAFE_INTEGER + 1 }, { remaining: Infinity },
+      { remaining: 0 }, { remaining: 1.5 },
       { minutes: 1 }, { minutes: Infinity }, { sessionId: "" }]) {
       expect(validRepeat({ ...send, repeat: { ...repeat, ...invalid } })).toBeFalse();
     }

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { inboxRows, reviewRemaining } from "../lib/inbox";
 import { useThreads, type ThreadSource } from "../hooks/useThreads";
 import * as bus from "../lib/bus";
-import { completionLabel, completionTooltip, matchesScheduleDestination, type TimedSend } from "../lib/scheduledSend";
+import { completionLabel, completionTooltip, matchesScheduleDestination, repeatLabel, type TimedSend } from "../lib/scheduledSend";
 import { timeAgo } from "../lib/agents/history";
 import { ProjectGlyph } from "./ProjectEditor";
 import { tabColorHex } from "../lib/tabColors";
@@ -359,7 +359,7 @@ export function ThreadSidebar(props: Props) {
                         <div className="thread-queue" key={message.id ?? i}>
                           <span title={message.text}>
                             {new Date(message.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                            {message.repeat && ` · ${message.repeat.remaining} left`}
+                            {message.repeat && ` · ${repeatLabel(message.repeat.remaining)}`}
                             {!matchesScheduleDestination(message, conversation, row.rawAgent) && <small>Paused until the original thread resumes</small>}
                             <small>{message.text || "Current draft"}</small>
                           </span>

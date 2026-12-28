@@ -266,6 +266,15 @@ test("recovers independent messages alongside a terminal draft", () => {
   expect(recovered.draft).toBe("Still writing");
 });
 
+test("restores large and unlimited repeat counts without treating null as unlimited", () => {
+  const messages = [10_000, "unlimited", null].map((remaining, index) => ({
+    id: String(index), at: 1000, text: "Continue",
+    repeat: { minutes: 5, remaining, agent: "codex", sessionId: "original" },
+  }));
+  const recovered = parseRecovery(JSON.stringify({ version: 1, panes: { pane: { timedMessages: messages } } }));
+  expect(recovered.panes.pane.timedMessages).toEqual(messages.slice(0, 2));
+});
+
 test("keeps a legacy live draft when persisted alongside new messages", () => {
   const recovered = parseRecovery(JSON.stringify({ version: 1, panes: {
     pane: { timedMessages: [
