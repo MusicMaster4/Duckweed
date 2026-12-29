@@ -166,9 +166,16 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
   // Only the newest message flies, so talk never competes with delegation.
   // An open conversation, or those of the selected agent, are drawn as well.
   const last = graph.exchanges.at(-1);
-  const flight = last && flightPath(head(last.from), head(last.to));
+  // Messages stay on the map, and below the desks and names of the step above.
+  const fly = (from: string, to: string) => {
+    const upper = layout.seats.get(from)!.depth < layout.seats.get(to)!.depth ? from : to;
+    return flightPath(head(from), head(to), layout.seats.get(upper)!.depth ? at(upper).y - step + 92 : 12);
+  };
+  const flight = last && fly(last.from, last.to);
   const talks = [...graph.links.values()].filter(link => !link.delegation && (pair ? pair === link :
-    selected !== "root" && (link.from === selected || link.to === selected)));
+    selected !== "root" && (link.from === selected || link.to === selected)))
+    // Long ones can run close together, so the shorter ones go on top to stay in reach.
+    .sort((a, b) => Math.abs(at(b.from).x - at(b.to).x) - Math.abs(at(a.from).x - at(a.to).x));
   const note = last && flight && { w: 15.2 * label, h: 4 * label, text: last.text.replace(/\s+/g, " ").trim() };
   const spot = note?.text ? noteSpot(flight!.rest, note.w, note.h, { width, height }, ids.flatMap((id): Area[] => {
     const p = at(id);
@@ -227,7 +234,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
           })}
           <svg className="map-lines map-talk" width={width} height={height}>
             {talks.map(link => {
-              const { d } = flightPath(head(link.from), head(link.to));
+              const { d } = fly(link.from, link.to);
               const count = link.exchanges.length;
               return <g key={link.id} data-hit aria-pressed={pair === link} style={{ color: tone(link.exchanges.at(-1)!.from) }}
                 aria-label={name(link.from) + " and " + name(link.to) + ", " + (count === 1 ? "1 exchange" : count + " exchanges")}

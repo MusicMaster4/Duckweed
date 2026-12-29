@@ -77,6 +77,18 @@ describe("agent map drawing", () => {
     expect(arrows[5].start).toBe(arrows[4].end);
   });
 
+  test("keeps messages across a large fleet inside the map", () => {
+    const wide = Array.from({ length: 78 }, (_, i) => task("w" + i, "running"));
+    for (const [sender, recipient] of [["w5", "w60"], ["w77", "w0"], ["w0", "root"], ["root", "w77"]]) {
+      const flights = [...draw([...wide, say("far", sender, recipient, 2)]).matchAll(/class="map-flight" d="([^"]+)"/g)];
+      expect(flights).toHaveLength(1);
+      const [from, a, b, to] = [...flights[0][1].matchAll(/,(-?[\d.]+)/g)].map(match => Number(match[1]));
+      const heights = Array.from({ length: 101 }, (_, i) => i / 100).map(t =>
+        (1 - t) ** 3 * from + 3 * t * (1 - t) ** 2 * a + 3 * t * t * (1 - t) * b + t ** 3 * to);
+      expect(Math.min(...heights)).toBeGreaterThan(11);
+    }
+  });
+
   test("only lights the rug of an agent that is working", () => {
     // The lead, model. Lost is running but its status is unknown.
     expect(count(draw(fleet), 'class="desk-shimmer"')).toBe(2);
