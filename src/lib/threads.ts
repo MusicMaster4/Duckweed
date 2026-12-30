@@ -25,6 +25,13 @@ export function flattenThreads(tabs: Tab[], savedTitle: (term: string) => string
 
 export type ProjectColors = Record<string, string>;
 
+// Keep the first project of each color and drop the rest, so they can be
+// assigned again from a larger palette.
+export function releaseRepeatedColors(saved: ProjectColors): ProjectColors {
+  const seen = new Set<string>();
+  return Object.fromEntries(Object.entries(saved).filter(([, color]) => !seen.has(color) && seen.add(color)));
+}
+
 // Space successive assignments around the palette. Remember the assignment
 // even when the last thread of a project closes.
 export function assignProjectColors(tabs: Tab[], saved: ProjectColors, recents: string[] = []): ProjectColors {
@@ -46,7 +53,7 @@ export function assignProjectColors(tabs: Tab[], saved: ProjectColors, recents: 
     let i = count;
     while (used.size < size && used.has(TAB_COLORS[(i * 7) % size].id)) i++;
     if (!Object.hasOwn(result, key)) count++;
-    result[key] = legacy && tabColorHex(legacy) ? legacy : TAB_COLORS[(i * 7) % size].id;
+    result[key] = legacy && tabColorHex(legacy) && !used.has(legacy) ? legacy : TAB_COLORS[(i * 7) % size].id;
     used.add(result[key]);
   }
   for (const tab of tabs) if (tab.project) assign(tab.project.path, tab.color || tab.group?.color);

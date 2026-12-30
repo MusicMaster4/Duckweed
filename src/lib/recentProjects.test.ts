@@ -1,4 +1,4 @@
-import { assignProjectColors } from "./threads";
+import { assignProjectColors, releaseRepeatedColors } from "./threads";
 import { TAB_COLORS } from "./tabColors";
 import { describe, expect, test } from "bun:test";
 import { rankProjects } from "./projectSearch";
@@ -32,6 +32,17 @@ describe("recent project folders", () => {
     expect(colors["/projects/1000"]).toBe("pink");
     expect(saved).toEqual({ "/projects/1000": "pink" });
     expect(assignProjectColors([], colors, paths.reverse())).toBe(colors);
+  });
+
+  test("spreads repeated colors across the palette, most recent projects first", () => {
+    const saved = { "/a": "moss", "/b": "moss", "/c": "pink", "/d": "moss" };
+    const released = releaseRepeatedColors(saved);
+    expect(released).toEqual({ "/a": "moss", "/c": "pink" });
+    const paths = Array.from({ length: TAB_COLORS.length - 2 }, (_, index) => "/projects/" + index);
+    const colors = assignProjectColors([], released, ["/b", "/d", ...paths]);
+    expect(colors).toMatchObject(released);
+    const recent = ["/a", "/b", "/c", "/d", ...paths.slice(0, -2)].map(path => colors[path]);
+    expect(new Set(recent).size).toBe(TAB_COLORS.length);
   });
 
   test("pins remain searchable without evicting the last recent folder", () => {
