@@ -478,7 +478,7 @@ fn daemon_command(
     command_output(command, timeout, action)
 }
 
-fn command_output(
+pub(crate) fn command_output(
     mut command: std::process::Command,
     timeout: Duration,
     action: &str,

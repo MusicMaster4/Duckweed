@@ -9,6 +9,7 @@ mod antigravity_subagents;
 mod automatic_approval;
 mod claude_subagents;
 mod codex_audio;
+mod codex_catalog;
 mod codex_desktop;
 mod codex_transport;
 mod discord_presence;
@@ -975,6 +976,12 @@ async fn codex_recover_audio(
     }).await
 }
 
+#[tauri::command]
+async fn codex_persistent_catalog(app: AppHandle, codex_home: String) -> Result<Option<codex_catalog::PersistentCatalog>, String> {
+    let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?;
+    blocking(move || Ok(codex_catalog::prepare(Path::new(&codex_home), &cache))).await
+}
+
 /// Browser and Computer Use connection settings for a new Codex provider thread.
 /// `None` means the ChatGPT desktop app is not running or not signed in.
 #[tauri::command]
@@ -1905,6 +1912,7 @@ fn main() {
             open_url,
             open_codex_desktop,
             codex_desktop_bridge,
+            codex_persistent_catalog,
             codex_recover_audio,
             open_agent_document,
             reveal_folder,

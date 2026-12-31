@@ -132,7 +132,13 @@ function pickSideAnswer(messages: Map<string, CodexSideMessage>): string {
   return sawFinal ? lastFinal : lastAnswer;
 }
 
+interface PersistentCatalog {
+  path: string;
+  models: string[];
+}
+
 interface CodexAdapterOptions {
+  persistentCatalog?: (codexHome: string) => Promise<PersistentCatalog | null>;
   recoverAudio?: (source: { codexHome: string | null; path: string; threadId: string; turnId: string }) =>
     Promise<{ threadId: string; path: string; removed: number }>;
   /** Test seam; account notifications are backed up by a periodic read. */
@@ -481,6 +487,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   let accountReloadDeferred = false;
   let openingThread: Promise<void> | null = null;
   let codexHome: string | null = null;
+  let persistentCatalog: PersistentCatalog | null = null;
   /**
    * Desktop host fingerprint whose settings the loaded root thread received.
    * Codex fixes MCP server environments when it loads a thread, so a desktop
@@ -1716,7 +1723,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
   function resumeThreadParams(targetId: string, bridge: CodexDesktopBridge | null): Record<string, unknown> {
     return {
       threadId: targetId,
-      ...desktopBridgeParams(bridge),
+      ...threadConfigParams(bridge),
       excludeTurns: true,
       initialTurnsPage: {
         limit: RESUME_PAGE_SIZE,
@@ -1728,8 +1735,31 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     };
   }
 
-  function desktopBridgeParams(bridge: CodexDesktopBridge | null): { config?: Record<string, unknown> } {
-    return bridge ? { config: bridge.config } : {};
+  // The global model/list response does not reflect a thread's catalog.
+  // Bind the same catalog to starts, resumes and forks as to the two pickers.
+  function threadConfigParams(bridge: CodexDesktopBridge | null): { config?: Record<string, unknown> } {
+    if (!bridge && !persistentCatalog) return {};
+    return { config: {
+      ...bridge?.config,
+      ...(persistentCatalog ? { model_catalog_json: persistentCatalog.path } : {}),
+    } };
+  }
+
+  async function preparePersistentCatalog(ctx: AdapterContext): Promise<PersistentCatalog | null> {
+    if (!options.persistentCatalog || !codexHome) return null;
+    try {
+      const response = await requestWithTimeout(ctx, "duckweed-catalog-config", "config/read",
+        { cwd: ctx.cwd, excludeOrigins: true }, 2_000);
+      const config = asRecord(response.config);
+      if (disposed || asString(config?.model_provider)?.toLowerCase() !== "cliproxy" || config?.model_catalog_json) return null;
+      // Populate the active account's provider cache before reading it, including on first launch.
+      const list = await requestWithTimeout(ctx, "duckweed-catalog-models", "model/list", {}, 3_000);
+      if (disposed || !asArray(list.data).length) return null;
+      return await options.persistentCatalog(codexHome);
+    } catch {
+      // Older CLIs and unavailable catalogs keep their normal provider choices.
+      return null;
+    }
   }
 
   /** A slow or missing desktop host must never hold up opening a conversation. */
@@ -1844,7 +1874,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     try {
       await requestWithTimeout(ctx, nextId++, "thread/resume", {
         threadId: target,
-        ...desktopBridgeParams(bridge),
+        ...threadConfigParams(bridge),
         excludeTurns: true,
       });
       if (released) {
@@ -2310,8 +2340,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     };
     // A fork loads a new thread, so it needs the desktop settings of its own.
     void (options.desktopBridge
-      ? currentDesktopBridge().then((bridge) => request(ctx, "thread/fork", { ...forkParams, ...desktopBridgeParams(bridge) }))
-      : request(ctx, "thread/fork", forkParams))
+      ? currentDesktopBridge().then((bridge) => request(ctx, "thread/fork", { ...forkParams, ...threadConfigParams(bridge) }))
+      : request(ctx, "thread/fork", { ...forkParams, ...threadConfigParams(null) }))
       .then(async (result) => {
         const forked = asRecord(result.thread) ?? result;
         const sideThreadId = asString(forked.id);
@@ -2366,8 +2396,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       notify(ctx, "initialized", {});
       initialized = true;
 
-      // Probe the desktop browser bridge concurrently with account/read so
-      // Win32 process inspection overlaps the auth roundtrip instead of adding to it.
+      // Both optional thread settings can be prepared during the account read.
+      const catalogTask = options.persistentCatalog ? preparePersistentCatalog(ctx) : null;
       const bridgeTask = options.desktopBridge && !ctx.launch.resumeId
         ? currentDesktopBridge()
         : null;
@@ -2400,6 +2430,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         ctx.emit({ type: "status", status: "idle" });
         return;
       }
+      if (catalogTask) persistentCatalog = await catalogTask;
       await ensureThread(ctx, bridgeTask);
     } catch (error) {
       if (!disposed) ctx.emit({ type: "status", status: "error", error: asString(asRecord(error)?.message) ?? "Codex refused to initialize." });
@@ -2444,10 +2475,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         thread = { thread: { id: ctx.launch.resumeId } };
       } else {
         try {
-          thread = await request(ctx, "thread/start", { ...startParams, ...desktopBridgeParams(bridge) });
+          thread = await request(ctx, "thread/start", { ...startParams, ...threadConfigParams(bridge) });
         } catch (error) {
-          // Browser settings must never be the reason a conversation cannot open.
-          if (!bridge || disposed) throw error;
+          // Optional thread settings must never prevent opening a conversation.
+          if ((!bridge && !persistentCatalog) || disposed) throw error;
+          persistentCatalog = null;
           bridge = null;
           thread = await request(ctx, "thread/start", startParams);
         }
@@ -2505,8 +2537,9 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       });
       ctx.emit({ type: "status", status: "idle" });
 
-      // Not awaited: /model and /effort validate leniently until this lands.
-      void refreshModels(ctx);
+      // A startup resume has no provider yet. Wait for its thread catalog before
+      // reconciling a saved effort against the global list.
+      if (!ctx.launch.resumeId || !persistentCatalog) void refreshModels(ctx);
     } catch (error) {
       const record = asRecord(error);
       if (!disposed) ctx.emit({
@@ -2579,12 +2612,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         if (model.hidden || visible.has(model.id) || /^codex-auto-review(?:er)?$/i.test(model.id)) continue;
         if (modelProvider?.toLowerCase() === "cliproxy" &&
             !/^(?:openai\/|gpt-|o\d+(?:-|$)|codex(?:-|$))/i.test(model.id)) continue;
+        if (modelProvider?.toLowerCase() === "cliproxy" && persistentCatalog?.models.includes(model.id) &&
+            model.efforts.includes("ultra") && !model.efforts.includes("persistent")) {
+          model.efforts.push("persistent");
+        }
         visible.set(model.id, model);
       }
       if (!visible.size) return;
-      // Offer exactly the catalog Codex validates turns against. Codex
-      // silently runs an unlisted effort at the model default, so adding a
-      // level here would show one effort while the turn uses another.
       models = [...visible.values()];
       const hiddenCurrent = advertisedModels.some(
         (model) =>
@@ -3435,7 +3469,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       if (!current()) return;
       const result = await requestWithTimeout(ctx, nextId++, "thread/resume", {
         threadId: copy.threadId, path: copy.path, excludeTurns: true,
-        ...desktopBridgeParams(bridge), ...threadAccessParams(currentAccess),
+        ...threadConfigParams(bridge), ...threadAccessParams(currentAccess),
         ...(currentModel ? { model: currentModel } : {}),
       });
       if (!current()) {
@@ -3745,6 +3779,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         const requested = requestedTurnEffort;
         if (applyEffort) requestedTurnEffort = null;
         if (applyEffort && requested && effort && effort.toLowerCase() !== requested.toLowerCase()) {
+          // A thread already loaded in another client may have retained its old catalog.
+          const rejected = model ?? currentModel;
+          if (requested === "persistent" && rejected && persistentCatalog?.models.includes(rejected)) {
+            persistentCatalog.models = persistentCatalog.models.filter(id => id !== rejected);
+            if (loadingCatalog === accountGeneration) catalogChanged = true;
+            else void refreshModels(ctx);
+          }
           ctx.emit({
             type: "notice",
             tone: "error",
@@ -4864,6 +4905,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // same email and plan in account/read.
         accountGeneration += 1;
         accountCachesDirty = true;
+        persistentCatalog = null;
         models = [];
         ctx.emit({ type: "session", models: [] });
         ctx.emit({ type: "extensions", extensions: [], extensionsLoaded: false, loading: false });
@@ -5215,7 +5257,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         throwIfResumeAborted();
         const requestId = nextId++;
         resumeRequestId = requestId;
-        const result = await requestWithTimeout(ctx, requestId, "thread/resume", resumeThreadParams(id, bridge));
+        let result: Record<string, unknown>;
+        try {
+          result = await requestWithTimeout(ctx, requestId, "thread/resume", resumeThreadParams(id, bridge));
+        } catch (error) {
+          if (!persistentCatalog || disposed || resumeAborted || resumeErrorCode(error) === RESUME_TIMEOUT ||
+              !/catalog|config/i.test(asString(asRecord(error)?.message) ?? "")) throw error;
+          persistentCatalog = null;
+          resumeRequestId = nextId++;
+          result = await requestWithTimeout(ctx, resumeRequestId, "thread/resume", resumeThreadParams(id, bridge));
+        }
         boundDesktopBridge = bridge?.fingerprint ?? null;
         desktopBridgeUnverified = alreadyLoaded;
         rootThreadMaterialized = true;
@@ -5230,7 +5281,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         resumeRequestId = forkRequestId;
         const forked = await requestWithTimeout(ctx, forkRequestId, "thread/fork", {
           threadId: hungId,
-          ...desktopBridgeParams(bridge),
+          ...threadConfigParams(bridge),
           excludeTurns: true,
           cwd: ctx.cwd,
           ...threadAccessParams(currentAccess),
@@ -5342,8 +5393,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
         // A startup resume never ran thread/start, so this is the first time
         // the provider is known. CLIProxy shapes the catalog, so reread it.
         const provider = asString(result.modelProvider) ?? asString(thread.modelProvider);
-        if (provider && provider !== modelProvider) {
-          modelProvider = provider;
+        if ((provider && provider !== modelProvider) || persistentCatalog || !models.length) {
+          modelProvider = provider ?? modelProvider;
           if (loadingCatalog === accountGeneration) catalogChanged = true;
           else void refreshModels(ctx);
         }
