@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  loadEntries, MISSING_PROJECT_TTL, ProjectIndexer, projectDescription, projectExpired, type ProjectEntry,
+  loadEntries, MISSING_PROJECT_TTL, ProjectIndexer, projectDescription, projectExpired, splitArchived, type ProjectEntry,
 } from "./projectCatalog";
 import type { ProjectProvider } from "./projectProviders";
 
@@ -222,11 +222,22 @@ test("a failed database open can be retried", async () => {
   }
 });
 
-test("a folder leaves the list only after a week greyed out", () => {
+test("a folder leaves the list only after a day greyed out", () => {
   const now = 10 * MISSING_PROJECT_TTL;
   expect(projectExpired(undefined, now)).toBe(false);
   expect(projectExpired({ status: "missing", missingSince: now - MISSING_PROJECT_TTL + 1 }, now)).toBe(false);
   expect(projectExpired({ status: "missing", missingSince: now - MISSING_PROJECT_TTL }, now)).toBe(true);
   expect(projectExpired({ status: "unavailable", missingSince: now - 2 * MISSING_PROJECT_TTL }, now)).toBe(true);
   expect(projectExpired({ status: "available", missingSince: now - 2 * MISSING_PROJECT_TTL }, now)).toBe(false);
+});
+
+test("archived folders leave the list unless a thread is open there", () => {
+  const entries = new Map<string, ProjectEntry>([
+    ["/gone", { status: "missing", archived: true }],
+    ["/busy", { status: "missing", archived: true }],
+    ["/fresh", { status: "missing" }],
+  ]);
+  expect(splitArchived(["/gone", "/new", "/busy", "/fresh"], entries, new Set(["/busy"]))).toEqual({
+    listed: ["/new", "/busy", "/fresh"], archived: ["/gone"],
+  });
 });

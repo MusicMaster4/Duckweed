@@ -43,6 +43,19 @@ describe("thread navigation", () => {
     expect(threadGroups([{ ...a, draft: true }, b], "", "Drafts")[0][1].map(item => item.term)).toEqual(["Review"]);
   });
 
+  test("an interrupted thread waits in the Inbox until it works again", () => {
+    const thread = row("Refactor", "/projects/one", { interrupted: true });
+    // Restoring its agent does not mean the work resumed.
+    for (const status of ["idle", "starting", "exited"] as const) {
+      expect(inFilter({ ...thread, status }, "Inbox")).toBeTrue();
+      expect(inFilter({ ...thread, status }, "Running")).toBeFalse();
+    }
+    expect(inFilter({ ...thread, status: "working" }, "Inbox")).toBeFalse();
+    expect(inFilter({ ...thread, status: "working" }, "Running")).toBeTrue();
+    expect(inFilter({ ...thread, backgroundWait: true }, "Inbox")).toBeTrue();
+    expect(inFilter({ ...thread, backgroundWait: true }, "Running")).toBeFalse();
+  });
+
   test("dictation labels and line breaks stay out of the title", () => {
     expect(promptTitle(" <|speaker:0|>  Start\n a task ")).toBe("Start a task");
     expect(promptTitle("a".repeat(150))).toHaveLength(110);

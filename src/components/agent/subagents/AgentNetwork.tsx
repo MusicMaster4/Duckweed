@@ -150,17 +150,32 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
     const from = at(boss);
     const to = head(id);
     const y = to.y - DESK_HEAD_RADIUS - 3;
-    return [{ id, boss, link,
-      d: orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, { x: to.x, y: y - 9 }, y - 22),
+    const end = { x: to.x, y: y - 9 };
+    const d = orderPath({ x: from.x, y: from.y + (beside(boss) ? 54 : 56 + 2.4 * label) }, end, y - 22);
+    // Arrows to one side overlap, so each only answers for its own stretch: from
+    // where the delegate before it turned off. The nearest one keeps the trunk.
+    const way = Math.sign(to.x - from.x);
+    const team = layout.children.get(boss)!;
+    const before = team[team.indexOf(id) - way];
+    const turned = way && before ? head(before).x : undefined;
+    return [{ id, boss, link, d,
+      hit: turned !== undefined && (turned - from.x) * way >= 0 ? orderPath({ x: turned, y: y - 22 }, end, y - 22) : d,
       tip: "M" + (to.x - 9) + " " + (y - 12) + "h18l-9 12Z" }];
   });
 
   // Only the newest message flies, so talk never competes with delegation.
   // An open conversation, or those of the selected agent, are drawn as well.
   const last = graph.exchanges.at(-1);
-  const flight = last && flightPath(head(last.from), head(last.to));
+  // Messages stay on the map, and below the desks and names of the step above.
+  const fly = (from: string, to: string) => {
+    const upper = layout.seats.get(from)!.depth < layout.seats.get(to)!.depth ? from : to;
+    return flightPath(head(from), head(to), layout.seats.get(upper)!.depth ? at(upper).y - step + 92 : 12);
+  };
+  const flight = last && fly(last.from, last.to);
   const talks = [...graph.links.values()].filter(link => !link.delegation && (pair ? pair === link :
-    selected !== "root" && (link.from === selected || link.to === selected)));
+    selected !== "root" && (link.from === selected || link.to === selected)))
+    // Long ones can run close together, so the shorter ones go on top to stay in reach.
+    .sort((a, b) => Math.abs(at(b.from).x - at(b.to).x) - Math.abs(at(a.from).x - at(a.to).x));
   const note = last && flight && { w: 15.2 * label, h: 4 * label, text: last.text.replace(/\s+/g, " ").trim() };
   const spot = note?.text ? noteSpot(flight!.rest, note.w, note.h, { width, height }, ids.flatMap((id): Area[] => {
     const p = at(id);
@@ -191,12 +206,12 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
                 <AgentDesk index={i - 1} worker={worker} session={session} pile={taken.get(id)! / most}
                   status={worker?.status ?? (session.status === "working" ? "running" : session.status)} /></g>;
             })}
-            {orders.map(({ id, link, boss, d, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
+            {orders.map(({ id, link, boss, d, hit, tip }) => <g key={id} className="map-order" data-hit data-state={graph.byId.get(id)!.status}
               data-faded={faded(id)} aria-pressed={pair === link} aria-label={name(boss) + " delegated to " + name(id)}
               style={{ color: tone(boss) }} {...pressable(() => connect(link.id))}
               onPointerEnter={() => setPointed(id)} onPointerLeave={() => setPointed(undefined)}
               onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setPointed(id); }} onBlur={() => setPointed(undefined)}>
-              <path className="map-hit" d={d} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
+              <path className="map-hit" d={hit} /><path className="map-order-line" d={d} /><path className="map-order-tip" d={tip} />
             </g>)}
             {/* Arrows share their trunk, so the lit ones are drawn again above all others. */}
             {orders.filter(({ id, link }) => id === pointed || link === pair).map(({ id, d, tip }) =>
@@ -210,6 +225,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
             const status = worker ? subagentStatusLabel(worker.status) : "Lead";
             const title = name(id);
             return <button key={id} type="button" className="map-name" data-hit data-beside={beside(id)} data-faded={faded(id)}
+              data-state={worker?.status}
               aria-pressed={active.includes(id)} aria-label={title + ", " + status}
               title={title + "\n" + status + (worker ? " · " + worker.activity : "")}
               style={{ left: p.x + (beside(id) ? 48 : 0), top: p.y + (beside(id) ? besideTop(id) : 54),
@@ -218,7 +234,7 @@ export function AgentNetwork({ graph, session, selected, pair, choose, connect }
           })}
           <svg className="map-lines map-talk" width={width} height={height}>
             {talks.map(link => {
-              const { d } = flightPath(head(link.from), head(link.to));
+              const { d } = fly(link.from, link.to);
               const count = link.exchanges.length;
               return <g key={link.id} data-hit aria-pressed={pair === link} style={{ color: tone(link.exchanges.at(-1)!.from) }}
                 aria-label={name(link.from) + " and " + name(link.to) + ", " + (count === 1 ? "1 exchange" : count + " exchanges")}

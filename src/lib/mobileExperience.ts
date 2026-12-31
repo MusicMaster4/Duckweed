@@ -1,3 +1,4 @@
+import { MAX_PROMPT_IMAGES } from "./agentComposer";
 import type { AgentImageAttachment, AgentItem, AgentSessionState, AgentSideConversation } from "./agents/types";
 import { truncateUtf8, utf8ByteLength } from "./mobileWorkspace";
 
@@ -10,6 +11,8 @@ export type MobileAgentExperience = Pick<AgentSessionState,
   focused: boolean;
   /** The open `/side` chat, so the phone can read and continue it. */
   sideConversation?: AgentSideConversation | null;
+  /** Start of each prompt still waiting for the current turn, for the open thread only. */
+  queued?: string[];
   conversationEpoch: string;
   totalItems?: number;
   startIndex?: number;
@@ -20,7 +23,7 @@ export type MobileAgentExperience = Pick<AgentSessionState,
  * identity so the phone can show the copy it sent, or a placeholder.
  */
 function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAttachment[] {
-  return (images ?? []).slice(0, 8).map(image => ({
+  return (images ?? []).slice(0, MAX_PROMPT_IMAGES).map(image => ({
     id: image.id,
     name: truncateUtf8(image.name, 120),
     mimeType: image.mimeType,
@@ -30,7 +33,7 @@ function imageMetadata(images: AgentImageAttachment[] | undefined): AgentImageAt
 }
 
 function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMedia = false): AgentItem {
-  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget)), images: imageMetadata(item.images) };
+  if (item.kind === "user") return { ...item, text: truncateUtf8(item.text, Math.min(16_000, textBudget), "always"), images: imageMetadata(item.images) };
   if (item.kind === "assistant" || item.kind === "thinking") return { ...item, text: truncateUtf8(item.text, textBudget) };
   if (item.kind !== "tool") return { ...item };
   const outputBudget = compactMedia ? Math.min(512, textBudget) : Math.min(4_000, textBudget);
@@ -58,6 +61,8 @@ function compactItem(item: AgentItem, depth = 0, textBudget = 24_000, compactMed
   };
 }
 
+const QUEUED_PROMPTS = 20;
+const QUEUED_TEXT_BYTES = 240;
 const SIDE_TURNS = 8;
 const SIDE_BUDGET_BYTES = 32_000;
 
@@ -144,6 +149,9 @@ export function mobileAgentExperience(
     ...(focused && session.sideConversation
       ? { sideConversation: mobileSideConversation(session.sideConversation) }
       : {}),
+    ...(focused ? {
+      queued: session.pending.slice(-QUEUED_PROMPTS).map(prompt => truncateUtf8(prompt.text, QUEUED_TEXT_BYTES, "always")),
+    } : {}),
     conversationEpoch: session.items[0]?.id ?? "empty",
     totalItems,
     startIndex: totalItems,

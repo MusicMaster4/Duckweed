@@ -25,6 +25,13 @@ export function flattenThreads(tabs: Tab[], savedTitle: (term: string) => string
 
 export type ProjectColors = Record<string, string>;
 
+// Keep the first project of each color and drop the rest, so they can be
+// assigned again from a larger palette.
+export function releaseRepeatedColors(saved: ProjectColors): ProjectColors {
+  const seen = new Set<string>();
+  return Object.fromEntries(Object.entries(saved).filter(([, color]) => !seen.has(color) && seen.add(color)));
+}
+
 // Space successive assignments around the palette. Remember the assignment
 // even when the last thread of a project closes.
 export function assignProjectColors(tabs: Tab[], saved: ProjectColors, recents: string[] = []): ProjectColors {
@@ -46,7 +53,7 @@ export function assignProjectColors(tabs: Tab[], saved: ProjectColors, recents: 
     let i = count;
     while (used.size < size && used.has(TAB_COLORS[(i * 7) % size].id)) i++;
     if (!Object.hasOwn(result, key)) count++;
-    result[key] = legacy && tabColorHex(legacy) ? legacy : TAB_COLORS[(i * 7) % size].id;
+    result[key] = legacy && tabColorHex(legacy) && !used.has(legacy) ? legacy : TAB_COLORS[(i * 7) % size].id;
     used.add(result[key]);
   }
   for (const tab of tabs) if (tab.project) assign(tab.project.path, tab.color || tab.group?.color);
@@ -86,6 +93,8 @@ export interface Thread {
   status: AgentStatus;
   unread: boolean;
   reviewed?: boolean;
+  /** Duckweed closed unexpectedly while this thread was working. */
+  interrupted?: boolean;
   /** The foreground reply is ready but an owned process is still running. */
   backgroundWait?: boolean;
   at: number;
@@ -105,14 +114,15 @@ export interface Thread {
 
 export type ThreadFilter = "All" | "Drafts" | "Running" | "Inbox" | "Scheduled";
 
-function isRunning(status: AgentStatus) {
-  return status === "working" || status === "starting";
+// Restoring an interrupted thread starts its agent, but its work stays stopped.
+function isRunning(row: Thread) {
+  return row.status === "working" || (row.status === "starting" && !row.interrupted);
 }
 
 // A finished reply whose background work is still going stays in Running
 // unless Settings sends it to the Inbox.
 function runningInBackground(row: Thread, backgroundInInbox: boolean) {
-  return !!row.backgroundWait && !backgroundInInbox && !isRunning(row.status) &&
+  return !!row.backgroundWait && !backgroundInInbox && !row.interrupted && !isRunning(row) &&
     row.status !== "waiting" && row.status !== "error" && row.status !== "exited";
 }
 
@@ -120,9 +130,9 @@ export function inFilter(row: Thread, filter: ThreadFilter, backgroundInInbox = 
   switch (filter) {
     // An agent that resumes on its own belongs in Running until it stops again.
     case "Inbox": return row.status === "waiting" || row.status === "error" ||
-      (!isRunning(row.status) && !runningInBackground(row, backgroundInInbox) &&
-        (row.unread || !!row.reviewed || (backgroundInInbox && !!row.backgroundWait)));
-    case "Running": return isRunning(row.status) || runningInBackground(row, backgroundInInbox);
+      (!isRunning(row) && !runningInBackground(row, backgroundInInbox) &&
+        (row.unread || !!row.interrupted || !!row.reviewed || (backgroundInInbox && !!row.backgroundWait)));
+    case "Running": return isRunning(row) || runningInBackground(row, backgroundInInbox);
     case "Scheduled": return !!row.after || row.scheduled.length > 0;
     case "Drafts": return !!row.draft;
     default: return true;
@@ -224,6 +234,9 @@ export const FOLLOW_UPS = {
   Verify: "Review the current changes against the original request. Run the relevant checks and report any gaps or regressions with evidence.",
   "Check UI": "Run the app and inspect the result at desktop and narrow widths. Check interactions, clipping and console errors. Report what you verified.",
 };
+
+export const RESUME_INTERRUPTED = "Duckweed closed unexpectedly and interrupted your work. Continue from where you stopped. " +
+  "First check the current state of the files and of any command that was running, because the last step may be incomplete.";
 
 export const HANDOFFS = {
   Continue: FOLLOW_UPS.Continue,

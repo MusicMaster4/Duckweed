@@ -170,6 +170,7 @@ object Crypto {
             projects = projects,
             usageLimits = usageLimits,
             rejectedCommands = parseRejectedCommands(pairId, json),
+            maxImages = MobileImageParts.limit(json),
         )
     }
 

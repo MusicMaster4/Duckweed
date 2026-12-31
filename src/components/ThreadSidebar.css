@@ -45,6 +45,7 @@
 }
 .thread-sidebar .thread-entry[data-unread=true] .thread-row-state { color: var(--text-faint); }
 .thread-sidebar .thread-entry[data-state="error"] .thread-row-state { color: var(--thread-rose); }
+.thread-sidebar .thread-entry[data-interrupted=true] .thread-row-state { color: var(--amber); }
 .thread-sidebar .thread-entry[data-sleeping=true] .agent-provider-icon,
 .thread-sidebar .thread-entry[data-sleeping=true] .thread-row > .thread-icon { opacity: 0.62; }
 

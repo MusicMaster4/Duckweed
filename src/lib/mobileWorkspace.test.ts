@@ -506,6 +506,9 @@ describe("mobile inbox membership", () => {
     const waiting = { ...idle, backgroundWait: true, unread: true };
     expect(mobileInboxMembership(waiting)).toBeFalse();
     expect(mobileInboxMembership({ ...waiting, backgroundWaitInInbox: true })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, interrupted: true })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, interrupted: true, status: "starting" })).toBeTrue();
+    expect(mobileInboxMembership({ ...idle, interrupted: true, status: "working" })).toBeFalse();
     expect(mobileInboxMembership({ ...waiting, unread: false, backgroundWaitInInbox: true })).toBeTrue();
   });
 

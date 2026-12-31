@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { Point } from "../../../lib/agents/subagentMap";
 import type { SubagentSummary } from "../../../lib/agents/subagents";
 import type { AgentSessionState } from "../../../lib/agents/types";
@@ -37,6 +38,13 @@ function Box({ from: [u0, v0, z0], to: [u1, v1, z1], kind }: { from: Corner; to:
   </g>;
 }
 
+// A strip of light as wide as the rug. It crosses the rug without ever leaving
+// it, and its gradient runs square to the long edges so both of them are soft.
+const SHEEN = 44;
+const sheen = face([-52, -52], [-52 + SHEEN, -52], [-52 + SHEEN, 52], [-52, 52]);
+const sheenFrom = iso(-52, 0);
+const sheenTo = { x: sheenFrom.x + SHEEN * 0.433, y: sheenFrom.y + SHEEN * 0.75 };
+
 const seat = iso(-2, -26);
 /** Middle of the seated agent's head, measured from the floor under the desk. */
 export const DESK_HEAD: Point = { x: seat.x, y: seat.y - 62 };
@@ -48,7 +56,7 @@ const marks: Record<string, string> = {
   unknown: "M-3-2.5Q-3-5.5 0-5.5T3-2.5Q3-.5 0 .8V2M0 5.5v.1",
 };
 
-/** An agent at work: seated when started, laptop open while running, paper piling up per step. */
+/** An agent at work: seated when started, laptop open and light crossing the rug while running, paper piling up per step. */
 export function AgentDesk({ index, worker, session, status, pile }: {
   /** Position in the fleet, or -1 for the lead. */
   index: number;
@@ -59,9 +67,17 @@ export function AgentDesk({ index, worker, session, status, pile }: {
   pile: number;
 }) {
   const open = status !== "pending" && status !== "done";
-  return <g className="desk" data-state={status}>
+  const light = useId();
+  return <g className="desk" data-state={status}><g className="desk-body">
     {!worker && <Box kind="podium" from={[-60, -60, -9]} to={[60, 60, 0]} />}
     <path className="desk-rug" d={face([-52, -52], [52, -52], [52, 52], [-52, 52])} />
+    {status === "running" && <>
+      <linearGradient id={light} gradientUnits="userSpaceOnUse" x1={sheenFrom.x} y1={sheenFrom.y} x2={sheenTo.x} y2={sheenTo.y}>
+        <stop stopColor="currentColor" stopOpacity={0} /><stop offset={0.5} stopColor="currentColor" />
+        <stop offset={1} stopColor="currentColor" stopOpacity={0} />
+      </linearGradient>
+      <path className="desk-shimmer" d={sheen} fill={"url(#" + light + ")"} />
+    </>}
     <Box kind="chair" from={[-14, -40, 0]} to={[12, -16, 14]} />
     {status === "pending" ? <Box kind="chair" from={[-14, -44, 0]} to={[12, -40, 40]} /> :
       <g transform={"translate(" + seat.x + " " + seat.y + ")"}><g className="desk-person">
@@ -77,6 +93,7 @@ export function AgentDesk({ index, worker, session, status, pile }: {
     {pile > 0 && <Box kind="paper" from={[25, 5, 31]} to={[39, 23, 34 + 23 * pile]} />}
     <Box kind="laptop" from={[-18, 0, 31]} to={[14, 20, 33]} />
     {open && <path className="desk-lid" d={face([-18, 20, 33], [14, 20, 33], [14, 25, 55], [-18, 25, 55])} />}
+    </g>
     {marks[status] && <g transform="translate(-36 -6)" className="desk-mark"><circle r={10} /><path d={marks[status]} /></g>}
   </g>;
 }

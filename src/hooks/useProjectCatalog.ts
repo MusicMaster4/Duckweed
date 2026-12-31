@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectSettingsProps } from "../components/ProjectSettings";
 import { readStoredValue, saveDurably } from "../lib/durableStorage";
 import {
-  loadEntries, needsProjectDescription, ProjectIndexer, projectExpired, saveEntry, type Availability, type ProjectCatalog, type ProjectEntry,
+  loadEntries, needsProjectDescription, ProjectIndexer, projectExpired, saveEntry, splitArchived, type Availability, type ProjectCatalog, type ProjectEntry,
 } from "../lib/projectCatalog";
 import { openRouterKeyPresent, subscribeOpenRouterKey } from "../lib/openrouter";
 import { subscribeProjectProviders } from "../lib/projectProviders";
@@ -23,8 +23,7 @@ function loadSettings() {
 }
 
 export function useProjectCatalog(paths: string[], openPaths: string[], current: string | undefined,
-  ready: boolean, home: boolean, appearance: ReadonlyMap<string, { name?: string }>,
-  onExpire: (paths: string[]) => void) {
+  ready: boolean, home: boolean, appearance: ReadonlyMap<string, { name?: string }>) {
   const [preferences, setPreferences] = useState(loadSettings);
   const { enabled, semantic } = preferences;
   const [keyVersion, setKeyVersion] = useState(0);
@@ -38,8 +37,6 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
   const queue = useRef<ProjectIndexer | null>(null);
   const pathsRef = useRef(paths);
   pathsRef.current = paths;
-  const expire = useRef(onExpire);
-  expire.current = onExpire;
 
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
@@ -78,6 +75,10 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
       for (const [id, { status }] of records.current) {
         if (status) cached.set(id, { ...cached.get(id), status });
       }
+      const now = Date.now();
+      for (const [id, entry] of cached) {
+        if (projectExpired(entry, now)) cached.set(id, { ...entry, archived: true });
+      }
       setEntries(records.current = cached);
       setCache("ready");
     };
@@ -94,7 +95,6 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     const statuses = await invoke<Availability[]>("project_availability", { paths: batch }).catch(() => null);
     if (!statuses || stale?.()) return;
     let next: Map<string, ProjectEntry> | undefined;
-    const expired: string[] = [];
     const now = Date.now();
     batch.forEach((path, index) => {
       const id = projectKey(path);
@@ -102,20 +102,19 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
       const status = statuses[index];
       if (!status) return;
       // Remember when a folder first went grey, across restarts, so one that
-      // stays gone for a week can leave the project list.
+      // stays gone for a day leaves the project list and remains searchable.
       const gone = status !== "available";
       const missingSince = gone ? previous?.missingSince ?? now : undefined;
-      if (previous?.status !== status || previous?.missingSince !== missingSince) {
-        const entry = { ...previous, status, missingSince };
+      const archived = projectExpired({ status, missingSince }, now);
+      if (previous?.status !== status || previous?.missingSince !== missingSince || !!previous?.archived !== archived) {
+        const entry = { ...previous, status, missingSince, archived };
         next ??= new Map(records.current);
         next.set(id, entry);
         if (previous?.missingSince !== missingSince && cacheReady.current) void saveEntry(id, entry).catch(() => {});
         if (previous?.status !== status) queue.current?.availabilityChanged(path, previous, status);
       }
-      if (projectExpired({ status, missingSince }, now)) expired.push(path);
     });
     if (next) setEntries(records.current = next);
-    if (expired.length) expire.current(expired);
   }, []);
 
   useEffect(() => {
@@ -125,9 +124,12 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     const scan = async () => {
       if (busy || document.hidden) return;
       busy = true;
-      const list = pathsRef.current;
-      for (let i = 0; !stopped && i < list.length; i += 96) {
-        await check(list.slice(i, i + 96), () => stopped);
+      // Archived folders go last, so a dead network share cannot hold up the visible list.
+      const { listed, archived } = splitArchived(pathsRef.current, records.current);
+      for (const list of [listed, archived]) {
+        for (let i = 0; !stopped && i < list.length; i += 96) {
+          await check(list.slice(i, i + 96), () => stopped);
+        }
       }
       busy = false;
     };
@@ -188,12 +190,6 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
   }, [home, entries]);
 
   const scores = useProjectSemantic(entries, query, semantic && ready && loaded, keyVersion, write);
-  const search = useCallback((text: string) => {
-    if (!text.trim()) return paths;
-    const lexical = rankProjects(paths, text, entries, appearance);
-    return text === query && scores.size ? blendProjectMatches(paths, text, lexical, scores) : lexical;
-  }, [paths, entries, query, scores, appearance]);
-
   const openThreads = useMemo(() => {
     const counts = new Map<string, number>();
     for (const path of openPaths) {
@@ -202,6 +198,16 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     }
     return counts;
   }, [openPaths]);
+
+  const listed = useMemo(() => splitArchived(paths, entries, openThreads).listed, [paths, entries, openThreads]);
+  const search = useCallback((text: string) => {
+    if (!text.trim()) return listed;
+    const lexical = rankProjects(paths, text, entries, appearance);
+    const matches = text === query && scores.size ? blendProjectMatches(paths, text, lexical, scores) : lexical;
+    // Enter opens the first match, so folders that still exist lead.
+    const split = splitArchived(matches, entries, openThreads);
+    return [...split.listed, ...split.archived];
+  }, [paths, listed, entries, openThreads, query, scores, appearance]);
 
   const remaining = useMemo(() => cache === "ready" ? paths.filter(path => {
     const entry = entries.get(projectKey(path));
@@ -223,5 +229,5 @@ export function useProjectCatalog(paths: string[], openPaths: string[], current:
     onSemantic: value => update({ semantic: value }),
     onBackfill: () => { for (const path of remaining) queue.current?.enqueue(path, true); },
   };
-  return { catalog, settings, check };
+  return { catalog, listed, settings, check };
 }

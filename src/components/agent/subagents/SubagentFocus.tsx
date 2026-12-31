@@ -184,7 +184,8 @@ export const SubagentFocus = memo(function SubagentFocus({
           ) : (
             <p className="agent-sub-empty-output">
               {waiting
-                ? "Waiting for the first message from this subagent."
+                ? subagent.item.subagent?.activity?.trim() ||
+                  "Waiting for the first message from this subagent."
                 : "This provider did not expose a child transcript."}
             </p>
           )}

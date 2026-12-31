@@ -303,6 +303,8 @@ export interface MobileRemoteCommand {
     dataUrl: string;
     size: number;
   }>;
+  /** Some images never reached the desktop. The prompt must be refused, not sent without them. */
+  missingImages?: boolean;
   /**
    * Actions for `agent_control`, plus `settle` and `unread` for `inbox`.
    * `side` sends `text` to the side chat and `close_side` closes it.
@@ -701,6 +703,12 @@ export const agentProcHealth = (id: string) =>
 /** Terminal ids with a currently running native agent process. */
 export const agentProcLiveIds = () =>
   invoke<string[]>("agent_proc_live_ids");
+
+/** True once when the previous run ended in a crash, power cut or forced close. */
+export const unexpectedExitTake = () => invoke<boolean>("unexpected_exit_take");
+
+/** Announce an exit the native side cannot see coming, or take it back. */
+export const exitExpected = (expected: boolean) => invoke<void>("exit_expected", { expected });
 
 /**
  * Agent commands run off the native UI thread, where two calls made back to

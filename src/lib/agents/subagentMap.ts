@@ -162,13 +162,19 @@ export function orderPath(from: Point, to: Point, turn: number) {
 /** How far along its flight a message comes to rest. Matches the CSS animation. */
 const FLIGHT_REST = 0.58;
 
-/** Upward bow between two heads, stopping `gap` short of both. */
-export function flightPath(a: Point, b: Point, gap = 28) {
+/**
+ * Upward bow between two heads, stopping `gap` short of both. A bow rises with
+ * its length, so one that would pass `ceiling` is flattened to stay under it.
+ */
+export function flightPath(a: Point, b: Point, ceiling = -Infinity, gap = 28) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const length = Math.hypot(dx, dy) || 1;
   const bend = (dx > 0 ? -1 : 1) * (30 + Math.abs(dx) * 0.14);
   const c = { x: (a.x + b.x) / 2 - dy / length * bend, y: (a.y + b.y) / 2 + dx / length * bend };
+  const top = Math.min(a.y, b.y);
+  const peak = c.y < top ? a.y - (a.y - c.y) ** 2 / (a.y - 2 * c.y + b.y) : top;
+  if (peak < ceiling) return lowBow(a, b, Math.min(ceiling, top - gap), gap);
   // Points of the quadratic a, c, b and of any stretch of it (its blossom).
   const mix = (s: number, t: number) => ({
     x: (1 - s) * (1 - t) * a.x + (s + t - 2 * s * t) * c.x + s * t * b.x,
@@ -180,6 +186,36 @@ export function flightPath(a: Point, b: Point, gap = 28) {
   return {
     d: "M" + round(p.x) + "," + round(p.y) + " Q" + round(m.x) + "," + round(m.y) + " " + round(q.x) + "," + round(q.y),
     rest: mix(stop, stop),
+  };
+}
+
+/** A flatter bow whose highest point just touches `ceiling`. */
+function lowBow(a: Point, b: Point, ceiling: number, gap: number) {
+  const way = Math.sign(b.x - a.x) || 1;
+  const side = gap * Math.SQRT1_2;
+  const p = { x: a.x + way * side, y: a.y - side };
+  const q = { x: b.x - way * side, y: b.y - side };
+  // A parabola in y that meets the ceiling once. Its ends climb faster than a
+  // plain one, so it clears the desks next to both agents.
+  const pull = ceiling - Math.sqrt((p.y - ceiling) * (q.y - ceiling));
+  const reach = (q.x - p.x) * 0.12;
+  const c1 = { x: p.x + reach, y: (p.y + 2 * pull) / 3 };
+  const c2 = { x: q.x - reach, y: (q.y + 2 * pull) / 3 };
+  // CSS moves the courier by distance, so walk the line to find where it rests.
+  const line = Array.from({ length: 65 }, (_, i) => {
+    const t = i / 64;
+    const mix = (k: "x" | "y") => (1 - t) ** 3 * p[k] + 3 * t * (1 - t) ** 2 * c1[k] + 3 * t * t * (1 - t) * c2[k] + t ** 3 * q[k];
+    return { x: mix("x"), y: mix("y") };
+  });
+  const lengths = line.slice(1).map((to, i) => Math.hypot(to.x - line[i].x, to.y - line[i].y));
+  let left = lengths.reduce((sum, length) => sum + length, 0) * FLIGHT_REST;
+  let i = 0;
+  while (i < lengths.length - 1 && left > lengths[i]) left -= lengths[i++];
+  const share = lengths[i] ? left / lengths[i] : 0;
+  const at = ({ x, y }: Point) => round(x) + "," + round(y);
+  return {
+    d: "M" + at(p) + " C" + at(c1) + " " + at(c2) + " " + at(q),
+    rest: { x: line[i].x + (line[i + 1].x - line[i].x) * share, y: line[i].y + (line[i + 1].y - line[i].y) * share },
   };
 }
 

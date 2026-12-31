@@ -45,6 +45,8 @@ export interface PaneRecovery {
   timed?: TimedSend | null;
   timedMessages?: TimedSend[];
   scheduled?: ScheduledSend | null;
+  /** Last activity before Duckweed closed unexpectedly during this thread's work. */
+  interruptedAt?: number | null;
 }
 
 interface RecoveryState {
@@ -127,6 +129,7 @@ export function parseRecovery(raw: string | null): RecoveryState {
           (scheduled.triggered === undefined || typeof scheduled.triggered === "boolean") &&
           (payload === undefined || (payload && typeof payload.text === "string" && validImages(payload.images)))
           ? bind(scheduled) : null,
+        interruptedAt: agent && Number.isFinite(pane.interruptedAt) ? pane.interruptedAt : null,
         agent,
       };
     }

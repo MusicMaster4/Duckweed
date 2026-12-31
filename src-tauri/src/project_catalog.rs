@@ -32,7 +32,13 @@ fn availability(path: &Path) -> &'static str {
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => "available",
         Ok(_) => "missing",
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => "missing",
+        // An unplugged drive or offline share is not a deleted folder.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            match path.ancestors().last() {
+                Some(root) if path.is_absolute() && !root.exists() => "unavailable",
+                _ => "missing",
+            }
+        }
         Err(_) => "unavailable",
     }
 }
@@ -506,6 +512,13 @@ mod tests {
         assert_eq!(availability(&fixture.0), "available");
         assert_eq!(availability(&fixture.0.join("moved")), "missing");
         assert_eq!(availability(&fixture.0.join("invoice.pdf")), "missing");
+        #[cfg(windows)]
+        if let Some(drive) = ('D'..='Z').find(|d| !Path::new(&format!("{d}:\\")).exists()) {
+            assert_eq!(
+                availability(Path::new(&format!("{drive}:\\code\\lake"))),
+                "unavailable"
+            );
+        }
         assert!(fixture.scan().digest.is_empty());
         assert!(project_root(&crate::home_path()).is_err());
     }

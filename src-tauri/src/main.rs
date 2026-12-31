@@ -9,6 +9,7 @@ mod antigravity_subagents;
 mod automatic_approval;
 mod claude_subagents;
 mod codex_audio;
+mod codex_catalog;
 mod codex_desktop;
 mod codex_transport;
 mod discord_presence;
@@ -34,6 +35,7 @@ mod sound;
 mod terminal_shell_integration;
 mod ui_watch;
 mod watch;
+mod window_picture;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,12 +61,24 @@ use shells::ShellInfo;
 use sound::SoundPlayer;
 use watch::ProjectWatchManager;
 
+#[global_allocator]
+static ALLOCATOR: memory::PatientAllocator = memory::PatientAllocator;
+
 #[derive(Default)]
 struct DurableSettings(Mutex<()>);
 
 /// The workspace this process owns, and the lock that keeps it owned.
 #[derive(Default)]
-struct WorkspaceSlot(std::sync::OnceLock<(u32, Option<std::fs::File>)>);
+struct WorkspaceSlot(std::sync::OnceLock<ClaimedSlot>);
+
+#[derive(Default)]
+struct ClaimedSlot {
+    slot: u32,
+    lock: Option<std::fs::File>,
+    /// The last process on this workspace ended without saying goodbye: a
+    /// crash, a power cut, or the system ending it.
+    ended_unexpectedly: bool,
+}
 
 /// Whether F11 was pressed from a maximized window. Exclusive fullscreen
 /// on a frameless HWND has to drop maximize first or the webview undersizes,
@@ -278,9 +292,13 @@ const WORKSPACE_KEYS: [&str; 5] = [
 /// The first process takes slot 0, the workspace stored where it always was.
 /// Others take the next free slot. The OS drops a lock when its process ends,
 /// including after a crash, so a slot never stays claimed by a dead process.
-fn claim_workspace_slot(dir: &Path) -> (u32, Option<std::fs::File>) {
+///
+/// The file also records the run. It holds text while its owner is running and
+/// is emptied on a normal exit, so text found here was left by a process that
+/// never got to exit.
+fn claim_workspace_slot(dir: &Path) -> ClaimedSlot {
     if std::fs::create_dir_all(dir).is_err() {
-        return (0, None);
+        return ClaimedSlot::default();
     }
     for slot in 0..64u32 {
         let name = if slot == 0 { "workspace.lock".to_string() } else { format!("workspace-{slot}.lock") };
@@ -288,13 +306,36 @@ fn claim_workspace_slot(dir: &Path) -> (u32, Option<std::fs::File>) {
             break;
         };
         match file.try_lock() {
-            Ok(()) => return (slot, Some(file)),
+            Ok(()) => {
+                let ended_unexpectedly = file.metadata().is_ok_and(|metadata| metadata.len() > 0);
+                record_run(&file, true);
+                return ClaimedSlot { slot, lock: Some(file), ended_unexpectedly };
+            }
             Err(std::fs::TryLockError::WouldBlock) => continue,
             // Without working locks, keep the single shared workspace.
             Err(_) => break,
         }
     }
-    (0, None)
+    ClaimedSlot::default()
+}
+
+/// Synced right away, because a power cut is one of the exits to notice.
+fn record_run(mut file: &std::fs::File, running: bool) {
+    use std::io::{Seek, Write};
+    let written = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
+        if running { file.write_all(b"running") } else { Ok(()) }
+    });
+    if let Err(error) = written.and_then(|()| file.sync_all()) {
+        eprintln!("duckweed: could not record the state of this run: {error}");
+    }
+}
+
+/// Tell the next start that this process is ending on purpose.
+fn expect_exit(app: &AppHandle, expected: bool) {
+    let claimed = app.state::<WorkspaceSlot>();
+    if let Some(file) = claimed.0.get().and_then(|claimed| claimed.lock.as_ref()) {
+        record_run(file, !expected);
+    }
 }
 
 fn workspace_slot(app: &AppHandle) -> u32 {
@@ -302,9 +343,9 @@ fn workspace_slot(app: &AppHandle) -> u32 {
         .0
         .get_or_init(|| match app.path().app_data_dir() {
             Ok(dir) => claim_workspace_slot(&dir),
-            Err(_) => (0, None),
+            Err(_) => ClaimedSlot::default(),
         })
-        .0
+        .slot
 }
 
 /// Where a secondary workspace keeps its own copy of the workspace keys.
@@ -418,6 +459,30 @@ async fn settings_load(app: AppHandle) -> Result<HashMap<String, String>, String
 #[tauri::command]
 async fn workspace_slot_get(app: AppHandle) -> Result<u32, String> {
     blocking(move || Ok(workspace_slot(&app))).await
+}
+
+/// Whether the previous run of this workspace was cut short. Answers yes once:
+/// a page that reloads later belongs to this run, not to the one that died.
+#[tauri::command]
+async fn unexpected_exit_take(app: AppHandle) -> Result<bool, String> {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    blocking(move || {
+        workspace_slot(&app);
+        let unexpected = app.state::<WorkspaceSlot>().0.get().is_some_and(|claimed| claimed.ended_unexpectedly);
+        Ok(unexpected && !TAKEN.swap(true, std::sync::atomic::Ordering::AcqRel))
+    })
+    .await
+}
+
+/// The updater ends the process without an exit event, so the page announces
+/// it first, and takes it back when the update did not go through.
+#[tauri::command]
+async fn exit_expected(app: AppHandle, expected: bool) -> Result<(), String> {
+    blocking(move || {
+        expect_exit(&app, expected);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -551,9 +616,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(job)
-        .await
-        .map_err(|error| error.to_string())?
+    memory::blocking(job).await?
 }
 
 #[tauri::command]
@@ -913,6 +976,12 @@ async fn codex_recover_audio(
     }).await
 }
 
+#[tauri::command]
+async fn codex_persistent_catalog(app: AppHandle, codex_home: String) -> Result<Option<codex_catalog::PersistentCatalog>, String> {
+    let cache = app.path().app_cache_dir().map_err(|error| error.to_string())?;
+    blocking(move || Ok(codex_catalog::prepare(Path::new(&codex_home), &cache))).await
+}
+
 /// Browser and Computer Use connection settings for a new Codex provider thread.
 /// `None` means the ChatGPT desktop app is not running or not signed in.
 #[tauri::command]
@@ -1088,8 +1157,8 @@ fn home_path() -> PathBuf {
 /// The page's answer to a ping from the interface watch. Reaching this at
 /// all is the signal: the page ran a task and its IPC still works.
 #[tauri::command]
-async fn renderer_pulse(heap_mb: Option<u64>, frame_ms: Option<u64>) -> Result<(), String> {
-    ui_watch::pulse(heap_mb, frame_ms);
+async fn renderer_pulse(heap_mb: Option<u64>, frame_ms: Option<u64>, drawn: Option<bool>) -> Result<(), String> {
+    ui_watch::pulse(heap_mb, frame_ms, drawn.unwrap_or(false));
     Ok(())
 }
 
@@ -1452,7 +1521,7 @@ async fn project_search(
     generation: u64,
 ) -> Result<SearchResponse, String> {
     let current = manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    memory::blocking(move || {
         fs::search_projects(projects, query, generation, std::sync::Arc::new(current))
     })
     .await
@@ -1634,14 +1703,14 @@ fn recover_failed_webview(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                             // WebView2 callback. Release the UI thread before taking
                             // any channel locks, and reload only once ids are free.
                             let app = app.clone();
-                            tauri::async_runtime::spawn_blocking(move || {
+                            tauri::async_runtime::spawn(memory::blocking(move || {
                                 if let Some(manager) = app.try_state::<AgentProcManager>() {
                                     manager.recover_renderer();
                                 }
                                 if let Some(window) = main_window::get(&app) {
                                     let _ = window.reload();
                                 }
-                            });
+                            }));
                         }
                     }
                     Ok(())
@@ -1843,6 +1912,7 @@ fn main() {
             open_url,
             open_codex_desktop,
             codex_desktop_bridge,
+            codex_persistent_catalog,
             codex_recover_audio,
             open_agent_document,
             reveal_folder,
@@ -1856,6 +1926,8 @@ fn main() {
             settings_save,
             recovery_save,
             workspace_slot_get,
+            unexpected_exit_take,
+            exit_expected,
             mobile_push::mobile_status,
             mobile_push::mobile_pair_start,
             mobile_push::mobile_pair_poll,
@@ -1899,8 +1971,14 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running duckweed");
+        .build(tauri::generate_context!())
+        .expect("error while running duckweed")
+        .run(|app, event| {
+            // Signing out or shutting down ends agents the user never stopped.
+            if matches!(event, tauri::RunEvent::Exit) && !main_window::system_is_shutting_down() {
+                expect_exit(app, true);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -2037,14 +2115,43 @@ mod tests {
     #[test]
     fn each_live_process_claims_its_own_workspace_slot() {
         let directory = scratch_dir("slot-locks");
-        let (first, first_lock) = claim_workspace_slot(&directory);
-        let (second, second_lock) = claim_workspace_slot(&directory);
-        assert_eq!((first, second), (0, 1));
+        let first = claim_workspace_slot(&directory);
+        let second = claim_workspace_slot(&directory);
+        assert_eq!((first.slot, second.slot), (0, 1));
         // A closed (or crashed) owner frees its slot for the next start.
-        drop(first_lock);
-        let (again, again_lock) = claim_workspace_slot(&directory);
-        assert_eq!(again, 0);
-        drop((second_lock, again_lock));
+        drop(first);
+        let again = claim_workspace_slot(&directory);
+        assert_eq!(again.slot, 0);
+        drop((second, again));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn only_a_run_that_never_exited_counts_as_unexpected() {
+        let directory = scratch_dir("run-marker");
+        let first = claim_workspace_slot(&directory);
+        assert!(!first.ended_unexpectedly);
+        // Another window next to it is not evidence of a crash.
+        let second = claim_workspace_slot(&directory);
+        assert!(!second.ended_unexpectedly);
+
+        // Dropping the lock without a goodbye is what a crash looks like.
+        drop(first);
+        let after_crash = claim_workspace_slot(&directory);
+        assert_eq!((after_crash.slot, after_crash.ended_unexpectedly), (0, true));
+
+        record_run(after_crash.lock.as_ref().unwrap(), false);
+        drop(after_crash);
+        let after_exit = claim_workspace_slot(&directory);
+        assert!(!after_exit.ended_unexpectedly);
+
+        // An update that failed to install leaves the app running after all.
+        record_run(after_exit.lock.as_ref().unwrap(), false);
+        record_run(after_exit.lock.as_ref().unwrap(), true);
+        drop(after_exit);
+        let after_failed_update = claim_workspace_slot(&directory);
+        assert!(after_failed_update.ended_unexpectedly);
+        drop((second, after_failed_update));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

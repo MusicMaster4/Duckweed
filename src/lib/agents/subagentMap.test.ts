@@ -9,6 +9,16 @@ function task(callId: string, subagent: SubagentMeta = {}): ToolItem {
   };
 }
 
+/** Highest point of a message line, walking its curve. */
+function peak(d: string) {
+  const ys = [...d.matchAll(/,(-?[\d.]+)/g)].map(match => Number(match[1]));
+  return Math.min(...Array.from({ length: 401 }, (_, i) => {
+    let points = ys;
+    while (points.length > 1) points = points.slice(1).map((y, n) => points[n] + (y - points[n]) * i / 400);
+    return points[0];
+  }));
+}
+
 describe("agent map", () => {
   test("deduplicates nested calls and uses the top-level copy of a child", () => {
     const deep = task("deep", { prompt: "Run tests" });
@@ -98,6 +108,31 @@ describe("agent map", () => {
       expect(Math.abs(start - from.x)).toBeGreaterThan(15);
     }
     expect(flightPath(a, a).d).not.toContain("NaN");
+  });
+
+  test("a message never rises past its ceiling, however far it goes", () => {
+    const low = { x: 0, y: 277 };
+    for (const distance of [176, 700, 1500, 4000, 14000, 60000]) {
+      for (const y of [277, 41, 749]) {
+        const far = { x: distance, y };
+        const ceiling = Math.min(low.y, y) === 41 ? 12 : 209;
+        for (const [from, to] of [[low, far], [far, low]]) {
+          const { d, rest } = flightPath(from, to, ceiling);
+          expect(d).not.toMatch(/NaN|Infinity/);
+          expect(rest.y).toBeGreaterThanOrEqual(ceiling);
+          expect(rest.x).toBeGreaterThan(0);
+          expect(rest.x).toBeLessThan(distance);
+          expect(peak(d)).toBeGreaterThanOrEqual(ceiling - 0.2);
+          // A flattened bow uses all the height it has.
+          if (d.includes("C")) expect(peak(d)).toBeLessThan(ceiling + 1);
+        }
+      }
+    }
+    // Close agents keep the bow they had, distant ones get a flatter one.
+    expect(flightPath(low, { x: 352, y: 277 }, 209)).toEqual(flightPath(low, { x: 352, y: 277 }));
+    const { d, rest } = flightPath(low, { x: 14000, y: 277 }, 209);
+    expect(d).toContain(" C");
+    expect(rest.x / 14000).toBeCloseTo(0.58, 2);
   });
 
   test("places the note inside the map and off whatever it can avoid", () => {

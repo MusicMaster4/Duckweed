@@ -913,6 +913,7 @@ function createAdapter(agent: AgentId): AgentAdapter {
     case "codex-app-server":
       return createCodexAdapter(TAURI_RUNTIME ? {
         desktopBridge: codexDesktopBridge,
+        persistentCatalog: (codexHome) => invoke("codex_persistent_catalog", { codexHome }),
         recoverAudio: (source) => invoke("codex_recover_audio", source),
       } : {});
     case "acp":

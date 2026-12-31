@@ -97,6 +97,8 @@ export interface Persisted {
    * or from Settings.
    */
   confirmCloseRunning: boolean;
+  /** After an unexpected exit, offer to continue the interrupted threads. */
+  askResumeInterrupted: boolean;
   /** Left tool dock: whether it is showing, and how wide it was left. */
   toolsOpen: boolean;
   toolsWidth: number;
@@ -199,6 +201,7 @@ export function load(): Persisted | null {
       // Default on so a missing field from older saves still asks before killing work.
       confirmCloseRunning:
         typeof parsed.confirmCloseRunning === "boolean" ? parsed.confirmCloseRunning : true,
+      askResumeInterrupted: parsed.askResumeInterrupted !== false,
       toolsOpen: parsed.toolsOpen === true,
       toolsWidth: typeof parsed.toolsWidth === "number" ? parsed.toolsWidth : DEFAULT_TOOLS_WIDTH,
       tabs,
@@ -233,6 +236,7 @@ export function save(state: {
   automaticApproval: AutomaticApproval;
   inputMode: InputMode;
   confirmCloseRunning: boolean;
+  askResumeInterrupted: boolean;
   toolsOpen: boolean;
   toolsWidth: number;
   tabs: Tab[];
@@ -265,6 +269,7 @@ export function save(state: {
       automaticApproval: automaticApprovalSetting(state.automaticApproval),
       inputMode: state.inputMode,
       confirmCloseRunning: state.confirmCloseRunning,
+      askResumeInterrupted: state.askResumeInterrupted,
       toolsOpen: state.toolsOpen,
       toolsWidth: state.toolsWidth,
       tabs: state.tabs.map((t) => ({

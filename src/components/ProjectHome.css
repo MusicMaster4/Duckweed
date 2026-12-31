@@ -189,6 +189,10 @@
   color: var(--text-dim);
 }
 
+.project-home-grid .project-deleted {
+  color: var(--amber);
+}
+
 .project-folder-paper,
 .project-folder-front {
   transform-origin: center bottom;

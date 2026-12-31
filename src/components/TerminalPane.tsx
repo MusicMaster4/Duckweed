@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 import * as bus from "../lib/bus";
 import type { CompletionFlash } from "../lib/completionHighlights";
-import { completionLabel, completionTooltip, matchesScheduleDestination, REPEAT_MINUTES } from "../lib/scheduledSend";
+import { completionLabel, completionTooltip, matchesScheduleDestination, repeatLabel, validRepeatCount } from "../lib/scheduledSend";
 import type { AgentTarget, ScheduledSend, SubmitDelivery, TimedSend } from "../lib/scheduledSend";
 import type { AgentImageAttachment } from "../lib/agents/types";
 import * as agentSessions from "../lib/agents/session";
@@ -14,6 +14,7 @@ import { AgentSurface } from "./agent/AgentSurface";
 import { CommandInput } from "./CommandInput";
 import { CompletionSchedule } from "./CompletionSchedule";
 import { PaneWelcome } from "./PaneWelcome";
+import { RepeatFields, repeatCount, repeatSettings } from "./RepeatFields";
 import { SearchBar } from "./SearchBar";
 
 /** Brief "Copied" chip shown at the cursor after right-click copy. */
@@ -99,8 +100,8 @@ export const TerminalPane = memo(function TerminalPane({
   const [timedError, setTimedError] = useState("");
   const [messageText, setMessageText] = useState("");
   const [editingTimedMessage, setEditingTimedMessage] = useState<TimedSend | null>(null);
-  const [minutes, setMinutes] = useState(0);
-  const [deliveries, setDeliveries] = useState(3);
+  const [settings, setSettings] = useState(repeatSettings);
+  const { minutes } = settings;
   const timedHeading = editingTimedMessage ? "Edit scheduled message" : "Schedule message";
   useEffect(() => bus.on("thread:schedule", ({ termId, ...rect }) => {
     if (node.term !== termId) return;
@@ -113,8 +114,7 @@ export const TerminalPane = memo(function TerminalPane({
   const openTimedMessage = (send?: TimedSend) => {
     const at = send?.at ?? Math.ceil((Date.now() + 5 * 60_000) / 60_000) * 60_000;
     setEditingTimedMessage(send ?? null);
-    setMinutes(send?.repeat?.minutes ?? 0);
-    setDeliveries(send?.repeat?.remaining ?? 3);
+    setSettings(repeatSettings(send?.repeat));
     setMessageText(send?.text ?? "");
     setTimedAt(localDateTime(at));
     setTimedError("");
@@ -403,7 +403,7 @@ export const TerminalPane = memo(function TerminalPane({
                         >
                           <span className="pane-tools-scheduled-mark" aria-hidden="true" />
                           <span className="pane-tools-message-summary">
-                            <strong>{new Date(send.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}{send.repeat && ` · ${send.repeat.remaining} left`}</strong>
+                            <strong>{new Date(send.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}{send.repeat && ` · ${repeatLabel(send.repeat.remaining)}`}</strong>
                             {!compatible(send) && <span>Paused until the original thread resumes</span>}
                             <span className="pane-tools-message-preview" title={send.text}>{send.text || (send.images?.length ? "Image attachment" : "Terminal draft")}</span>
                           </span>
@@ -450,13 +450,17 @@ export const TerminalPane = memo(function TerminalPane({
                     return;
                   }
                   const session = agentSessions.get(node.term);
-                  if (minutes && (!session?.sessionId || !messageText.trim() || !Number.isInteger(deliveries) ||
-                    deliveries < 1 || deliveries > 24)) {
-                    setTimedError("Enter a message and choose 1 to 24 sends in an established agent thread.");
+                  const remaining = repeatCount(settings);
+                  if (!validRepeatCount(remaining)) {
+                    setTimedError("Enter a positive whole number of sends or choose Repeat until canceled.");
+                    return;
+                  }
+                  if (minutes && (!session?.sessionId || !messageText.trim())) {
+                    setTimedError("Enter a message in an established agent thread to repeat it.");
                     return;
                   }
                   const repeat = minutes && session?.sessionId
-                    ? { minutes, remaining: deliveries, agent: session.agent, sessionId: session.sessionId }
+                    ? { minutes, remaining, agent: session.agent, sessionId: session.sessionId }
                     : undefined;
                   if (!onScheduleTimedSend(node.term, { at, text: messageText, repeat }, editingTimedMessage ?? undefined)) {
                     setTimedError(at <= Date.now() ? "Choose a future date and time." : "This message is no longer pending.");
@@ -477,17 +481,8 @@ export const TerminalPane = memo(function TerminalPane({
                   />
                   {(agentUi || editingTimedMessage?.repeat) && (
                     <div className="thread-repeat">
-                      <label>Repeat
-                        <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
-                          <option value={0}>Once</option>
-                          {REPEAT_MINUTES.map(m =>
-                            <option key={m} value={m}>Every {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
-                        </select>
-                      </label>
-                      {minutes > 0 && <label>Total sends
-                        <input type="number" min="1" max="24" value={deliveries || ""}
-                          onChange={e => setDeliveries(Number(e.target.value))} />
-                      </label>}
+                      <RepeatFields label="Total sends" value={settings}
+                        onChange={value => { setSettings(value); setTimedError(""); }} />
                     </div>
                   )}
                   {timedError && <div className="pane-tools-form-error" role="alert">{timedError}</div>}

@@ -35,6 +35,8 @@ import {
 } from "../../lib/agentWorkflow";
 import { workStatusLabel } from "../../lib/agentWorkDuration";
 import { confirmCloseRunning } from "../../lib/confirmClose";
+import { clearInterrupted } from "../../lib/interruptions";
+import { InterruptedNotice } from "../InterruptedNotice";
 import { writeClipboardText } from "../../lib/clipboard";
 import { Tooltip } from "../Tooltip";
 import * as bus from "../../lib/bus";
@@ -564,6 +566,7 @@ export function AgentSurface({
           pinnedRef.current = true;
           userPausedRef.current = false;
           setShowJumpToBottom(false);
+          clearInterrupted(termId);
           void agents.newChat(termId).then((failure) => {
             // A failed relaunch leaves no agent session to render. Return the
             // pane to its shell instead of leaving the custom surface empty.
@@ -1090,6 +1093,7 @@ export function AgentSurface({
                 <span>Jump to bottom</span>
               </button>
             )}
+            {!session.permission && <InterruptedNotice termId={termId} />}
             <AgentComposer
               session={session}
               active={active && !session.permission && resumeQuery === null}
@@ -1148,6 +1152,7 @@ export function AgentSurface({
             pinnedRef.current = true;
             userPausedRef.current = false;
             setShowJumpToBottom(false);
+            clearInterrupted(termId);
             void agents.resume(termId, chosen.id, chosen.title).then((failure) => {
               // Only the relaunching agents can fail this way, and a failed
               // relaunch leaves no session to render the reason in. Handing

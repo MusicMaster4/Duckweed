@@ -60,7 +60,7 @@ pub async fn project_describe(request: DescribeRequest) -> Result<String, String
         }
         jobs.insert(id.clone(), cancel.clone());
     }
-    let result = tauri::async_runtime::spawn_blocking(move || describe(request, &cancel)).await;
+    let result = crate::memory::blocking(move || describe(request, &cancel)).await;
     JOBS.lock().unwrap().remove(&id);
     result.unwrap_or(Err(FAILED)).map_err(str::to_owned)
 }
@@ -312,9 +312,9 @@ fn describe(request: DescribeRequest, cancel: &AtomicBool) -> Attempt<String> {
     let writer = child
         .stdin
         .take()
-        .map(|mut input| thread::spawn(move || input.write_all(message.as_bytes())));
+        .map(|mut input| crate::memory::spawn(move || input.write_all(message.as_bytes())));
     let stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
+    let reader = crate::memory::spawn(move || {
         let mut bytes = Vec::new();
         stdout
             .take(MAX_OUTPUT as u64 + 1)

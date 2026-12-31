@@ -62,6 +62,16 @@ export function completionTooltip(send: ScheduledSend): string {
   return completionTargets(send).map(target => target.targetLabel).join("\n");
 }
 
+export type RepeatCount = number | "unlimited";
+
+export function validRepeatCount(count: RepeatCount): boolean {
+  return count === "unlimited" || (Number.isSafeInteger(count) && count > 0);
+}
+
+export function repeatLabel(count: RepeatCount): string {
+  return count === "unlimited" ? "Until canceled" : `${count} left`;
+}
+
 export const REPEAT_MINUTES = [5, 15, 30, 60, 120, 240, 1440] as const;
 
 /** One independent message, or a legacy live draft, to submit at a local time. */
@@ -72,8 +82,8 @@ export interface TimedSend {
   images?: AgentImageAttachment[];
   destination?: ScheduleDestination;
   source?: "terminal" | "custom";
-  /** A finite series belongs to a provider conversation, never its underlying shell. */
-  repeat?: { minutes: number; remaining: number; agent: string; sessionId: string };
+  /** A series belongs to a provider conversation, never its underlying shell. */
+  repeat?: { minutes: number; remaining: RepeatCount; agent: string; sessionId: string };
 }
 
 export function validRepeat(send: TimedSend): boolean {
@@ -81,7 +91,7 @@ export function validRepeat(send: TimedSend): boolean {
   return repeat === undefined || Boolean(repeat && typeof send.text === "string" && send.text.trim() &&
     typeof repeat.agent === "string" && repeat.agent && typeof repeat.sessionId === "string" && repeat.sessionId &&
     Number.isInteger(repeat.minutes) && repeat.minutes >= 5 && repeat.minutes <= 1440 &&
-    Number.isInteger(repeat.remaining) && repeat.remaining >= 1 && repeat.remaining <= 24);
+    validRepeatCount(repeat.remaining));
 }
 
 export function matchesRepeatDestination(
@@ -204,12 +214,12 @@ export function deliverDueMessageQueues(
         continue;
       }
       changed = true;
-      if (send.repeat && validRepeat(send) && send.repeat.remaining > 1) {
+      if (send.repeat && validRepeat(send) && send.repeat.remaining !== 1) {
         // Skip missed intervals after sleep. Never send a burst to catch up.
         pending.push({
           ...send,
           at: now + send.repeat.minutes * 60_000,
-          repeat: { ...send.repeat, remaining: send.repeat.remaining - 1 },
+          repeat: { ...send.repeat, remaining: send.repeat.remaining === "unlimited" ? "unlimited" : send.repeat.remaining - 1 },
         });
       }
     }

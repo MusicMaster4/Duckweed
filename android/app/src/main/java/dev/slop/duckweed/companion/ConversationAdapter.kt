@@ -122,7 +122,7 @@ class ConversationAdapter(
             val messageAttachment = message.attachments.firstOrNull()
             text.visibility = if (message.response.isNullOrBlank() && messageAttachment != null) View.GONE else View.VISIBLE
             attachment.visibility = if (messageAttachment == null) View.GONE else View.VISIBLE
-            attachment.text = messageAttachment?.name
+            attachment.text = if (message.attachments.size > 1) "${message.attachments.size} images" else messageAttachment?.name
             val preview = messageAttachment?.let(::attachmentPreview)
             attachmentImage.setImageBitmap(preview)
             attachmentImage.visibility = if (preview == null) View.GONE else View.VISIBLE

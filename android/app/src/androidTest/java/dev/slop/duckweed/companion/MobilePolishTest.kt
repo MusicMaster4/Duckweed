@@ -54,7 +54,7 @@ class MobilePolishTest {
         now = System.currentTimeMillis()
         context.deleteDatabase("duckweed-messages.db")
         WorkspaceStore(context).remove(pairId)
-        DraftStore(context).save(pairId, terminalId, ConversationDraft("", null))
+        DraftStore(context).save(pairId, terminalId, ConversationDraft(""))
         SecretStore.save(context, PairCredentials(pairId, "https://127.0.0.1:1", "A".repeat(43), "B".repeat(43), "test-device", "Test device"))
         WorkspaceStore(context).put(snapshot())
     }

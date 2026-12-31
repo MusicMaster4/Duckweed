@@ -59,6 +59,8 @@ interface Props {
   autoApproveLockedRequests: boolean;
   automaticApproval: AutomaticApproval;
   confirmCloseRunning: boolean;
+  /** Offer to continue interrupted threads after an unexpected exit. */
+  askResumeInterrupted: boolean;
   /** Windows Explorer folder verbs; null when unavailable. */
   explorerIntegration: ShellIntegrationStatus | null;
   shell: string | null;
@@ -87,6 +89,7 @@ interface Props {
   onAutoApproveLockedRequests: (enabled: boolean) => void;
   onAutomaticApproval: (setting: AutomaticApproval) => void;
   onToggleConfirmCloseRunning: () => void;
+  onToggleAskResumeInterrupted: () => void;
   onToggleExplorerTab: () => void;
   onToggleExplorerWindow: () => void;
   /** Asks for confirmation first; resolves true when history was cleared. */
@@ -213,6 +216,7 @@ export function SettingsMenu({
   autoApproveLockedRequests,
   automaticApproval,
   confirmCloseRunning,
+  askResumeInterrupted,
   explorerIntegration,
   shell,
   shells,
@@ -240,6 +244,7 @@ export function SettingsMenu({
   onAutoApproveLockedRequests,
   onAutomaticApproval,
   onToggleConfirmCloseRunning,
+  onToggleAskResumeInterrupted,
   onToggleExplorerTab,
   onToggleExplorerWindow,
   onResetSuggestions,
@@ -305,6 +310,9 @@ export function SettingsMenu({
   const backgroundWaitHit = matches(
     "background work process waiting running inbox triangle threads still running reply ready",
   );
+  const interruptedHit = matches(
+    "ask to continue interrupted threads resume restart crash closed unexpectedly power outage popup alert inbox",
+  );
   const unusedThreadsHit = matches(
     "close idle threads automatically unused days old cleanup inactive",
   );
@@ -336,7 +344,7 @@ export function SettingsMenu({
   const showAgents =
     (section === "General" || section === "Agents" || searching) &&
     (agentUiHit || AGENT_IDS.some(agentUiAgentHit) || capacityReplyHit || automaticApprovalHit ||
-      advanceAfterSendHit || inboxReviewHit || backgroundWaitHit || unusedThreadsHit || sleepIdleHit ||
+      advanceAfterSendHit || inboxReviewHit || backgroundWaitHit || interruptedHit || unusedThreadsHit || sleepIdleHit ||
       matches(
         "active turn messages follow-up queue steer send now alt shift enter agent delivery",
       ) ||
@@ -828,6 +836,23 @@ export function SettingsMenu({
                     </span>
                   </span>
                   <SettingsToggle enabled={backgroundWaitInInbox} />
+                </button>
+              )}
+              {interruptedHit && (
+                <button
+                  type="button"
+                  className="settings-row settings-action"
+                  aria-pressed={askResumeInterrupted}
+                  onClick={onToggleAskResumeInterrupted}
+                >
+                  <span className="settings-copy">
+                    <strong>Ask to continue interrupted threads</strong>
+                    <span>
+                      When Duckweed closes unexpectedly, offer to continue the threads that were working.
+                      They return to your Inbox either way
+                    </span>
+                  </span>
+                  <SettingsToggle enabled={askResumeInterrupted} />
                 </button>
               )}
               {unusedThreadsHit && (

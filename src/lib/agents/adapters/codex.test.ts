@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 
+import { mobileSlashCommands } from "../../mobileWorkspace";
 import type { AdapterContext } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
 import { subagentInteractions } from "../subagentInteractions";
@@ -498,6 +499,79 @@ describe("codex adapter", () => {
     expect(h.sent.filter(message => message.method === "model/list")).toHaveLength(6);
   });
 
+  async function openWithCatalog(config: Record<string, unknown> = { model_provider: "cliproxy" }) {
+    const model = "gpt-6.3-astra";
+    const catalog = { path: "C:/cache/models.json", models: [model] };
+    const h = harness({}, { persistentCatalog: async () => catalog });
+    const data = [model, "gpt-6.2-astra"].map(id => ({
+      id, defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+    }));
+    const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+    const answer = (method: string, result: unknown) => {
+      const frame = h.sent.findLast(message => message.method === method)!;
+      h.feed({ id: frame.id, result });
+    };
+    h.adapter.start(h.ctx);
+    answer("initialize", { codexHome: "C:/codex" });
+    await flush();
+    answer("config/read", { config });
+    answer("account/read", { requiresOpenaiAuth: false });
+    await flush();
+    if (h.sent.some(frame => frame.method === "model/list")) {
+      answer("model/list", { data });
+      await flush();
+    }
+    return { ...h, catalog, data, answer, flush, model };
+  }
+
+  test("uses the thread catalog for Android effort choices, sending and resuming", async () => {
+    const h = await openWithCatalog();
+    const thread = { thread: { id: "thread_1" }, model: h.model, modelProvider: "cliproxy" };
+    const config = { model_catalog_json: h.catalog.path };
+    expect(h.sent.at(-1)).toMatchObject({ method: "thread/start", params: { config } });
+    h.answer("thread/start", thread);
+    await h.flush();
+    h.answer("model/list", { data: h.data });
+    await h.flush();
+    const options = () => mobileSlashCommands(h.state()).find(command => command.name === "/effort")?.options;
+    expect(options()?.map(row => row.value)).toEqual([...h.data[0].supportedReasoningEfforts, "persistent"]);
+    const resumed = h.adapter.resume?.("thread_1", h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ method: "thread/resume", params: { config } });
+    h.answer("thread/resume", thread);
+    await h.flush();
+    h.answer("model/list", { data: h.data });
+    await resumed;
+    h.adapter.command?.("/effort persistent", h.ctx);
+    expect(options()?.find(row => row.current)?.value).toBe("persistent");
+    h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { model: h.model, effort: "persistent" } });
+    h.notify("thread/settings/updated", { threadId: "thread_1", threadSettings: { model: h.model, effort: "persistent" } });
+    expect(options()?.find(row => row.current)?.value).toBe("persistent");
+    h.adapter.command?.("/model gpt-6.2-astra", h.ctx);
+    expect(options()?.some(row => row.value === "persistent")).toBeFalse();
+    expect(h.state().effort).toBe("medium");
+    await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+  });
+
+  test("keeps explicit catalogs and other providers, and falls back if Codex rejects the catalog", async () => {
+    for (const config of [{ model_provider: "openai" }, { model_provider: "cliproxy", model_catalog_json: "custom.json" }, undefined]) {
+      const h = await openWithCatalog(config);
+      if (!config) {
+        h.feed({ id: h.sent.at(-1)?.id, error: { code: -32600, message: "invalid catalog" } });
+        await h.flush();
+      }
+      expect(h.sent.at(-1)).toMatchObject({ method: "thread/start", params: { cwd: h.ctx.cwd } });
+      expect(h.sent.at(-1)?.params).not.toHaveProperty("config");
+      h.answer("thread/start", { thread: { id: "thread_1" }, model: h.model, modelProvider: config?.model_provider ?? "cliproxy" });
+      await h.flush();
+      h.answer("model/list", { data: h.data });
+      await h.flush();
+      expect(h.state().models[0].efforts).not.toContain("persistent");
+      await h.adapter.dispose?.(h.ctx, { preserveWork: true });
+    }
+  });
+
   test("offers only the efforts the CLIProxy catalog lets Codex run and sends the selection", async () => {
     const h = harness();
     await h.handshake({ modelProvider: "cliproxy", model: "gpt-6.3-astra" });
@@ -634,7 +708,7 @@ describe("codex adapter", () => {
     h.feed({ id: reload.id, result: {} });
     await Promise.resolve(); await Promise.resolve();
     const calls = h.sent.filter((message) =>
-      ["skills/list", "app/list", "plugin/list", "hooks/list", "mcpServerStatus/list"].includes(
+      ["skills/list", "app/list", "plugin/installed", "hooks/list", "mcpServerStatus/list"].includes(
         String(message.method),
       ),
     );
@@ -679,7 +753,7 @@ describe("codex adapter", () => {
                 ],
                 nextCursor: null,
               }
-            : call.method === "plugin/list"
+            : call.method === "plugin/installed"
               ? { marketplaces: [] }
               : { data: [] };
       h.feed({ jsonrpc: "2.0", id: call.id, result });
@@ -687,7 +761,9 @@ describe("codex adapter", () => {
 
     expect(calls.find(call => call.method === "skills/list")?.params).toMatchObject({ forceReload: true });
     expect(calls.find(call => call.method === "app/list")?.params).toMatchObject({ forceRefetch: true, threadId: "thread_1" });
-    expect(calls.find(call => call.method === "plugin/list")?.params).toMatchObject({ forceRefetch: true });
+    expect(calls.find(call => call.method === "plugin/installed")?.params).toEqual({ cwds: [h.ctx.cwd] });
+    // The full catalog is large enough to end the service connection.
+    expect(h.sent.some(message => message.method === "plugin/list")).toBe(false);
     const extensions = await refresh;
     expect(extensions).toEqual([
       expect.objectContaining({
@@ -740,7 +816,7 @@ describe("codex adapter", () => {
     const reload = h.sent.find(message => message.method === "config/mcpServer/reload")!;
     h.feed({ id: reload.id, error: { code: -32601, message: "Method not found" } });
     await Promise.resolve(); await Promise.resolve();
-    for (const call of h.sent.filter(message => ["skills/list", "app/list", "plugin/list", "hooks/list", "mcpServerStatus/list"].includes(String(message.method)))) {
+    for (const call of h.sent.filter(message => ["skills/list", "app/list", "plugin/installed", "hooks/list", "mcpServerStatus/list"].includes(String(message.method)))) {
       h.feed({ id: call.id, result: call.method === "mcpServerStatus/list" ? { data: [
         { name: "connected", runtimeStatus: "connected" },
         { name: "starting", runtimeStatus: "starting" },

@@ -11,6 +11,8 @@ import { workspaceRecovery } from "../lib/workspaceRecovery";
 export interface ThreadSource {
   tabs: Tab[];
   unread: ReadonlySet<string>;
+  /** Threads an unexpected exit cut short. */
+  interrupted?: ReadonlyMap<string, number>;
   reviews?: ReadonlyMap<string, number>;
   working: ReadonlySet<string>;
   scheduled: ReadonlyMap<string, ScheduledSend>;
@@ -22,7 +24,7 @@ export function agentRow(term: string) {
   return state ? agentRowFields(state, agents.listedStatus(term), agents.hasDraft(term)) : null;
 }
 
-function readThreads({ tabs, unread, reviews, working, scheduled, timed }: ThreadSource): Thread[] {
+function readThreads({ tabs, unread, reviews, interrupted, working, scheduled, timed }: ThreadSource): Thread[] {
   const occurrences = new Map<string, number>();
   return tabs.flatMap(tab => leaves(tab.root).map((node): Thread => {
     const term = node.term;
@@ -48,6 +50,7 @@ function readThreads({ tabs, unread, reviews, working, scheduled, timed }: Threa
       status,
       unread: unread.has(term),
       reviewed: reviews?.has(term),
+      interrupted: interrupted?.has(term),
       backgroundWait: session?.backgroundWait ?? false,
       at: session?.at ?? meta?.processStartedAt ?? 0,
       activeAt: Math.max(session?.lastPromptAt ?? meta?.processStartedAt ?? 0, uidTime(node.id)),

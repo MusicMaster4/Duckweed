@@ -93,7 +93,10 @@ For a plain shell, right-click a project and choose **Open terminal**, use
 beside **Open folder** opens Duckweed's own reusable `experiments` folder in
 the app data directory.
 
-Unavailable folders turn gray and keep their place. Right-click or press
+Deleted or unavailable folders turn gray and keep their place for a day. After
+that they leave the list, but Duckweed keeps their name and description, so a
+search still finds them and marks deleted folders. A folder that comes back returns to the
+list. Right-click or press
 `Shift+F10` on a folder to open the [project preview](docs/images/duckweed-project-preview.png).
 It shows a description, file counts, open threads, local agent history
 and token ranking. Counts depend on available local records. Antigravity reports conversations without token totals.
@@ -157,7 +160,8 @@ to start from the current commit on a fresh
 in the original checkout. Closing a thread keeps its worktree on disk.
 
 **Follow up** schedules a message for one or more established agent threads.
-Choose when to start and optionally repeat up to 24 times per thread. Delivery
+Choose when to start and how often to repeat. Enter a total number of sends
+per thread or select **Repeat until canceled**. Delivery
 waits for each conversation to become idle. Missed intervals do not cause a
 burst after sleep. Keep Duckweed open and use **Scheduled** to inspect or
 cancel pending messages. To keep the computer awake until the queue clears,

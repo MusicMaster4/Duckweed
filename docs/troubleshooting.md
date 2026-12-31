@@ -67,6 +67,14 @@ restarted. Agents keep running and reattach to the new page. The record is
 followed by a `render_process_exited` line with the reason `terminated`.
 Set `DUCKWEED_RENDERER_RECOVERY=0` to record without restarting.
 
+On Windows, Duckweed also checks that its window shows something. A graphics
+driver reset can leave it black while the page behind it still works. This is
+recorded as `window_blank` and the page is painted again, without a click.
+`window_painted` follows with the time it took. If the window stays black for
+about ten checks, it is replaced and agents reattach to the new one. A
+`gpu_process_exited` line just before it points to the driver: look for
+`nvlddmkm`, `amdwddmg` or `Display` errors in the Windows System log.
+
 For a frozen conversation, search for the session ID or terminal ID. In a
 `write_probe`, compare `ticket` with `written`. An equal or higher `written`
 means the input reached the agent. If `latestTicket` matches the pending

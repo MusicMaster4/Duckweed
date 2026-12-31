@@ -32,6 +32,9 @@ test("workspace saves and reloads all projects, preserving recency and removing 
     expect(loaded.sleepIdleMinutes).toBe(5);
     // Older saves never start sending prompts to OpenRouter.
     expect(loaded.autoNameThreads).toBe(false);
+    expect(loaded.askResumeInterrupted).toBe(true);
+    save({ ...loaded, tabs: [], activeTabId: "", askResumeInterrupted: false });
+    expect(load()?.askResumeInterrupted).toBe(false);
     const promoted = pushRecent(loaded.recents, "d:\\Work\\2047");
     const expected = ["d:\\Work\\2047", ...paths.slice(0, -1)];
     expect(promoted).toEqual(expected);

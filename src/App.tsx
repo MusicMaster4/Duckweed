@@ -50,9 +50,13 @@ import { ThreadSidebar } from "./components/ThreadSidebar";
 import { ThreadLauncher } from "./components/ThreadLauncher";
 import { parseAgentLaunch, projectAgentLaunch, type AgentLaunch } from "./lib/agents/launch";
 import { ThreadIcon } from "./components/ThreadIcon";
+import { InterruptedThreadsDialog, type InterruptedThread } from "./components/InterruptedThreadsDialog";
+import {
+  clearInterrupted, findInterrupted, getInterrupted, markInterrupted, restoreInterrupted, subscribeInterrupted,
+} from "./lib/interruptions";
 import { useProjectCatalog } from "./hooks/useProjectCatalog";
 import { useProjectColors } from "./hooks/useProjectColors";
-import { continuationFrom, continuationPrompt, flattenThreads, mobileThreadOrder, navigationOrder, projectKey, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
+import { continuationFrom, continuationPrompt, flattenThreads, mobileThreadOrder, navigationOrder, projectKey, RESUME_INTERRUPTED, threadTitle, type ThreadRequest, type ThreadStart } from "./lib/threads";
 import { tabActivity } from "./lib/threadActivity";
 import "./threads.css";
 import { ChangesPanel } from "./components/ChangesPanel";
@@ -120,6 +124,8 @@ import {
   frontendReady,
   agentAutomaticApproval,
   agentProcLiveIds,
+  exitExpected,
+  unexpectedExitTake,
   listShells,
   mobileAckCommand,
   mobileCancelCompletion,
@@ -203,6 +209,8 @@ interface OpenFileState {
 const DEFAULT_FONT_SIZE = 13.5;
 const QUICK_MOTION_MS = 140;
 const TAURI_RUNTIME = "__TAURI_INTERNALS__" in window;
+// The native side answers once, so every later reader shares this result.
+const unexpectedExit = TAURI_RUNTIME ? unexpectedExitTake().catch(() => false) : Promise.resolve(false);
 
 
 async function confirmUpdateWithRunningProcesses(): Promise<boolean> {
@@ -340,6 +348,7 @@ function boot() {
       automaticApproval: saved.automaticApproval,
       inputMode: saved.inputMode,
       confirmCloseRunning: saved.confirmCloseRunning,
+      askResumeInterrupted: saved.askResumeInterrupted,
       toolsOpen: saved.toolsOpen,
       toolsWidth: saved.toolsWidth,
     };
@@ -371,6 +380,7 @@ function boot() {
     automaticApproval: automaticApprovalSetting(),
     inputMode: "editor" as terminals.InputMode,
     confirmCloseRunning: true,
+    askResumeInterrupted: true,
     toolsOpen: false,
     toolsWidth: DEFAULT_TOOLS_WIDTH,
   };
@@ -386,7 +396,11 @@ function isTextField(target: EventTarget | null): boolean {
 }
 
 export default function App() {
-  const initial = useMemo(boot, []);
+  const initial = useMemo(() => {
+    const restored = boot();
+    restoreInterrupted(restored.tabs.flatMap(tab => leaves(tab.root).map(node => node.term)));
+    return restored;
+  }, []);
   const dailyUsage = useDailyUsage();
   const dailyLocked = dailyUsage.locked;
   const dailyLockedRef = useRef(dailyLocked);
@@ -448,6 +462,9 @@ export default function App() {
     setConfirmCloseRunningEnabled(initial.confirmCloseRunning);
     return initial.confirmCloseRunning;
   });
+  const [askResumeInterrupted, setAskResumeInterrupted] = useState(initial.askResumeInterrupted);
+  const [resumeDialog, setResumeDialog] = useState(false);
+  const interrupted = useSyncExternalStore(subscribeInterrupted, getInterrupted);
   /** null = not Windows / unknown; settings hides the rows until we know. */
   const [explorerIntegration, setExplorerIntegration] = useState<ShellIntegrationStatus | null>(
     null,
@@ -553,8 +570,14 @@ export default function App() {
     saveWorkspaceRef.current();
     agentSessions.flushRecovery();
     await flushDurableStorage();
+    // The user chose this exit, so the next start must not report a crash.
+    if (TAURI_RUNTIME) await exitExpected(true).catch(() => {});
   }, []);
   const updater = useUpdater({ beforeInstall: confirmUpdateWithRunningProcesses, beforeExit: saveBeforeUpdate });
+  const updateFailed = updater.status.kind === "failed";
+  useEffect(() => {
+    if (TAURI_RUNTIME && updateFailed) void exitExpected(false).catch(() => {});
+  }, [updateFailed]);
 
   // Handlers read state through refs so keyboard shortcuts and pointer drags
   // never act on a stale snapshot.
@@ -642,25 +665,20 @@ export default function App() {
   // Recency changes without a tabs update, so navigation reads it on demand.
   const recentTabs = useCallback(() => navigationOrder(tabsRef.current, projectPins, tabActivity), [projectPins]);
   // Include pinned and restored folders from older workspaces, too.
-  const projectPaths = useMemo(() => uniqueProjectPaths(
+  const knownProjectPaths = useMemo(() => uniqueProjectPaths(
     [...projectPins, ...recents, ...openPaths],
   ), [projectPins, recents, openPaths]);
   const appearance = useProjectAppearance(tabs);
-  // Forget folders that stayed missing for a week. A folder with an open
-  // thread stays until that thread closes.
-  const forgetMissingProjects = useCallback((paths: string[]) => {
-    const gone = new Set(paths.map(projectKey).filter(key => !openKeys.has(key)));
-    if (!gone.size) return;
-    const keep = (list: string[]) => list.some(item => gone.has(projectKey(item)))
-      ? list.filter(item => !gone.has(projectKey(item))) : list;
-    setRecents(keep);
-    setProjectPins(keep);
-  }, [openKeys]);
-  const { catalog, settings: projectSettings, check: checkProjects } = useProjectCatalog(
-    projectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
-    forgetMissingProjects,
+  // Folders gone for a day leave every list, but recents and pins keep them so
+  // project search can still find them and they return if the folder does.
+  const { catalog, listed: projectPaths, settings: projectSettings, check: checkProjects } = useProjectCatalog(
+    knownProjectPaths, openPaths, home ? undefined : project?.path, TAURI_RUNTIME && booted && !dailyLocked, home && !settingsActive, appearance.saved,
   );
-  const [colors, changeColor] = useProjectColors(tabs, projectPaths);
+  const listedRecents = useMemo(() => {
+    const listed = new Set(projectPaths.map(projectKey));
+    return recents.filter(path => listed.has(projectKey(path)));
+  }, [recents, projectPaths]);
+  const [colors, changeColor] = useProjectColors(tabs, knownProjectPaths);
   const displayProject = useMemo(() => project ? { ...project, name: appearance.name(project.path) } : null, [project, appearance.name]);
   const projectColor = project ? colors[projectKey(project.path)] : undefined;
   // The relay subscriptions follow terminal lifetimes, not every edit to a project.
@@ -792,6 +810,7 @@ export default function App() {
   // or a schedule. Only a local send may also change the visible thread.
   const resolveInbox = useCallback((termId: string) => {
     inboxAttention.current.delete(termId);
+    clearInterrupted(termId);
     dismiss(termId);
     if (unreadTermIdsRef.current.has(termId)) acknowledgeTerm(termId);
   }, [acknowledgeTerm, dismiss]);
@@ -984,6 +1003,7 @@ export default function App() {
   const releaseTerm = useCallback((term: string) => {
     terminals.dispose(term);
     workspaceRecovery.remove(term);
+    clearInterrupted(term);
     if (timedSendsRef.current.has(term)) {
       const nextTimedSends = new Map(timedSendsRef.current);
       nextTimedSends.delete(term);
@@ -1279,6 +1299,19 @@ export default function App() {
     };
   }, [scheduledSends, dailyLocked, cancelSchedule, sendDraftNow, wakeTerm]);
 
+  // Continuing goes through the scheduler, which wakes a suspended agent, waits
+  // for it to be ready and leaves an unsent draft alone.
+  const continueInterrupted = useCallback((terms: readonly string[]) => {
+    for (const term of terms) {
+      if (!getInterrupted().has(term)) continue;
+      if (scheduleTimedSend(term, { at: Date.now() + 500, text: RESUME_INTERRUPTED })) resolveInbox(term);
+    }
+  }, [scheduleTimedSend, resolveInbox]);
+  useEffect(() => bus.on("thread:continue", ({ termId }) => continueInterrupted([termId])), [continueInterrupted]);
+  // A thread that picks its work up by itself, like a Codex turn that kept
+  // running in the shared service, is not interrupted anymore.
+  useEffect(() => agentSessions.subscribeTurnStart(clearInterrupted), []);
+
   const beforeScheduledSubmit = useCallback(
     (
       termId: string,
@@ -1486,6 +1519,7 @@ export default function App() {
               backgroundWait,
               unread: unreadOnDesktop,
               reviewed: mobileView.current.reviews.has(node.term),
+              interrupted: getInterrupted().has(node.term),
               backgroundWaitInInbox: mobileView.current.backgroundWaitInInbox,
             });
             const reviewUntil = mobileView.current.reviews.get(node.term);
@@ -1722,7 +1756,7 @@ export default function App() {
 
   useEffect(() => {
     window.dispatchEvent(new Event("duckweed:mobile-read"));
-  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, backgroundWaitInInbox, inboxReviewMinutes]);
+  }, [tabs, unreadTermIds, scheduledSends, timedSends, mobileInfo, projectPaths, reviews, interrupted, backgroundWaitInInbox, inboxReviewMinutes]);
 
   // The relay cannot open an inbound connection through a user's router, so
   // the desktop checks the small encrypted command queue while Duckweed runs.
@@ -1768,7 +1802,9 @@ export default function App() {
           };
           try {
             if (!applied.has(key)) {
-              if (command.kind === "refresh") {
+              if (command.missingImages) {
+                reject("Some images did not reach the desktop. Send the message again.");
+              } else if (command.kind === "refresh") {
                 if (command.terminalId) {
                   mobileFocusedTerminalsRef.current.set(command.deviceId, command.terminalId);
                   if ((!terminals.getMeta(command.terminalId) || agentSessions.isHibernated(command.terminalId)) &&
@@ -2482,7 +2518,7 @@ export default function App() {
     const cwd = sourceAgent ? sourceAgent.cwd : inheritCwd();
     const launch = kind === "agent" && sourceId ? agentSessions.freshLaunch(sourceId) : null;
     if (!cwd || (!source.project && !sourceAgent && homeRef.current)) {
-      const path = lastProject.current ?? recents[0];
+      const path = lastProject.current ?? listedRecents[0];
       if (path) bus.emit("thread:open", { mode: "new", path });
       else showProjects();
       return;
@@ -2502,7 +2538,7 @@ export default function App() {
     }
     setTabs(prev => [...prev, next]);
     showThread(next.id);
-  }, [currentTab, createTerm, inheritCwd, spawnFor, showProjects, showThread, recents]);
+  }, [currentTab, createTerm, inheritCwd, spawnFor, showProjects, showThread, listedRecents]);
   const removeThreads = useCallback((closing: Tab[], wholeProject: boolean) => {
     const latest = tabsRef.current;
     const ids = new Set(closing.map(tab => tab.id));
@@ -2617,7 +2653,7 @@ export default function App() {
   useUnusedThreadCleanup({
     tabs, active: activeTerm, enabled: closeUnusedThreads, days: unusedThreadDays,
     keep: () => {
-      const keep = new Set([...unreadTermIdsRef.current, ...mobileView.current.reviews.keys()]);
+      const keep = new Set([...unreadTermIdsRef.current, ...mobileView.current.reviews.keys(), ...getInterrupted().keys()]);
       for (const [term, sends] of timedSendsRef.current) if (sends.length) keep.add(term);
       for (const [source, send] of scheduledSendsRef.current) {
         keep.add(source);
@@ -3286,6 +3322,7 @@ export default function App() {
       automaticApproval,
       inputMode,
       confirmCloseRunning: confirmCloseRunningPref,
+      askResumeInterrupted,
       toolsOpen,
       toolsWidth,
       tabs,
@@ -3321,6 +3358,7 @@ export default function App() {
     automaticApproval,
     inputMode,
     confirmCloseRunningPref,
+    askResumeInterrupted,
     toolsOpen,
     toolsWidth,
     tabs,
@@ -3331,10 +3369,15 @@ export default function App() {
   useEffect(() => {
     if (!booted || dailyLocked || bootRestoreDoneRef.current) return;
     let cancelled = false;
-    const restore = (liveNativeIds: ReadonlySet<string>) => {
+    const restore = (liveNativeIds: ReadonlySet<string>, unexpected = false) => {
       if (cancelled || dailyLockedRef.current || bootRestoreDoneRef.current) return;
       bootRestoreDoneRef.current = true;
       const now = Date.now();
+      // Restoring an agent overwrites the record of what it was doing.
+      if (unexpected) {
+        markInterrupted(findInterrupted(workspaceRecovery.entries(), liveNativeIds, now));
+        setResumeDialog(getInterrupted().size > 0);
+      }
       for (const termId of tabsRef.current.flatMap((tab) => leaves(tab.root).map((node) => node.term))) {
         const saved = workspaceRecovery.get(termId);
         if (!saved) continue;
@@ -3357,10 +3400,9 @@ export default function App() {
         }
       }
     };
-    if (TAURI_RUNTIME && sleepIdleThreadsRef.current) {
-      void agentProcLiveIds()
-        .then((ids) => restore(new Set(ids)))
-        .catch(() => restore(new Set()));
+    if (TAURI_RUNTIME) {
+      void Promise.all([agentProcLiveIds().catch(() => [] as string[]), unexpectedExit])
+        .then(([ids, unexpected]) => restore(new Set(ids), unexpected));
     } else {
       restore(new Set());
     }
@@ -4134,7 +4176,7 @@ export default function App() {
       }
     }
 
-    for (const path of recents) {
+    for (const path of listedRecents) {
       actions.push({
         id: `recent.${path}`,
         group: "Recent",
@@ -4173,7 +4215,7 @@ export default function App() {
     inputMode,
     openSibling,
     openProject,
-    recents,
+    listedRecents,
     shells,
     tabs,
     orderedTabs,
@@ -4252,6 +4294,19 @@ export default function App() {
     };
   }, [closeTab]);
 
+  const interruptedThreads = resumeDialog && askResumeInterrupted
+    ? orderedTabs.flatMap(tab => leaves(tab.root).flatMap((node): InterruptedThread[] => {
+      const at = interrupted.get(node.term);
+      const agent = at === undefined ? null : agentSessions.get(node.term) ?? agentSessions.hibernatedState(node.term);
+      if (at === undefined || !agent) return [];
+      const path = tab.project?.path;
+      return [{
+        term: node.term, at, agent: agent.agent, program: agent.program, title: bareThreadName(tab, node.term),
+        project: path ? appearance.name(path) : "", color: path ? tabColorHex(colors[projectKey(path)]) ?? undefined : undefined,
+      }];
+    }))
+    : [];
+
   return (
     <div
       className={`app thread-view${home ? " projects-view" : ""}${sidebarVisible ? " sidebar-visible" : ""}${activeWindowColor ? " has-tab-color" : ""}${
@@ -4304,7 +4359,7 @@ export default function App() {
             onNew={!home ? showProjects : project || projectPaths.length ? () => openSibling("agent") :
               () => void openProject({ newTab: true }).catch(reportOpenError)} colors={colors}
             highlighted={highlightedAgentTermId} onSettle={settleThread} onMarkUnread={markUnread}
-            unread={unreadTermIds} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
+            unread={unreadTermIds} interrupted={interrupted} reviews={reviews} reviewMs={inboxReviewMinutes * 60_000}
             inboxOrder={inboxOrder} backgroundWaitInInbox={backgroundWaitInInbox} working={workingAgentTermIds}
             scheduled={scheduledSends} timed={timedSends}
             onPin={pinTab} onClose={id => void closeTab(id)}
@@ -4385,6 +4440,8 @@ export default function App() {
                 autoApproveLockedRequests={autoApproveLockedRequests}
                 automaticApproval={automaticApproval}
                 confirmCloseRunning={confirmCloseRunningPref}
+                askResumeInterrupted={askResumeInterrupted}
+                onToggleAskResumeInterrupted={() => setAskResumeInterrupted((enabled) => !enabled)}
                 explorerIntegration={explorerIntegration}
                 shell={shell}
                 shells={shells}
@@ -4467,7 +4524,7 @@ export default function App() {
             (!booted ? (
               <div className="booting">starting shell…</div>
             ) : home ? (
-              <ProjectHome catalog={catalog} projects={projects} paths={projectPaths} colors={colors}
+              <ProjectHome catalog={catalog} projects={projects} paths={knownProjectPaths} colors={colors}
                 onOpen={openSelectedProject} onOpenTerminal={path => openDirect({ path, agent: null })}
                 agentLabel={projectLaunch ? agentPresentation(projectLaunch.agent, projectLaunch.program).label : undefined}
                 onBrowse={() => void openProject({ newTab: true }).catch(reportOpenError)}
@@ -4477,7 +4534,7 @@ export default function App() {
                 spawn={spawnFor(activeNode.term)} highlight={highlight}
                 completionFlash={completionHighlights ? completionFlashes.get(activeNode.term) ?? null : null}
                 unread={unreadTermIds.has(activeNode.term)}
-                project={displayProject} recents={recents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
+                project={displayProject} recents={listedRecents} onBrowseProject={browseActiveProject} onPickProject={pickActiveProject}
                 onNewThread={() => openSibling("agent")}
                 onReview={() => reviewTerm(activeNode.term)}
                 agentTargets={agentTargets} onAgentTargetHover={setHighlightedAgentTermId}
@@ -4556,6 +4613,10 @@ export default function App() {
       {/* Floats over the grid so an armed watch can be called off from
           anywhere, not only from the panel that armed it. */}
       <PowerWatchBanner />
+      {interruptedThreads.length > 0 && !dailyLocked && onboarding.panels && (
+        <InterruptedThreadsDialog threads={interruptedThreads} onContinue={continueInterrupted}
+          onClose={() => setResumeDialog(false)} onNeverAsk={() => setAskResumeInterrupted(false)} />
+      )}
       <ConfirmCloseDialog />
     </div>
   );

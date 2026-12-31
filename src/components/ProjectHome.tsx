@@ -243,13 +243,14 @@ export function ProjectHome({
                     onClick={() => onOpen(path)}>
                     <FolderArt icon={projects.appearance.saved.get(key)?.icon} unavailable={!!problem} />
                     <strong>{name}</strong>
+                    {entry?.status === "missing" && <span className="project-deleted">Deleted</span>}
                     {!sharedParent && <span dir="rtl"><bdi dir="ltr">{parent}</bdi></span>}
                   </button>
                   <ProjectActions path={path} controls={projects} />
                 </div>
               );
             })}
-            {!visible.length && <p role="status">No matching projects</p>}
+            {!visible.length && <p role="status">{query.trim() ? "No matching projects" : "No recent projects. Search to find deleted folders."}</p>}
           </div>
         </>
       )}

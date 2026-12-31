@@ -62,6 +62,38 @@ describe("agent map drawing", () => {
     expect(html.indexOf('class="map-order-lit"')).toBeGreaterThan(html.lastIndexOf('class="map-order"'));
   });
 
+  test("answers the pointer with the nearest arrow that still has to reach its desk", () => {
+    const html = draw(Array.from({ length: 6 }, (_, i) => task("s" + i, "running")));
+    const arrows = [...html.matchAll(/class="map-hit" d="([^"]+)".*?class="map-order-line" d="([^"]+)"/g)].map(([, hit, line]) => ({
+      hit, whole: hit === line, start: Number(/M([\d.]+)/.exec(hit)![1]), end: Number(/ ([\d.]+),[\d.]+ V[\d.]+$/.exec(hit)![1]),
+    }));
+    expect(arrows).toHaveLength(6);
+    // The nearest arrow on each side keeps the trunk.
+    expect(arrows.map(arrow => arrow.whole)).toEqual([false, false, true, true, false, false]);
+    // Every other one starts where its inner neighbor turned off, on both sides.
+    expect(arrows[0].start).toBe(arrows[1].end);
+    expect(arrows[1].start).toBe(arrows[2].end);
+    expect(arrows[4].start).toBe(arrows[3].end);
+    expect(arrows[5].start).toBe(arrows[4].end);
+  });
+
+  test("keeps messages across a large fleet inside the map", () => {
+    const wide = Array.from({ length: 78 }, (_, i) => task("w" + i, "running"));
+    for (const [sender, recipient] of [["w5", "w60"], ["w77", "w0"], ["w0", "root"], ["root", "w77"]]) {
+      const flights = [...draw([...wide, say("far", sender, recipient, 2)]).matchAll(/class="map-flight" d="([^"]+)"/g)];
+      expect(flights).toHaveLength(1);
+      const [from, a, b, to] = [...flights[0][1].matchAll(/,(-?[\d.]+)/g)].map(match => Number(match[1]));
+      const heights = Array.from({ length: 101 }, (_, i) => i / 100).map(t =>
+        (1 - t) ** 3 * from + 3 * t * (1 - t) ** 2 * a + 3 * t * t * (1 - t) * b + t ** 3 * to);
+      expect(Math.min(...heights)).toBeGreaterThan(11);
+    }
+  });
+
+  test("only lights the rug of an agent that is working", () => {
+    // The lead, model. Lost is running but its status is unknown.
+    expect(count(draw(fleet), 'class="desk-shimmer"')).toBe(2);
+  });
+
   test("draws a lone lead, a silent delegate and a deep or large fleet", () => {
     const deep = Array.from({ length: 12 }, (_, i) => task("d" + i, "running", { parentCallId: i ? "d" + (i - 1) : undefined }));
     const wide = Array.from({ length: 60 }, (_, i) => task("w" + i, "running"));

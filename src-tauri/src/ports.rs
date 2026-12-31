@@ -461,7 +461,7 @@ fn origin_proxy_loop(
                 let connection_addresses = addresses.clone();
                 let connection_host = host_header.clone();
                 let connection_routes = Arc::clone(&routes);
-                std::thread::spawn(move || {
+                crate::memory::spawn(move || {
                     proxy_http_connection(
                         client,
                         target_port,
@@ -679,7 +679,7 @@ fn proxy_both_directions(
         return;
     };
     let upgrade = sharing::http::header(raw, "upgrade").is_some();
-    let upstream = std::thread::spawn(move || {
+    let upstream = crate::memory::spawn(move || {
         let mut reader = BufReader::new(io::Cursor::new(trailing).chain(client_reader));
         if upgrade {
             let _ = io::copy(&mut reader, &mut target_writer);
@@ -770,7 +770,7 @@ fn spawn_tunnel_supervisor(
     tools_dir: PathBuf,
     probe_interval: Duration,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    crate::memory::spawn(move || {
         let client = match public_probe_client() {
             Ok(client) => client,
             Err(_) => return,
@@ -1121,7 +1121,7 @@ fn spawn_tunnel_process(mut command: Command) -> Result<(Child, mpsc::Receiver<S
 }
 
 fn drain_tunnel_output(reader: impl Read + Send + 'static, sender: mpsc::Sender<String>) {
-    std::thread::spawn(move || {
+    crate::memory::spawn(move || {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
             let _ = sender.send(line);
         }

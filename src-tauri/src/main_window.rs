@@ -245,6 +245,12 @@ pub fn system_is_shutting_down() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
+/// Other systems stop the process with a signal, which skips the exit event.
+#[cfg(not(windows))]
+pub fn system_is_shutting_down() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
