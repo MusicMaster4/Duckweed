@@ -632,7 +632,7 @@ impl PlainRemoteCommand {
                                 || self.has_images())
                                 && self.images_are_valid()
                         }
-                        Some("fast" | "persistent") => {
+                        Some("fast") => {
                             matches!(self.value.as_deref(), Some("on" | "off"))
                         }
                         Some("model" | "effort" | "resume") => self
@@ -2558,15 +2558,22 @@ mod tests {
             fields["action"] = action.into();
             assert!(valid(fields));
         }
-        for action in ["fast", "persistent"] {
+        {
             let mut fields = base.clone();
-            fields["action"] = action.into();
+            fields["action"] = "fast".into();
             assert!(!valid(fields.clone()));
             for value in ["on", "off", "invalid"] {
                 fields["value"] = value.into();
                 assert_eq!(valid(fields.clone()), value != "invalid");
             }
         }
+        let mut effort = base.clone();
+        effort["action"] = "effort".into();
+        effort["value"] = "persistent".into();
+        assert!(valid(effort.clone()));
+        effort["action"] = "persistent".into();
+        effort["value"] = "on".into();
+        assert!(!valid(effort));
         for action in ["model", "effort", "resume"] {
             let mut fields = base.clone();
             fields["action"] = action.into();

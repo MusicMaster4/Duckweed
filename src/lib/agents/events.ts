@@ -460,10 +460,6 @@ function reduceEvent(state: AgentSessionState, event: AgentEvent): AgentSessionS
           event.serviceTier !== undefined ? event.serviceTier : state.serviceTier,
         fastMode: event.fastMode !== undefined ? event.fastMode : state.fastMode,
         fastModePending: event.fastModePending ?? state.fastModePending,
-        // Keep a staged choice through model and tier acknowledgements.
-        // A typed /effort persistent also needs a return level.
-        effortBeforePersistent: event.effort === "persistent" ? state.effortBeforePersistent ?? state.effort
-          : event.effort && event.effort !== state.effort ? event.effort : state.effortBeforePersistent,
         accessMode: event.accessMode ?? state.accessMode,
         cwd: event.cwd ?? state.cwd,
         commands: event.commands ? mergeCommands(state.commands, event.commands) : state.commands,

@@ -68,7 +68,6 @@ import {
 import {
   preferenceScope,
   rememberConfigurationChoice,
-  rememberedBaseEffort,
   rememberPreferences,
   withRememberedPreferences,
 } from "./preferences";
@@ -2158,8 +2157,6 @@ export async function start(
       cwd,
       model: seedModel,
       effort: launch.effort,
-      effortBeforePersistent: launch.agent === "codex" && launch.effort === "persistent"
-        ? rememberedBaseEffort(launch) : null,
       serviceTier: recovery?.serviceTier ?? launch.serviceTier ?? null,
       accessMode: launch.accessMode ?? "default",
       // Live model lists from the adapter replace this; seed from the most
@@ -2851,25 +2848,20 @@ export function sendQueuedNow(termId: string, id: string): void {
   steerPrompt(session, queued.prompt);
 }
 
-/** Apply a mode from either composer without submitting or replacing its draft. */
-export function configureMode(termId: string, kind: "fast" | "persistent", enabled: boolean): boolean {
+/** Toggle Fast Mode without submitting or replacing the draft. */
+export function configureFastMode(termId: string, enabled: boolean): boolean {
   const session = sessions.get(termId);
   if (!session || session.disposed) return false;
   const modes = agentModes(session.state);
-  if (modes[kind] === null) return false;
-  if (modes[kind] === enabled) return true;
-  if (kind === "persistent") {
-    if (modes.persistentDisabled || !modes.previous) return false;
-    configure(termId, "effort", enabled ? "persistent" : modes.previous);
-  } else {
-    if (modes.fastDisabled || session.configuring) return false;
-    // Slash-only ACP agents may only implement the argument-free toggle.
-    const context = contextWithoutUserEcho(session);
-    context.modelSelection = () => launchSelection(session);
-    const result = session.adapter.command?.("/fast", context);
-    if (result === "prompt") session.adapter.prompt({ text: "/fast", images: [] }, context);
-    else if (result !== "handled") return false;
-  }
+  if (modes.fast === null) return false;
+  if (modes.fast === enabled) return true;
+  if (modes.fastDisabled || session.configuring) return false;
+  // Slash-only ACP agents may only implement the argument-free toggle.
+  const context = contextWithoutUserEcho(session);
+  context.modelSelection = () => launchSelection(session);
+  const result = session.adapter.command?.("/fast", context);
+  if (result === "prompt") session.adapter.prompt({ text: "/fast", images: [] }, context);
+  else if (result !== "handled") return false;
   return true;
 }
 
@@ -2928,7 +2920,6 @@ export function configure(
     session.state = {
       ...session.state,
       nextModel: clean === session.state.model ? null : clean,
-      effortBeforePersistent: null,
       nextEffort: null,
     };
     rememberPreferences(session.launch, {
@@ -2941,7 +2932,6 @@ export function configure(
     rememberConfigurationChoice(session.launch, kind, clean);
     session.state = {
       ...session.state,
-      effortBeforePersistent: clean === "persistent" ? agentModes(session.state).previous : clean,
       nextEffort: !session.state.nextModel && clean === session.state.effort ? null : clean,
     };
   }

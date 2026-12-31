@@ -12,7 +12,10 @@ describe("mobile desktop experience", () => {
   test("sends supported modes with the same staged effort and busy state as desktop", () => {
     const model = { id: "real-model", label: "A", efforts: ["high", "persistent"], supportsFastMode: true };
     const result = mobileAgentExperience({ ...session, models: [model], nextEffort: "persistent" });
-    expect(result.modes).toEqual({ fast: false, persistent: true, fastDisabled: true, persistentDisabled: false });
+    expect(result.modes).toEqual({ fast: false, fastDisabled: true });
+    expect(result.nextEffort).toBe("persistent");
+    expect(mobileAgentExperience({ ...session, models: [{ ...model, supportsFastMode: false }],
+      effort: "persistent" }).modes).toBeUndefined();
     expect(mobileAgentExperience(session).modes).toBeUndefined();
   });
   test("keeps normalized provider structure, streaming IDs, and current reasoning defaults", () => {

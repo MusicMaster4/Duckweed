@@ -3229,15 +3229,12 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.conversation_controls).visibility = if (visible) View.VISIBLE else View.GONE
         if (!visible) return
-        val modes = target.terminal.modes
         fun choice(kind: String, fallback: String) {
-            val fixed = kind == "effort" && modes?.persistent == true
-            val options = if (fixed) emptyList() else target.terminal.commands.firstOrNull { it.name == "/$kind" }?.options.orEmpty()
+            val options = target.terminal.commands.firstOrNull { it.name == "/$kind" }?.options.orEmpty()
             findViewById<Button>(if (kind == "model") R.id.conversation_model else R.id.conversation_effort).apply {
-                text = if (fixed) "Persistent" else options.firstOrNull { it.current }?.label ?: if (kind == "model") target.terminal.model ?: fallback
+                text = options.firstOrNull { it.current }?.label ?: if (kind == "model") target.terminal.model ?: fallback
                     else target.terminal.experienceNextEffort ?: target.terminal.experienceEffort ?: fallback
-                contentDescription = if (fixed) "Reasoning effort is fixed in Persistent mode."
-                    else "Choose $kind. Current selection: $text"
+                contentDescription = "Choose $kind. Current selection: $text"
                 isEnabled = online && options.isNotEmpty()
                 alpha = if (isEnabled) 1f else 0.5f
                 setGlyphs(
@@ -3248,26 +3245,23 @@ class MainActivity : AppCompatActivity() {
         }
         choice("model", "Model")
         choice("effort", "Effort")
-        fun mode(id: Int, action: String, label: String, active: Boolean?, disabled: Boolean, color: Int) {
-            findViewById<ImageButton>(id).apply {
-                visibility = if (active == null) View.GONE else View.VISIBLE
-                if (active == null) return@apply
-                isEnabled = online && !disabled
-                isSelected = active
-                alpha = if (isEnabled) 1f else 0.5f
-                contentDescription = "$label, " + if (active) "on" else "off"
-                val tint = if (active) color else R.color.duckweed_text_faint
-                androidx.core.widget.ImageViewCompat.setImageTintList(this,
-                    ColorStateList.valueOf(ContextCompat.getColor(context, tint)))
-                setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    sendAgentControl(action, value = if (active) "off" else "on", quiet = true)
-                }
+        val modes = target.terminal.modes
+        findViewById<ImageButton>(R.id.conversation_fast).apply {
+            val active = modes?.fast
+            visibility = if (active == null) View.GONE else View.VISIBLE
+            if (active == null) return@apply
+            isEnabled = online && modes?.fastDisabled == false
+            isSelected = active
+            alpha = if (isEnabled) 1f else 0.5f
+            contentDescription = "Fast Mode, " + if (active) "on" else "off"
+            val tint = if (active) R.color.duckweed_fast else R.color.duckweed_text_faint
+            androidx.core.widget.ImageViewCompat.setImageTintList(this,
+                ColorStateList.valueOf(ContextCompat.getColor(context, tint)))
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                sendAgentControl("fast", value = if (active) "off" else "on", quiet = true)
             }
         }
-        mode(R.id.conversation_fast, "fast", "Fast Mode", modes?.fast, modes?.fastDisabled != false, R.color.duckweed_fast)
-        mode(R.id.conversation_persistent, "persistent", "Persistent mode", modes?.persistent,
-            modes?.persistentDisabled != false, R.color.duckweed_accent)
         conversationStop.isEnabled = online
     }
 

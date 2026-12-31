@@ -4,7 +4,6 @@ import type { AgentLaunch } from "./launch";
 import {
   preferenceScope,
   rememberConfigurationChoice,
-  rememberedBaseEffort,
   rememberPreferences,
   resetForTests,
   withRememberedPreferences,
@@ -105,19 +104,6 @@ describe("custom agent model preferences", () => {
       model: "gpt-5.6-sol",
       effort: "xhigh",
     });
-  });
-
-  test("keeps the ordinary effort when reopening Codex in Persistent mode", () => {
-    const codex = launch("codex", "codex");
-    rememberConfigurationChoice(codex, "effort", "xhigh");
-    rememberConfigurationChoice(codex, "effort", "persistent");
-    rememberPreferences(codex, { model: "gpt-6.3-astra", effort: "persistent" });
-    const reopened = withRememberedPreferences(codex);
-    expect(reopened.effort).toBe("persistent");
-    expect(rememberedBaseEffort(reopened)).toBe("xhigh");
-    expect(withRememberedPreferences({ ...codex, effort: "low" }).effort).toBe("low");
-    rememberConfigurationChoice(codex, "effort", "xhigh");
-    expect(withRememberedPreferences(codex).effort).toBe("xhigh");
   });
 
   test("does not restore or remember Codex's hidden auto-review model", () => {

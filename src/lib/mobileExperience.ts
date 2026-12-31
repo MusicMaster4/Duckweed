@@ -8,7 +8,7 @@ export type MobileAgentExperience = Pick<AgentSessionState,
   "lastWorkedForMs" | "cwd" | "model" | "effort" | "nextModel" | "nextEffort" |
   "sessionId" | "goal" | "usage" | "started" | "loadingHistory" | "error" | "serviceTier"
 > & {
-  modes?: Omit<ReturnType<typeof agentModes>, "previous">;
+  modes?: ReturnType<typeof agentModes>;
   items: AgentItem[];
   focused: boolean;
   /** The open `/side` chat, so the phone can read and continue it. */
@@ -143,12 +143,12 @@ export function mobileAgentExperience(
   const { termId, agent, program, label, mark, accent, status, workStartedAt, lastWorkedForMs, cwd,
     model, effort, nextModel, nextEffort, sessionId, goal, usage, started, loadingHistory, error, serviceTier } = session;
   const totalItems = session.items.length;
-  const { fast, persistent, fastDisabled, persistentDisabled } = agentModes(session);
+  const modes = agentModes(session);
   const result: MobileAgentExperience = {
     termId, agent, program, label, mark, accent, status, workStartedAt,
     lastWorkedForMs, cwd, model, effort, nextModel, nextEffort, sessionId, goal, usage, started,
     loadingHistory, error, serviceTier, items: [], focused,
-    ...(fast !== null || persistent !== null ? { modes: { fast, persistent, fastDisabled, persistentDisabled } } : {}),
+    ...(modes.fast !== null ? { modes } : {}),
     // Only the conversation open on the phone shows the side chat.
     ...(focused && session.sideConversation
       ? { sideConversation: mobileSideConversation(session.sideConversation) }

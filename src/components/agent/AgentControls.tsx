@@ -14,7 +14,7 @@ interface Props {
   session: AgentSessionState;
   /** Apply a picker choice without exposing its internal slash syntax as chat. */
   onSelect: (kind: "model" | "effort" | "access", value: string) => void;
-  onMode?: (kind: "fast" | "persistent", enabled: boolean) => void;
+  onFastMode?: (enabled: boolean) => void;
   onRefreshModels?: () => void;
   allowProviderChange?: boolean;
   /**
@@ -43,7 +43,7 @@ const SEARCH_THRESHOLD = 8;
 export function AgentControls({
   session,
   onSelect,
-  onMode,
+  onFastMode,
   onRefreshModels,
   allowProviderChange = false,
   placement = "composer",
@@ -55,8 +55,9 @@ export function AgentControls({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const models = session.models;
-  const { model: selectedModel, effort: selectedEffort, efforts, choice, persistent } = agentModelMenu(session);
+  const { model: selectedModel, effort: selectedEffort, efforts, choice } = agentModelMenu(session);
   const modes = agentModes(session);
+  const cooldown = session.fastMode === "cooldown";
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
   const canPickEffort = efforts.length > 0;
@@ -167,7 +168,7 @@ export function AgentControls({
     !canPickModel &&
     !canPickEffort &&
     !canPickAccess &&
-    !(onMode && modes.fast !== null) &&
+    !(onFastMode && modes.fast !== null) &&
     !session.model &&
     !session.effort
   ) {
@@ -207,7 +208,7 @@ export function AgentControls({
         ? "Model"
         : null;
   const modelWithoutEffort = choice?.efforts.length === 0;
-  const effortLabel = persistent ? "Persistent" : modelWithoutEffort ? null : selectedEffort
+  const effortLabel = modelWithoutEffort ? null : selectedEffort
     ? formatEffortLabel(selectedEffort)
     : canPickEffort
       ? "Effort"
@@ -260,7 +261,7 @@ export function AgentControls({
           kind="effort"
           label={effortLabel}
           title={
-            persistent ? "Reasoning effort is fixed in Persistent mode." : session.nextEffort
+            session.nextEffort
               ? `Reasoning for next message: ${session.nextEffort}`
               : selectedEffort
                 ? `Effort: ${selectedEffort}`
@@ -275,37 +276,26 @@ export function AgentControls({
           }}
         />
       )}
-      {onMode && (["fast", "persistent"] as const).map(kind => {
-        const enabled = modes[kind];
-        if (enabled === null) return null;
-        const fast = kind === "fast";
-        const label = fast ? "Fast Mode" : "Persistent mode";
-        const cooldown = fast && session.fastMode === "cooldown";
-        const title = fast && session.fastModePending ? "Updating Fast Mode..."
-          : fast && session.status === "working" ? "Change Fast Mode after this turn"
-          : cooldown ? "Fast Mode is cooling down. Turn off Fast Mode"
-          : enabled && !fast && modes.previous ? `Turn off Persistent and restore ${formatEffortLabel(modes.previous)} effort`
-          : `Turn ${enabled ? "off" : "on"} ${label}`;
-        return (
-          <button
-            key={kind}
-            type="button"
-            className={`agent-control-chip agent-mode is-${kind}${cooldown ? " is-cooling" : ""}`}
-            aria-label={label}
-            aria-pressed={enabled}
-            title={title}
-            disabled={fast ? modes.fastDisabled : modes.persistentDisabled}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => { setMenu(null); onMode(kind, !enabled); }}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
-              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              {fast ? <path d="M14 2 4 14h7l-1 8 10-12h-7z" fill={enabled ? "currentColor" : "none"} />
-                : <path d="M12 12C9 8 8 7 6 7a5 5 0 0 0 0 10c4 0 8-10 12-10a5 5 0 0 1 0 10c-2 0-3-1-6-5Z" />}
-            </svg>
-          </button>
-        );
-      })}
+      {onFastMode && modes.fast !== null && (
+        <button
+          type="button"
+          className={`agent-control-chip agent-mode is-fast${cooldown ? " is-cooling" : ""}`}
+          aria-label="Fast Mode"
+          aria-pressed={modes.fast}
+          title={session.fastModePending ? "Updating Fast Mode..."
+            : session.status === "working" ? "Change Fast Mode after this turn"
+            : cooldown ? "Fast Mode is cooling down. Turn off Fast Mode"
+            : `Turn ${modes.fast ? "off" : "on"} Fast Mode`}
+          disabled={modes.fastDisabled}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => { setMenu(null); onFastMode(!modes.fast); }}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14 2 4 14h7l-1 8 10-12h-7z" fill={modes.fast ? "currentColor" : "none"} />
+          </svg>
+        </button>
+      )}
       {canPickAccess && (
         <ControlTrigger
           kind="access"

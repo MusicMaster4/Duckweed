@@ -313,8 +313,6 @@ object Crypto {
 internal fun JSONObject.agentModes(): AgentModes? = optJSONObject("modes")?.let {
     AgentModes(
         fast = it.opt("fast") as? Boolean,
-        persistent = it.opt("persistent") as? Boolean,
         fastDisabled = it.optBoolean("fastDisabled"),
-        persistentDisabled = it.optBoolean("persistentDisabled"),
     )
 }

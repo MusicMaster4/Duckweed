@@ -6715,7 +6715,6 @@ body.is-dragging-prompt * {
 .agent-mode.is-fast { --mode-color: #c5a5ff; }
 .agent-mode.is-cooling { --mode-color: var(--amber); }
 .agent-mode svg { width: 16px; height: 16px; }
-.agent-mode.is-persistent svg { width: 18px; height: 18px; }
 
 .agent-control-chip.agent-mode[aria-pressed="true"] {
   color: var(--mode-color);

@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { accessChoicesFor, emptyUsage, type AgentSessionState } from "../../lib/agents/types";
 import { fallbackModels } from "../../lib/agents/slashCatalog";
-import { agentModelMenu } from "../../lib/agentModelMenu";
 import { AgentControls } from "./AgentControls";
 
 function session(agent: AgentSessionState["agent"]): AgentSessionState {
@@ -48,7 +47,7 @@ describe("agent access control", () => {
     expect(render().toLowerCase()).not.toContain("persistent");
   });
 
-  test("places accessible toggles beside effort and follows the next model", () => {
+  test("keeps Persistent in the effort picker and Fast Mode separate", () => {
     const state = session("codex");
     state.model = "a";
     state.serviceTier = "priority";
@@ -58,23 +57,21 @@ describe("agent access control", () => {
       { id: "a", label: "A", efforts: ["high", "persistent"], supportsFastMode: true },
       { id: "b", label: "B", efforts: ["high"] },
     ];
-    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onFastMode={() => {}} />);
     const html = render();
     expect(html).toContain('aria-label="Fast Mode" aria-pressed="true"');
-    expect(html).toContain('aria-label="Persistent mode" aria-pressed="true"');
-    expect(html).toContain('is-effort is-static');
-    expect(html).toContain("Reasoning effort is fixed in Persistent mode.");
-    expect(agentModelMenu(state)).toMatchObject({ persistent: true, effort: null, efforts: [] });
-    expect(html).toContain("restore High effort");
+    expect(html).not.toContain("is-persistent");
+    expect(html).toContain('title="Reasoning for next message: persistent"');
+    expect(html).toContain('class="agent-control-chip-label">Persistent</span>');
+    expect(html).not.toContain("is-effort is-static");
     expect(html.indexOf("is-effort")).toBeLessThan(html.indexOf("is-fast"));
     state.nextModel = "b";
     expect(render()).not.toContain("agent-mode");
     state.nextModel = null;
     state.nextEffort = null;
     state.serviceTier = "default";
-    expect(render().match(/aria-pressed="false"/g)).toHaveLength(2);
-    expect(agentModelMenu(state)).toMatchObject({ persistent: false, effort: "high", efforts: ["high"] });
-    expect(render()).not.toContain("is-effort is-static");
+    expect(render().match(/aria-pressed="false"/g)).toHaveLength(1);
+    expect(render()).not.toContain("Persistent");
   });
 
   test("only offers Fast on a compatible Claude model and reflects cooldown", () => {
@@ -84,10 +81,9 @@ describe("agent access control", () => {
     state.commands = [{ name: "/fast", description: "Fast Mode" }];
     state.fastMode = "cooldown";
     state.model = "opus";
-    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onFastMode={() => {}} />);
     expect(render()).toContain("is-cooling");
     expect(render()).not.toContain("is-persistent");
-    expect(agentModelMenu(state).efforts).toEqual(["high", "persistent"]);
     state.nextModel = "haiku";
     expect(render()).not.toContain("agent-mode");
   });

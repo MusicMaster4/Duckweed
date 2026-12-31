@@ -711,7 +711,7 @@ describe("Custom agent UI sessions", () => {
       .toMatchObject({ draft: "draft-99", images: [image] });
   });
 
-  test("mode buttons preserve drafts and send the confirmed tier and staged effort together", async () => {
+  test("Fast Mode preserves drafts and sends the confirmed tier with the selected Persistent effort", async () => {
     const term = "mode-buttons";
     await session.start(term, { ...codexLaunch, effort: "low" }, "H:/project", undefined, { exactSettings: true });
     await codexHandshake();
@@ -724,13 +724,9 @@ describe("Custom agent UI sessions", () => {
     await flush();
     session.setDraft(term, "Draft");
     session.setDraftImages(term, [image]);
-    session.configure(term, "effort", "high");
-    expect(session.configureMode(term, "persistent", true)).toBe(true);
+    session.configure(term, "effort", "persistent");
     expect(session.get(term)?.nextEffort).toBe("persistent");
-    expect(session.configureMode(term, "persistent", false)).toBe(true);
-    expect(session.get(term)?.nextEffort).toBe("high");
-    session.configureMode(term, "persistent", true);
-    expect(session.configureMode(term, "fast", true)).toBe(true);
+    expect(session.configureFastMode(term, true)).toBe(true);
     await flush();
     expect(session.getDraft(term)).toBe("Draft");
     expect(session.getDraftImages(term)).toEqual([image]);
@@ -744,7 +740,7 @@ describe("Custom agent UI sessions", () => {
     expect(sent.map(rpc).findLast(frame => frame.method === "turn/start")).toMatchObject({
       params: { serviceTier: "priority", effort: "persistent" },
     });
-    expect(session.configureMode(term, "persistent", false)).toBe(true);
+    session.configure(term, "effort", "high");
     expect(session.get(term)?.nextEffort).toBe("high");
   });
 

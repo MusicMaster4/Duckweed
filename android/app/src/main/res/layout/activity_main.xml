@@ -1074,12 +1074,6 @@
                                 style="@style/Duckweed.IconButton.Mode"
                                 android:contentDescription="Fast Mode"
                                 android:src="@drawable/ic_project_bolt" />
-
-                            <ImageButton
-                                android:id="@+id/conversation_persistent"
-                                style="@style/Duckweed.IconButton.Mode"
-                                android:contentDescription="Persistent mode"
-                                android:src="@drawable/ic_infinity" />
                         </LinearLayout>
 
                         <ImageButton

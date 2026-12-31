@@ -578,7 +578,6 @@ export interface AgentSessionState {
   /** Live provider setting for protocols without Codex service tiers. */
   fastMode?: "on" | "off" | "cooldown" | null;
   fastModePending?: boolean;
-  effortBeforePersistent?: string | null;
   /** Model selected for the next user message but not applied to an active turn. */
   nextModel?: string | null;
   /** Reasoning effort selected for the next user message. */

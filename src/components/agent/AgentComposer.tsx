@@ -18,7 +18,7 @@ import {
   searchWorkspaceIndex,
   type FileMention,
 } from "../../lib/agentComposer";
-import { agentModelMenu, modelDescription, agentModes } from "../../lib/agentModelMenu";
+import { agentModelMenu, agentModes } from "../../lib/agentModelMenu";
 import { highlightAgentComposer } from "../../lib/agentComposerSyntax";
 import { syncTextareaMirror } from "../../lib/textareaMirror";
 import * as bus from "../../lib/bus";
@@ -169,7 +169,7 @@ function buildMenu(value: string, session: AgentSessionState): Menu | null {
         .map((model) => ({
           value: model.id,
           label: model.label || shortModelLabel(model.id),
-          description: modelDescription(session, model),
+          description: model.resolvedModel ?? (model.id !== model.label ? model.id : model.efforts.join(", ")),
           current: choice?.id === model.id,
         }));
       if (rows.length) return { kind: "args", command, rows };
@@ -249,7 +249,7 @@ export const AgentComposer = memo(function AgentComposer({
   const mention = useMemo(() => activeFileMention(value, cursor), [value, cursor]);
   const mentionKey = mention ? `${mention.start}:${mention.query}` : null;
   const commandMenu = useMemo(() => buildMenu(value, session), [
-    value, session.agent, session.models, session.model, session.effort, session.nextModel, session.nextEffort, session.commands,
+    value, session.models, session.model, session.effort, session.nextModel, session.nextEffort, session.commands,
   ]);
   const catalogCommand = /^\/(model|effort)(?:\s|$)/i.exec(value)?.[1]?.toLowerCase();
   const canRefresh = active && !ended && !loadingHistory && session.status !== "starting" && !session.authenticationRequired;
@@ -1181,7 +1181,7 @@ export const AgentComposer = memo(function AgentComposer({
           placement="composer"
           allowProviderChange={!target && !loadingHistory && !!agents.get(session.termId)}
           onSelect={(kind, value) => agents.configure(session.termId, kind, value)}
-          onMode={target ? undefined : (kind, enabled) => agents.configureMode(session.termId, kind, enabled)}
+          onFastMode={target ? undefined : enabled => agents.configureFastMode(session.termId, enabled)}
           onRefreshModels={() => agents.refreshModels(session.termId)}
         />
         <button type="button" className="thread-btn thread-send"

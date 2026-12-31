@@ -100,9 +100,7 @@ data class RemoteProject(
 
 data class AgentModes(
     val fast: Boolean?,
-    val persistent: Boolean?,
     val fastDisabled: Boolean,
-    val persistentDisabled: Boolean,
 )
 
 data class RemoteTerminal(

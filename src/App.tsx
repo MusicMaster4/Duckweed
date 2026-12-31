@@ -1823,7 +1823,7 @@ export default function App() {
                 const session = liveSession ?? agentSessions.hibernatedState(command.terminalId);
                 if (!session && command.action === "schedule") reject("The agent is unavailable. Open the thread and schedule again.");
                 if (!session && command.action === "side") reject("The agent is unavailable. Open the thread and try the side chat again.");
-                if (!liveSession && ["model", "effort", "fast", "persistent"].includes(command.action ?? "")) {
+                if (!liveSession && ["model", "effort", "fast"].includes(command.action ?? "")) {
                   if (session) wakeTerm(command.terminalId);
                   reject("The agent is waking up. Reopen the picker in a moment and try again.");
                 }
@@ -1845,8 +1845,8 @@ export default function App() {
                   const action = command.action;
                   if (action === "interrupt" && liveSession) agentSessions.interrupt(command.terminalId);
                   else if (action === "new_chat" && liveSession?.status === "idle") await agentSessions.newChat(command.terminalId);
-                  else if (liveSession && (action === "fast" || action === "persistent")) {
-                    if (!agentSessions.configureMode(command.terminalId, action, command.value === "on")) {
+                  else if (liveSession && action === "fast") {
+                    if (!agentSessions.configureFastMode(command.terminalId, command.value === "on")) {
                       reject("This mode is unavailable right now. Check the current model and try again.");
                     }
                   } else if (liveSession && (action === "model" || action === "effort")) {
