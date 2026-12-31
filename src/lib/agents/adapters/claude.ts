@@ -720,6 +720,18 @@ export function createClaudeAdapter(): AgentAdapter {
   let initializedAt = 0;
   let catalog: AgentModelChoice[] = [];
   let activeModel: string | null = null;
+  let fastMode: "on" | "off" | "cooldown" | null = null;
+  let pendingFast: { id: string; enabled: boolean } | null = null;
+
+  function readFastMode(frame: Record<string, unknown>, ctx: AdapterContext) {
+    const state = frame.fast_mode_state;
+    if (state !== "on" && state !== "off" && state !== "cooldown") return;
+    // The SDK requires an explicit session flag to opt in. Other restrictions
+    // (e.g. account or organization limits) cannot be lifted by the picker.
+    const reason = asString(frame.fast_mode_disabled_reason);
+    fastMode = state === "off" && reason && reason !== "sdk_opt_in_required" ? null : state;
+    ctx.emit({ type: "session", fastMode });
+  }
   let catalogRequest: { id: string; sentAt: number } | null = null;
   /** Claude's own session id, which names its on-disk agent records. */
   let claudeSessionId: string | null = null;
@@ -2241,6 +2253,18 @@ export function createClaudeAdapter(): AgentAdapter {
     const requestId = asString(response?.request_id);
     if (!requestId) return;
     ctx.acknowledgeSend?.(requestId);
+    if (requestId === pendingFast?.id) {
+      const { enabled } = pendingFast;
+      pendingFast = null;
+      if (response?.subtype === "success") {
+        fastMode = enabled ? "on" : "off";
+        ctx.emit({ type: "session", fastMode, fastModePending: false });
+      } else {
+        ctx.emit({ type: "session", fastModePending: false });
+        ctx.emit({ type: "notice", tone: "error", text: asString(response?.error) ?? "Claude could not change Fast Mode." });
+      }
+      return;
+    }
     const initialized = requestId === initializeRequestId;
     const commandsOnly = requestId === lateInitializeId;
     if (initialized || commandsOnly || requestId === catalogRequest?.id) {
@@ -2249,6 +2273,7 @@ export function createClaudeAdapter(): AgentAdapter {
       else catalogRequest = null;
       if (response?.subtype !== "success" || ctx.launch.program === "claudex") return;
       const payload = asRecord(response.response);
+      if (payload && (initialized || commandsOnly)) readFastMode(payload, ctx);
       const fallbackEfforts = fallbackModels("claude")[0]?.efforts ?? [];
       const models: AgentModelChoice[] = [];
       for (const raw of commandsOnly ? [] : asArray(payload?.models)) {
@@ -2267,6 +2292,7 @@ export function createClaudeAdapter(): AgentAdapter {
           id,
           label: resolvedModel ? (id === "default" ? `Default (${shortModelLabel(resolvedModel)})` : shortModelLabel(resolvedModel)) : label,
           ...(resolvedModel ? { resolvedModel } : {}),
+          ...(typeof row?.supportsFastMode === "boolean" ? { supportsFastMode: row.supportsFastMode } : {}),
           ...(reportsEfforts ? {} : { reportsEfforts: false }),
           efforts,
         });
@@ -2391,6 +2417,31 @@ export function createClaudeAdapter(): AgentAdapter {
     const space = text.search(/\s/);
     const name = (space < 0 ? text : text.slice(0, space)).toLowerCase();
     const arg = space < 0 ? "" : text.slice(space + 1).trim();
+
+    if (name === "/fast" && fastMode && /^(on|off)?$/i.test(arg)) {
+      if (pendingFast) return "handled";
+      const enabled = arg ? arg.toLowerCase() === "on" : fastMode === "off";
+      const model = ctx.modelSelection?.().model ?? activeModel ?? ctx.launch.model ?? "default";
+      // Keep Claude's native slash behavior (including model promotion)
+      // when this model cannot use the session flag directly.
+      if (enabled && catalog.some(row => row.supportsFastMode !== undefined) &&
+          !findModelChoice(model, catalog)?.supportsFastMode) return "prompt";
+      const id = `dw-fast-${++controlSeq}`;
+      pendingFast = { id, enabled };
+      ctx.emit({ type: "user", text });
+      ctx.emit({ type: "session", fastModePending: true });
+      void Promise.resolve(ctx.send({
+        type: "control_request",
+        request_id: id,
+        request: { subtype: "apply_flag_settings", settings: { fastMode: enabled } },
+      })).catch(() => {
+        if (pendingFast?.id !== id) return;
+        pendingFast = null;
+        ctx.emit({ type: "session", fastModePending: false });
+        ctx.emit({ type: "notice", tone: "error", text: "Claude could not change Fast Mode." });
+      });
+      return "handled";
+    }
 
     if (name === "/btw" || name === "/side") {
       if (!sideConversation) {
@@ -2538,6 +2589,7 @@ export function createClaudeAdapter(): AgentAdapter {
     const frame = parseJson(line);
     if (!frame) return;
     const type = asString(frame.type);
+    if (type === "system" || type === "result") readFastMode(frame, ctx);
 
     switch (type) {
       case "system": {
@@ -2703,7 +2755,7 @@ export function createClaudeAdapter(): AgentAdapter {
       shellTasks: [...shellTasks], foregroundReturned,
       latestWorkflowCallId, goalToolUndo: [...goalToolUndo], turnResultPending, interruptRequested,
       messageSeq, settledMessageSeq, controlSeq, initializeRequestId, lateInitializeId, initializedAt,
-      catalogRequest, activeModel,
+      catalogRequest, activeModel, fastMode, pendingFast,
       pendingPermissions: [...pendingPermissions],
       pendingModelChanges: [...pendingModelChanges].map(([id, entry]) => [id, { model: entry.model, announce: entry.announce }] as const),
       pendingAccessChanges: [...pendingAccessChanges], pendingSideQuestions: [...pendingSideQuestions],
@@ -2749,6 +2801,8 @@ export function createClaudeAdapter(): AgentAdapter {
       initializedAt = saved.initializedAt ?? 0;
       catalog = saved.catalog ?? [];
       activeModel = saved.activeModel ?? null;
+      fastMode = saved.fastMode ?? null;
+      pendingFast = saved.pendingFast ?? null;
       sideConversation = saved.sideConversation ?? null;
       // Older checkpoints predate disk reconciliation.
       claudeSessionId = saved.claudeSessionId ?? null;

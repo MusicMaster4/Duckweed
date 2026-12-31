@@ -528,6 +528,8 @@ export interface AgentModelChoice {
   /** Short label for the UI; falls back to {@link id}. */
   label: string;
   efforts: string[];
+  supportsFastMode?: boolean;
+  defaultEffort?: string;
   /** False if the CLI omitted level metadata. Missing data cannot invalidate a saved choice. */
   reportsEfforts?: boolean;
   /** Exact model behind a CLI alias, reported by the running CLI. */
@@ -573,6 +575,10 @@ export interface AgentSessionState {
    * test state that predates service-tier support.
    */
   serviceTier?: string | null;
+  /** Live provider setting for protocols without Codex service tiers. */
+  fastMode?: "on" | "off" | "cooldown" | null;
+  fastModePending?: boolean;
+  effortBeforePersistent?: string | null;
   /** Model selected for the next user message but not applied to an active turn. */
   nextModel?: string | null;
   /** Reasoning effort selected for the next user message. */

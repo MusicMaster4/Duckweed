@@ -1,3 +1,4 @@
+import { agentModes } from "../agentModelMenu";
 import { backgroundProcessOwners } from "../agentProcesses";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { workspaceRecovery, type AgentRecovery } from "../workspaceRecovery";
@@ -1457,7 +1458,8 @@ function emitNow(session: Session, event: AgentEvent): void {
   const releasingQueued =
     next.status === "idle" && !afterHasActiveSubagents && !session.interrupted &&
     !session.queuePaused && !session.dispatching && !session.restoring && !session.configuring &&
-    !next.loadingHistory && !next.authenticationRequired && session.queued.length > 0;
+    !next.loadingHistory && !next.authenticationRequired &&
+    !(next.agent === "codex" && next.fastModePending) && session.queued.length > 0;
   const turnEndState = {
     before,
     after: next.status,
@@ -2527,7 +2529,10 @@ export function submit(
   // Every branch below accepts the prompt, so this is the user's message.
   if (trimmed && isFirstPrompt(session)) announceFirstPrompt(session, trimmed);
   // Keep new input separate from the old turn until its replay has finished.
-  if (pendingRuntime(session) || session.configuring || (session.configurationBlocked && session.queued.length)) {
+  // Codex embeds the tier in turn/start. Wait for both /fast writes so a
+  // quick Enter cannot send with the old tier or overwrite a staged effort.
+  if (pendingRuntime(session) || session.configuring || (session.configurationBlocked && session.queued.length) ||
+      (session.state.agent === "codex" && session.state.fastModePending)) {
     queuePrompt(session, prompt);
     return true;
   }
@@ -2843,6 +2848,28 @@ export function sendQueuedNow(termId: string, id: string): void {
   steerPrompt(session, queued.prompt);
 }
 
+/** Apply a mode from either composer without submitting or replacing its draft. */
+export function configureMode(termId: string, kind: "fast" | "persistent", enabled: boolean): boolean {
+  const session = sessions.get(termId);
+  if (!session || session.disposed) return false;
+  const modes = agentModes(session.state);
+  if (modes[kind] === null) return false;
+  if (modes[kind] === enabled) return true;
+  if (kind === "persistent") {
+    if (modes.persistentDisabled || !modes.previous) return false;
+    configure(termId, "effort", enabled ? "persistent" : modes.previous);
+  } else {
+    if (modes.fastDisabled || session.configuring) return false;
+    // Slash-only ACP agents may only implement the argument-free toggle.
+    const context = contextWithoutUserEcho(session);
+    context.modelSelection = () => launchSelection(session);
+    const result = session.adapter.command?.("/fast", context);
+    if (result === "prompt") session.adapter.prompt({ text: "/fast", images: [] }, context);
+    else if (result !== "handled") return false;
+  }
+  return true;
+}
+
 /**
  * Apply a composer dropdown choice without turning implementation syntax such
  * as `/effort high` into a user chat bubble.
@@ -2898,6 +2925,7 @@ export function configure(
     session.state = {
       ...session.state,
       nextModel: clean === session.state.model ? null : clean,
+      effortBeforePersistent: null,
       nextEffort: null,
     };
     rememberPreferences(session.launch, {
@@ -2910,6 +2938,7 @@ export function configure(
     rememberConfigurationChoice(session.launch, kind, clean);
     session.state = {
       ...session.state,
+      effortBeforePersistent: clean === "persistent" ? agentModes(session.state).previous : clean,
       nextEffort: !session.state.nextModel && clean === session.state.effort ? null : clean,
     };
   }

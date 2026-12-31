@@ -11,6 +11,7 @@
     <color name="duckweed_text_faint">#8D968F</color>
     <color name="duckweed_border">#1CFFFFFF</color>
     <color name="duckweed_border_strong">#2EFFFFFF</color>
+    <color name="duckweed_fast">#C5A5FF</color>
     <color name="duckweed_accent">#7BE05A</color>
     <color name="duckweed_accent_strong">#9DF07D</color>
     <color name="duckweed_accent_dim">#247BE05A</color>

@@ -195,6 +195,24 @@ function isEffortConfigOption(entry: Record<string, unknown>): boolean {
   );
 }
 
+/** Only accept a provider's explicit two-speed selector, never infer speed from effort. */
+function fastSelector(options: Record<string, unknown>[]) {
+  for (const option of options) {
+    const configId = asString(option.id);
+    if (!configId || option.disabled || option.hidden) continue;
+    const id = configId.toLowerCase().replace(/[_-]/g, "");
+    const toggle = id === "fastmode" || id === "fast";
+    if (!toggle && id !== "speed" && id !== "servicetier") continue;
+    const values = selectRows(option.options).map(row => asString(asRecord(row)?.value));
+    const on = values.find(value => value && (toggle ? /^(on|true|enabled)$/i : /^(fast|priority)$/i).test(value));
+    const off = values.find(value => value && (toggle ? /^(off|false|disabled)$/i : /^(normal|standard|default)$/i).test(value));
+    if (on && off && (option.currentValue === on || option.currentValue === off)) {
+      return { configId, on, off, enabled: option.currentValue === on };
+    }
+  }
+  return null;
+}
+
 function isModeConfigOption(entry: Record<string, unknown>): boolean {
   const id = (asString(entry.id) ?? "").toLowerCase();
   const category = (asString(entry.category) ?? "").toLowerCase();
@@ -554,6 +572,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
   let modelConfigId: string | null = null;
   /** `configId` for the thought-level option, when the agent publishes one. */
   let effortConfigId: string | null = null;
+  let fastConfig: ReturnType<typeof fastSelector> = null;
+  let fastReply: string | null = null;
   /** `configId` for the execution mode option, when the agent publishes one. */
   let modeConfigId: string | null = null;
   /**
@@ -901,6 +921,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
   function readConfigOptions(raw: unknown): {
     model?: string;
     effort?: string | null;
+    fastMode?: "on" | "off" | null;
     accessMode?: AgentAccessMode;
     models?: ReturnType<typeof modelsForUi>;
   } {
@@ -913,6 +934,8 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     const modelOption = options.find(
       (entry) => entry.category === "model" || asString(entry.id) === "model",
     );
+    const fast = fastSelector(options);
+    if (fast || modelOption) fastConfig = fast;
     const effortOption = options.find(isEffortConfigOption);
     const modeOption = options.find(isModeConfigOption);
     if (effortOption) {
@@ -983,6 +1006,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     return {
       ...(currentModelId ? { model: currentModelId } : {}),
       ...(effort !== undefined ? { effort } : {}),
+      ...(fast ? { fastMode: fast.enabled ? "on" : "off" } : modelOption ? { fastMode: null } : {}),
       ...(accessMode !== undefined ? { accessMode } : {}),
       ...(availableModels.length ? { models: modelsForUi() } : {}),
     };
@@ -1415,6 +1439,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       case "agent_message_chunk": {
         const text = readContentText(update.content);
         if (text) {
+          if (fastReply !== null) fastReply = (fastReply + text).slice(0, 512);
           if (goalResponsePending) {
             goalResponseText += text;
             const goal = goalAfterProviderText(currentGoal, goalResponseText);
@@ -2081,6 +2106,27 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
     const name = (space < 0 ? text : text.slice(0, space)).toLowerCase();
     const arg = space < 0 ? "" : text.slice(space + 1).trim();
 
+    if (name === "/fast" && fastConfig && /^(on|off)?$/i.test(arg)) {
+      const option = fastConfig;
+      const enabled = arg ? arg.toLowerCase() === "on" : !option.enabled;
+      ctx.emit({ type: "user", text });
+      ctx.emit({ type: "session", fastModePending: true });
+      void request(ctx, "session/set_config_option", {
+        sessionId, configId: option.configId, value: enabled ? option.on : option.off,
+      }).then(result => {
+        const update = readCatalog(result, false);
+        if (update.fastMode === undefined && fastConfig === option) {
+          option.enabled = enabled;
+          update.fastMode = enabled ? "on" : "off";
+        }
+        ctx.emit({ type: "session", ...update, fastModePending: false });
+      }, (error: unknown) => {
+        ctx.emit({ type: "session", fastModePending: false });
+        ctx.emit({ type: "notice", tone: "error", text: asString(asRecord(error)?.message) ?? "Could not change Fast Mode." });
+      });
+      return "handled";
+    }
+
     // Advertised commands are the agent's own — it intercepts them when they
     // come back as prompt text (verified: instant, zero tokens).
     if (advertised.has(name.slice(1))) {
@@ -2285,6 +2331,7 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
       resetContentSegments();
       turnOpen = true;
       slashPending = prompt.text.startsWith("/");
+      fastReply = advertised.has("fast") && /^\/fast(?:\s+(?:on|off))?$/i.test(prompt.text.trim()) ? "" : null;
       turnHadContent = false;
       // Claim the turn before emitting events that could release the next queued prompt.
       ctx.emit({ type: "status", status: "working" });
@@ -2324,6 +2371,13 @@ export function createAcpAdapter(agent: AgentId = "grok"): AgentAdapter {
         pendingTurnPrompts -= 1;
         if (pendingTurnPrompts > 0) return;
         const stop = asString(result.stopReason);
+        if (fastReply !== null && stop === "end_turn" && !fastConfig) {
+          // A slash-only agent may be silent or reject the change in text.
+          // Only reflect an explicit confirmation from this command's reply.
+          const confirmation = /\bfast(?: mode)?(?: is)?[: ]+(on|off|enabled|disabled)\b/i.exec(fastReply);
+          if (confirmation) ctx.emit({ type: "session", fastMode: /^(on|enabled)$/i.test(confirmation[1]) ? "on" : "off" });
+        }
+        fastReply = null;
         if (stop === "refusal") {
           if (goalResponsePending) {
             currentGoal = goalBeforeCommand;

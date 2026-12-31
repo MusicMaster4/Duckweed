@@ -225,6 +225,7 @@ class WorkspaceStore(private val context: Context) {
                             runCatching {
                                 val json = JSONObject(exp)
                                 terminal.copy(
+                                    modes = json.agentModes(),
                                     experienceAgent = json.optString("agent").takeIf { it.isNotBlank() && it != "null" },
                                     experienceSessionId = json.optString("sessionId").takeIf { it.isNotBlank() && it != "null" },
                                     experienceEpoch = json.optString("conversationEpoch").takeIf { it.isNotBlank() && it != "null" },

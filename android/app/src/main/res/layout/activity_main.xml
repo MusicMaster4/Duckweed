@@ -1058,12 +1058,28 @@
                             <Button
                                 android:id="@+id/conversation_model"
                                 style="@style/Duckweed.Button.Chip"
+                                android:layout_width="0dp"
+                                android:layout_weight="1.25"
                                 android:text="Model" />
 
                             <Button
                                 android:id="@+id/conversation_effort"
                                 style="@style/Duckweed.Button.Chip"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
                                 android:text="Effort" />
+
+                            <ImageButton
+                                android:id="@+id/conversation_fast"
+                                style="@style/Duckweed.IconButton.Mode"
+                                android:contentDescription="Fast Mode"
+                                android:src="@drawable/ic_project_bolt" />
+
+                            <ImageButton
+                                android:id="@+id/conversation_persistent"
+                                style="@style/Duckweed.IconButton.Mode"
+                                android:contentDescription="Persistent effort"
+                                android:src="@drawable/ic_infinity" />
                         </LinearLayout>
 
                         <ImageButton

@@ -47,6 +47,44 @@ describe("agent access control", () => {
     expect(render().toLowerCase()).not.toContain("persistent");
   });
 
+  test("places accessible toggles beside effort and follows the next model", () => {
+    const state = session("codex");
+    state.model = "a";
+    state.serviceTier = "priority";
+    state.effort = "high";
+    state.nextEffort = "persistent";
+    state.models = [
+      { id: "a", label: "A", efforts: ["high", "persistent"], supportsFastMode: true },
+      { id: "b", label: "B", efforts: ["high"] },
+    ];
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
+    const html = render();
+    expect(html).toContain('aria-label="Fast Mode" aria-pressed="true"');
+    expect(html).toContain('aria-label="Persistent effort" aria-pressed="true"');
+    expect(html).toContain("restore High effort");
+    expect(html.indexOf("is-effort")).toBeLessThan(html.indexOf("is-fast"));
+    state.nextModel = "b";
+    expect(render()).not.toContain("agent-mode");
+    state.nextModel = null;
+    state.nextEffort = null;
+    state.serviceTier = "default";
+    expect(render().match(/aria-pressed="false"/g)).toHaveLength(2);
+  });
+
+  test("only offers Fast on a compatible Claude model and reflects cooldown", () => {
+    const state = session("claude");
+    state.models = [{ id: "opus", label: "Opus", supportsFastMode: true, efforts: ["high", "persistent"] },
+      { id: "haiku", label: "Haiku", efforts: [] }];
+    state.commands = [{ name: "/fast", description: "Fast Mode" }];
+    state.fastMode = "cooldown";
+    state.model = "opus";
+    const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
+    expect(render()).toContain("is-cooling");
+    expect(render()).not.toContain("is-persistent");
+    state.nextModel = "haiku";
+    expect(render()).not.toContain("agent-mode");
+  });
+
   test("shows inherited permissions as the default for Codex", () => {
     const html = renderToStaticMarkup(
       <AgentControls session={session("codex")} onSelect={() => {}} />,

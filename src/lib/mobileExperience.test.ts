@@ -9,6 +9,12 @@ const session: AgentSessionState = { termId: "term", agent: "codex", program: "c
   status: "working", workStartedAt: 100, lastWorkedForMs: null, cwd: "C:/project", model: "real-model", effort: "high", sessionId: "thread",
   goal: null, items: [], models: [], commands: [], permission: null, pending: [], usage: emptyUsage(), error: null, started: true };
 describe("mobile desktop experience", () => {
+  test("sends supported modes with the same staged effort and busy state as desktop", () => {
+    const model = { id: "real-model", label: "A", efforts: ["high", "persistent"], supportsFastMode: true };
+    const result = mobileAgentExperience({ ...session, models: [model], nextEffort: "persistent" });
+    expect(result.modes).toEqual({ fast: false, persistent: true, fastDisabled: true, persistentDisabled: false });
+    expect(mobileAgentExperience(session).modes).toBeUndefined();
+  });
   test("keeps normalized provider structure, streaming IDs, and current reasoning defaults", () => {
     const result = mobileAgentExperience({ ...session, nextEffort: "low", items: [
       { kind: "user", id: "user", at: 1, text: "Hello" },

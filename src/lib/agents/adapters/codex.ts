@@ -2598,7 +2598,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
               .map((raw) => asRecord(raw))
               .filter((tier): tier is Record<string, unknown> => tier !== null)
               .map((tier) => asString(tier.id) ?? ""),
-            ...asArray(model.additionalSpeedTiers).map((tier) => asString(tier) ?? ""),
+            ...asArray(model.additionalSpeedTiers).map((tier) => tier === "fast" ? FAST_SERVICE_TIER : asString(tier) ?? ""),
           ].filter((tier, index, all) => Boolean(tier) && all.indexOf(tier) === index),
           hidden: model.hidden === true || model.disabled === true,
           isDefault: model.isDefault === true,
@@ -2649,6 +2649,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
           id: model.id,
           label: model.displayName || model.id,
           efforts: [...model.efforts],
+          ...(model.serviceTiers.includes(FAST_SERVICE_TIER) ? { supportsFastMode: true } : {}),
+          ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
           ...(!model.reportsEfforts ? { reportsEfforts: false } : {}),
         })),
       });
@@ -4395,6 +4397,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       return;
     }
 
+    if (preserveEffortDuringFastToggle) return;
     const enabled = currentServiceTier === FAST_SERVICE_TIER;
     const shouldEnable = normalized === "on" ? true : normalized === "off" ? false : !enabled;
     if (shouldEnable === enabled) {
@@ -4407,12 +4410,13 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     }
 
     if (shouldEnable) {
-      const active = models.find((model) => model.id === currentModel);
+      const selected = ctx.modelSelection?.().model ?? currentModel;
+      const active = models.find((model) => model.id === selected);
       if (active && !active.serviceTiers.includes(FAST_SERVICE_TIER)) {
         ctx.emit({
           type: "notice",
           tone: "error",
-          text: `${currentModel ?? "This model"} does not support Fast Mode.`,
+          text: `${selected ?? "This model"} does not support Fast Mode.`,
         });
         return;
       }
@@ -4435,6 +4439,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
     const serviceTier = shouldEnable ? FAST_SERVICE_TIER : DEFAULT_SERVICE_TIER;
     const effortToKeep = currentEffort;
     preserveEffortDuringFastToggle = true;
+    ctx.emit({ type: "session", fastModePending: true });
     void Promise.all([
       request(ctx, "thread/settings/update", {
         threadId,
@@ -4476,6 +4481,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       })
       .finally(() => {
         preserveEffortDuringFastToggle = false;
+        ctx.emit({ type: "session", fastModePending: false });
       });
   }
 

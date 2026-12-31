@@ -391,6 +391,18 @@
   .thread-view .agent-composer { padding: 2px; }
   .thread-view .agent-scroll:not(.is-subagent-workspace) { padding-inline: 9px; }
 }
+@container agent-pane (max-width: 480px) {
+  .thread-view .agent-controls:has(.agent-mode) .agent-control-chip { padding-inline: 3px; gap: 3px; }
+  .thread-view .agent-controls:has(.agent-mode) .agent-control-next { display: none; }
+  .thread-view .agent-controls:has(.agent-mode) button:has(.agent-access-icon) { flex: none; }
+  .thread-view .agent-controls:has(.agent-mode) .agent-access-icon { display: block; }
+  .thread-view .agent-controls:has(.agent-mode) .agent-access-icon + .agent-control-chip-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
 @container agent-pane (max-width: 400px) {
   .thread-view .agent-control-next { display: none; }
   .thread-view .agent-composer-footer { gap: 2px; }

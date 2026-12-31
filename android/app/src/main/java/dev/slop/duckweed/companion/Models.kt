@@ -98,6 +98,13 @@ data class RemoteProject(
     val available: Boolean? = null,
 )
 
+data class AgentModes(
+    val fast: Boolean?,
+    val persistent: Boolean?,
+    val fastDisabled: Boolean,
+    val persistentDisabled: Boolean,
+)
+
 data class RemoteTerminal(
     val id: String,
     val title: String,
@@ -122,6 +129,7 @@ data class RemoteTerminal(
     val experienceEpoch: String? = null,
     val experienceEffort: String? = null,
     val experienceNextEffort: String? = null,
+    val modes: AgentModes? = null,
     val history: String? = null,
     val historyError: String? = null,
     val historyRequestId: String? = null,

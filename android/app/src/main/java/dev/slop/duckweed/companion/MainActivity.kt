@@ -457,15 +457,6 @@ class MainActivity : AppCompatActivity() {
             sendAgentControl("interrupt", quiet = true)
         }
         findViewById<View>(R.id.conversation_more).setOnClickListener { showConversationActions() }
-        // The model gives way to the effort, so neither label pushes the send button out.
-        findViewById<View>(R.id.conversation_controls).addOnLayoutChangeListener { controls, left, _, right, _, _, _, _, _ ->
-            val model = findViewById<Button>(R.id.conversation_model)
-            val effort = findViewById<Button>(R.id.conversation_effort)
-            val wanted = effort.paint.measureText(effort.text.toString()).toInt() + 1 +
-                effort.compoundPaddingLeft + effort.compoundPaddingRight
-            val room = (right - left - wanted).coerceAtLeast(dp(64))
-            if (model.maxWidth != room) controls.post { model.maxWidth = room }
-        }
         conversationList = findViewById(R.id.conversation_list)
         conversationLatest = findViewById(R.id.conversation_latest)
         conversationTerminal = findViewById(R.id.conversation_terminal)
@@ -3254,6 +3245,27 @@ class MainActivity : AppCompatActivity() {
         }
         choice("model", "Model")
         choice("effort", "Effort")
+        val modes = target.terminal.modes
+        fun mode(id: Int, action: String, label: String, active: Boolean?, disabled: Boolean, color: Int) {
+            findViewById<ImageButton>(id).apply {
+                visibility = if (active == null) View.GONE else View.VISIBLE
+                if (active == null) return@apply
+                isEnabled = online && !disabled
+                isSelected = active
+                alpha = if (isEnabled) 1f else 0.5f
+                contentDescription = "$label, " + if (active) "on" else "off"
+                val tint = if (active) color else R.color.duckweed_text_faint
+                androidx.core.widget.ImageViewCompat.setImageTintList(this,
+                    ColorStateList.valueOf(ContextCompat.getColor(context, tint)))
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    sendAgentControl(action, value = if (active) "off" else "on", quiet = true)
+                }
+            }
+        }
+        mode(R.id.conversation_fast, "fast", "Fast Mode", modes?.fast, modes?.fastDisabled != false, R.color.duckweed_fast)
+        mode(R.id.conversation_persistent, "persistent", "Persistent effort", modes?.persistent,
+            modes?.persistentDisabled != false, R.color.duckweed_accent)
         conversationStop.isEnabled = online
     }
 

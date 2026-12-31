@@ -309,7 +309,7 @@ export interface MobileRemoteCommand {
    * Actions for `agent_control`, plus `settle` and `unread` for `inbox`.
    * `side` sends `text` to the side chat and `close_side` closes it.
    */
-  action?: "interrupt" | "new_chat" | "model" | "effort" | "history" | "resume" | "schedule" | "cancel_schedule" |
+  action?: "interrupt" | "new_chat" | "model" | "effort" | "fast" | "persistent" | "history" | "resume" | "schedule" | "cancel_schedule" |
     "side" | "close_side" | "settle" | "unread";
   value?: string | null;
   scheduledAt?: number | null;

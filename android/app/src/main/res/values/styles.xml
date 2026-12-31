@@ -11,6 +11,13 @@
         <item name="tint">@color/duckweed_text_dim</item>
     </style>
 
+    <style name="Duckweed.IconButton.Mode">
+        <item name="android:layout_width">36dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:padding">8dp</item>
+        <item name="android:visibility">gone</item>
+    </style>
+
     <style name="Duckweed.NavButton" parent="Duckweed.IconButton">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">match_parent</item>

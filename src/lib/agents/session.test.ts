@@ -711,6 +711,43 @@ describe("Custom agent UI sessions", () => {
       .toMatchObject({ draft: "draft-99", images: [image] });
   });
 
+  test("mode buttons preserve drafts and send the confirmed tier and staged effort together", async () => {
+    const term = "mode-buttons";
+    await session.start(term, { ...codexLaunch, effort: "low" }, "H:/project", undefined, { exactSettings: true });
+    await codexHandshake();
+    const answer = (method: string, result: unknown) => {
+      const frame = sent.map(rpc).findLast(message => message.method === method)!;
+      feed({ jsonrpc: "2.0", id: frame.id, result });
+    };
+    answer("model/list", { data: [{ id: "gpt-5", additionalSpeedTiers: ["fast"],
+      defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high", "persistent"] }] });
+    await flush();
+    session.setDraft(term, "Draft");
+    session.setDraftImages(term, [image]);
+    session.configure(term, "effort", "high");
+    expect(session.configureMode(term, "persistent", true)).toBe(true);
+    expect(session.get(term)?.nextEffort).toBe("persistent");
+    expect(session.configureMode(term, "persistent", false)).toBe(true);
+    expect(session.get(term)?.nextEffort).toBe("high");
+    session.configureMode(term, "persistent", true);
+    expect(session.configureMode(term, "fast", true)).toBe(true);
+    await flush();
+    expect(session.getDraft(term)).toBe("Draft");
+    expect(session.getDraftImages(term)).toEqual([image]);
+    expect(session.get(term)?.items.some(item => item.kind === "user")).toBe(false);
+    session.submit(term, "Go");
+    await flush();
+    expect(sent.map(rpc).some(frame => frame.method === "turn/start")).toBe(false);
+    answer("thread/settings/update", {});
+    answer("config/batchWrite", {});
+    await flush();
+    expect(sent.map(rpc).findLast(frame => frame.method === "turn/start")).toMatchObject({
+      params: { serviceTier: "priority", effort: "persistent" },
+    });
+    expect(session.configureMode(term, "persistent", false)).toBe(true);
+    expect(session.get(term)?.nextEffort).toBe("high");
+  });
+
   test("new Claude effort tokens survive staging, confirmation and a sibling launch", async () => {
     const term = "future-claude";
     await session.start(term, { ...grokLaunch, agent: "claude", program: "claude", model: "default", effort: "high" },

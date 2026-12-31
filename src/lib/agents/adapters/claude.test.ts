@@ -95,6 +95,29 @@ function launchBackgroundAgent(h: ReturnType<typeof harness>, callId: string, ta
 }
 
 describe("claude adapter", () => {
+  test("applies Fast Mode as a session flag and follows acknowledgements and provider state", () => {
+    const h = harness({ model: "opus" });
+    h.adapter.start(h.ctx);
+    const ack = (response: unknown, subtype = "success") => h.feed({ type: "control_response",
+      response: { request_id: (h.sent.at(-1) as { request_id: string }).request_id, subtype, response } });
+    ack({ fast_mode_state: "off", fast_mode_disabled_reason: "sdk_opt_in_required",
+      models: [{ value: "opus", supportsFastMode: true }] });
+    expect(h.state().models[0].supportsFastMode).toBe(true);
+    expect(h.adapter.command?.("/fast", h.ctx)).toBe("handled");
+    expect(h.sent.at(-1)).toMatchObject({ request: { subtype: "apply_flag_settings", settings: { fastMode: true } } });
+    expect(h.state()).toMatchObject({ fastMode: "off", fastModePending: true });
+    ack({});
+    expect(h.state()).toMatchObject({ fastMode: "on", fastModePending: false });
+    h.feed({ type: "system", subtype: "init", fast_mode_state: "cooldown" });
+    expect(h.state().fastMode).toBe("cooldown");
+    h.adapter.command?.("/fast off", h.ctx);
+    expect(h.sent.at(-1)).toMatchObject({ request: { settings: { fastMode: false } } });
+    ack({}, "error");
+    expect(h.state()).toMatchObject({ fastMode: "cooldown", fastModePending: false });
+    h.feed({ type: "result", fast_mode_state: "off", fast_mode_disabled_reason: "free" });
+    expect(h.state().fastMode).toBeNull();
+  });
+
   test("discovers new models before the first prompt and can select them", async () => {
     const h = harness();
     h.adapter.start(h.ctx);

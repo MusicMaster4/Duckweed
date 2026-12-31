@@ -18,7 +18,7 @@ import {
   searchWorkspaceIndex,
   type FileMention,
 } from "../../lib/agentComposer";
-import { agentModelMenu } from "../../lib/agentModelMenu";
+import { agentModelMenu, agentModes } from "../../lib/agentModelMenu";
 import { highlightAgentComposer } from "../../lib/agentComposerSyntax";
 import { syncTextareaMirror } from "../../lib/textareaMirror";
 import * as bus from "../../lib/bus";
@@ -238,7 +238,7 @@ export const AgentComposer = memo(function AgentComposer({
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [fileDragging, setFileDragging] = useState(false);
 
-  const fastMode = session.serviceTier === "priority";
+  const fastMode = !target && agentModes(session).fast && session.fastMode !== "cooldown";
   const working = session.status === "working";
   const loadingHistory = session.loadingHistory === true;
   const ended = session.status === "exited" || session.status === "error";
@@ -1181,6 +1181,7 @@ export const AgentComposer = memo(function AgentComposer({
           placement="composer"
           allowProviderChange={!target && !loadingHistory && !!agents.get(session.termId)}
           onSelect={(kind, value) => agents.configure(session.termId, kind, value)}
+          onMode={target ? undefined : (kind, enabled) => agents.configureMode(session.termId, kind, enabled)}
           onRefreshModels={() => agents.refreshModels(session.termId)}
         />
         <button type="button" className="thread-btn thread-send"

@@ -6,7 +6,7 @@ import {
   type AgentModelChoice,
   type AgentSessionState,
 } from "../../lib/agents/types";
-import { agentModelMenu } from "../../lib/agentModelMenu";
+import { agentModelMenu, agentModes } from "../../lib/agentModelMenu";
 import { AgentProviderIcon } from "./AgentProviderIcon";
 import { ProviderChoices } from "./ProviderPicker";
 
@@ -14,6 +14,7 @@ interface Props {
   session: AgentSessionState;
   /** Apply a picker choice without exposing its internal slash syntax as chat. */
   onSelect: (kind: "model" | "effort" | "access", value: string) => void;
+  onMode?: (kind: "fast" | "persistent", enabled: boolean) => void;
   onRefreshModels?: () => void;
   allowProviderChange?: boolean;
   /**
@@ -42,6 +43,7 @@ const SEARCH_THRESHOLD = 8;
 export function AgentControls({
   session,
   onSelect,
+  onMode,
   onRefreshModels,
   allowProviderChange = false,
   placement = "composer",
@@ -54,6 +56,7 @@ export function AgentControls({
 
   const models = session.models;
   const { model: selectedModel, effort: selectedEffort, efforts, choice } = agentModelMenu(session);
+  const modes = agentModes(session);
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
   const canPickEffort = efforts.length > 0;
@@ -164,6 +167,7 @@ export function AgentControls({
     !canPickModel &&
     !canPickEffort &&
     !canPickAccess &&
+    !(onMode && modes.fast !== null) &&
     !session.model &&
     !session.effort
   ) {
@@ -271,10 +275,42 @@ export function AgentControls({
           }}
         />
       )}
+      {onMode && (["fast", "persistent"] as const).map(kind => {
+        const enabled = modes[kind];
+        if (enabled === null) return null;
+        const fast = kind === "fast";
+        const label = fast ? "Fast Mode" : "Persistent effort";
+        const cooldown = fast && session.fastMode === "cooldown";
+        const title = fast && session.fastModePending ? "Updating Fast Mode..."
+          : fast && session.status === "working" ? "Change Fast Mode after this turn"
+          : cooldown ? "Fast Mode is cooling down. Turn off Fast Mode"
+          : enabled && !fast && modes.previous ? `Turn off Persistent and restore ${formatEffortLabel(modes.previous)} effort`
+          : `Turn ${enabled ? "off" : "on"} ${label}`;
+        return (
+          <button
+            key={kind}
+            type="button"
+            className={`agent-control-chip agent-mode is-${kind}${cooldown ? " is-cooling" : ""}`}
+            aria-label={label}
+            aria-pressed={enabled}
+            title={title}
+            disabled={fast ? modes.fastDisabled : modes.persistentDisabled}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => { setMenu(null); onMode(kind, !enabled); }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {fast ? <path d="M14 2 4 14h7l-1 8 10-12h-7z" fill={enabled ? "currentColor" : "none"} />
+                : <path d="M12 12C9 8 8 7 6 7a5 5 0 0 0 0 10c4 0 8-10 12-10a5 5 0 0 1 0 10c-2 0-3-1-6-5Z" />}
+            </svg>
+          </button>
+        );
+      })}
       {canPickAccess && (
         <ControlTrigger
           kind="access"
           label={accessLabel}
+          compactAccess={accessMode === "default"}
           title={
             session.status === "starting"
               ? `Starting ${session.label}...`
@@ -357,6 +393,7 @@ export function AgentControls({
 
 function ControlTrigger({
   kind,
+  compactAccess,
   provider,
   label,
   title,
@@ -366,6 +403,7 @@ function ControlTrigger({
   onToggle,
 }: {
   kind: "model" | "effort" | "access";
+  compactAccess?: boolean;
   provider?: AgentSessionState;
   label: string;
   title: string;
@@ -394,6 +432,12 @@ function ControlTrigger({
       onClick={onToggle}
     >
       {provider && <AgentProviderIcon agent={provider.agent} program={provider.program} />}
+      {compactAccess && (
+        <svg className="agent-access-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+          stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-4" />
+        </svg>
+      )}
       <span className="agent-control-chip-label">{label}</span>
       {pending && <span className="agent-control-next">Next</span>}
       <svg className="agent-control-chevron" viewBox="0 0 10 6" aria-hidden="true">

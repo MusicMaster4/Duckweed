@@ -1727,6 +1727,39 @@ describe("acp adapter", () => {
     });
   });
 
+  test("reads Fast from ACP configuration and clears it when the model drops it", async () => {
+    const h = harness();
+    const model = { id: "model", currentValue: "a", options: [{ value: "a" }] };
+    const speed = { id: "speed", currentValue: "standard", options: [{ value: "standard" }, { value: "fast" }] };
+    await h.handshake({}, { configOptions: [model, speed] });
+    expect(h.state().fastMode).toBe("off");
+    expect(h.adapter.command?.("/fast", h.ctx)).toBe("handled");
+    expect(h.sent.at(-1)).toMatchObject({ method: "session/set_config_option", params: { configId: "speed", value: "fast" } });
+    h.feed({ id: h.sent.at(-1)?.id, result: { configOptions: [model, { ...speed, currentValue: "fast" }] } });
+    await Promise.resolve();
+    expect(h.state().fastMode).toBe("on");
+    h.update({ sessionUpdate: "config_option_update", configOptions: [model] });
+    expect(h.state().fastMode).toBeNull();
+  });
+
+  test("reads a slash-only Fast confirmation across chunks and ignores ordinary replies", async () => {
+    const h = harness();
+    await h.handshake({ _meta: { availableCommands: [{ name: "fast" }] } });
+    expect(h.adapter.command?.("/fast", h.ctx)).toBe("prompt");
+    h.adapter.prompt({ text: "/fast", images: [] }, h.ctx);
+    const chunk = (text: string) => h.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    chunk("Fast mode ");
+    chunk("enabled.");
+    h.feed({ id: h.sent.at(-1)?.id, result: { stopReason: "end_turn" } });
+    await Promise.resolve();
+    expect(h.state().fastMode).toBe("on");
+    h.adapter.prompt({ text: "Explain the modes", images: [] }, h.ctx);
+    chunk("Fast mode disabled.");
+    h.feed({ id: h.sent.at(-1)?.id, result: { stopReason: "end_turn" } });
+    await Promise.resolve();
+    expect(h.state().fastMode).toBe("on");
+  });
+
   test("tracks /goal only when the ACP harness advertises it", async () => {
     const h = harness();
     await h.handshake({

@@ -244,6 +244,7 @@ object Crypto {
                     permission = parseRemotePermission(permissionJson),
                     terminalOutput = terminalOutput,
                     experience = experienceJson?.toString(),
+                    modes = experienceJson?.agentModes(),
                     experienceAgent = experienceJson?.optString("agent")?.takeIf { it.isNotBlank() && it != "null" },
                     experienceSessionId = experienceJson?.optString("sessionId")?.takeIf { it.isNotBlank() && it != "null" },
                     experienceEpoch = experienceJson?.optString("conversationEpoch")?.takeIf { it.isNotBlank() && it != "null" },
@@ -307,4 +308,13 @@ object Crypto {
         cipher.updateAAD("v1\n$pairId\n$messageId\n$kind".toByteArray(StandardCharsets.UTF_8))
         return cipher.doFinal(ciphertext)
     }
+}
+
+internal fun JSONObject.agentModes(): AgentModes? = optJSONObject("modes")?.let {
+    AgentModes(
+        fast = it.opt("fast") as? Boolean,
+        persistent = it.opt("persistent") as? Boolean,
+        fastDisabled = it.optBoolean("fastDisabled"),
+        persistentDisabled = it.optBoolean("persistentDisabled"),
+    )
 }

@@ -6658,6 +6658,7 @@ body.is-dragging-prompt * {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: 168px;
   height: 24px;
   padding: 0 8px;
@@ -6698,6 +6699,37 @@ body.is-dragging-prompt * {
 .agent-control-chip.is-static {
   cursor: default;
   opacity: 0.85;
+}
+
+.agent-access-icon { display: none; width: 15px; height: 15px; }
+
+.agent-control-chip.agent-mode {
+  --mode-color: var(--accent);
+  flex: none;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.agent-mode.is-fast { --mode-color: #c5a5ff; }
+.agent-mode.is-cooling { --mode-color: var(--amber); }
+.agent-mode svg { width: 16px; height: 16px; }
+.agent-mode.is-persistent svg { width: 18px; height: 18px; }
+
+.agent-control-chip.agent-mode[aria-pressed="true"] {
+  color: var(--mode-color);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+}
+
+.agent-mode:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.agent-control-chip.agent-mode:disabled { cursor: default; opacity: 0.6; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-mode { transition: color 140ms, background-color 140ms, border-color 140ms; }
+  .agent-mode svg { transition: transform 160ms ease-out; }
+  .agent-mode:enabled:active svg { transform: scale(0.8); }
 }
 
 .agent-control-chevron {
