@@ -12,11 +12,7 @@ pub struct PersistentCatalog {
     models: Vec<String>,
 }
 
-// model/list can see Persistent while the shared daemon still validates new
-// threads against an older catalog. Return Some even for native support so
-// the thread receives this snapshot. Only supplements need picker overrides.
-fn supplement(models: &mut [Value], bundled: &Value) -> Option<Vec<String>> {
-    let mut native = false;
+fn supplement(models: &mut [Value], bundled: &Value) -> Vec<String> {
     let mut changed = Vec::new();
     for model in models {
         let Some(slug) = model["slug"].as_str().map(str::to_owned) else {
@@ -28,11 +24,9 @@ fn supplement(models: &mut [Value], bundled: &Value) -> Option<Vec<String>> {
         let Some(levels) = model["supported_reasoning_levels"].as_array_mut() else {
             continue;
         };
-        if levels.iter().any(|level| level["effort"] == "persistent") {
-            native = true;
-            continue;
-        }
-        if !levels.iter().any(|level| level["effort"] == "ultra") {
+        if !levels.iter().any(|level| level["effort"] == "ultra")
+            || levels.iter().any(|level| level["effort"] == "persistent")
+        {
             continue;
         }
         let persistent = bundled["models"]
@@ -48,10 +42,13 @@ fn supplement(models: &mut [Value], bundled: &Value) -> Option<Vec<String>> {
             changed.push(slug);
         }
     }
-    (native || !changed.is_empty()).then_some(changed)
+    changed
 }
 
-fn bundled_catalog(home: &Path) -> Option<Value> {
+pub fn prepare(home: &Path, cache: &Path) -> Option<PersistentCatalog> {
+    let mut source: Value =
+        serde_json::from_slice(&fs::read(home.join("models_cache.json")).ok()?).ok()?;
+    let models = source.get_mut("models")?.as_array_mut()?;
     let executable = crate::agent_proc::resolve_program("codex")?;
     let mut command = crate::agent_proc::build_command(&executable);
     command
@@ -63,22 +60,10 @@ fn bundled_catalog(home: &Path) -> Option<Value> {
     if !output.status.success() {
         return None;
     }
-    serde_json::from_slice(&output.stdout).ok()
-}
-
-pub fn prepare(home: &Path, cache: &Path) -> Option<PersistentCatalog> {
-    let source: Value =
-        serde_json::from_slice(&fs::read(home.join("models_cache.json")).ok()?).ok()?;
-    prepare_catalog(source, cache, bundled_catalog(home).as_ref())
-}
-
-fn prepare_catalog(
-    mut source: Value,
-    cache: &Path,
-    bundled: Option<&Value>,
-) -> Option<PersistentCatalog> {
-    let models = source.get_mut("models")?.as_array_mut()?;
-    let changed = supplement(models, bundled.unwrap_or(&Value::Null))?;
+    let changed = supplement(models, &serde_json::from_slice(&output.stdout).ok()?);
+    if changed.is_empty() {
+        return None;
+    }
 
     // Never edit Codex's shared cache. Publish complete files atomically so
     // simultaneous thread starts cannot observe a partial catalog.
@@ -109,28 +94,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binds_native_persistent_even_without_a_bundled_catalog() {
-        let cache = std::env::temp_dir().join(format!("duckweed-catalog-{}", uuid::Uuid::new_v4()));
-        let mut source = json!({"models": [{
-            "slug": "gpt-6.3-astra", "visibility": "list", "default_reasoning_level": "medium",
-            "supported_reasoning_levels": [{"effort":"medium"}, {"effort":"ultra"}, {"effort":"persistent"}]
-        }]});
-        let catalog = prepare_catalog(source.clone(), &cache, None).unwrap();
-        assert!(catalog.models.is_empty());
-        let saved: Value = serde_json::from_slice(&fs::read(&catalog.path).unwrap()).unwrap();
-        assert_eq!(saved, source);
-        source["models"][0]["visibility"] = json!("hide");
-        assert!(prepare_catalog(source.clone(), &cache, None).is_none());
-        source["models"][0]["visibility"] = json!("list");
-        source["models"][0]["supported_reasoning_levels"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        assert!(prepare_catalog(source, &cache, None).is_none());
-        fs::remove_dir_all(cache).unwrap();
-    }
-
-    #[test]
     fn only_supplements_matching_visible_models_and_retains_provider_metadata() {
         let row = |slug: &str| {
             json!({
@@ -154,11 +117,8 @@ mod tests {
             })
         });
         let bundled = json!({"models":rows});
-        assert_eq!(
-            supplement(&mut models, &bundled).unwrap(),
-            ["gpt-6.3-astra"]
-        );
-        assert_eq!(supplement(&mut models, &bundled), Some(vec![]));
+        assert_eq!(supplement(&mut models, &bundled), ["gpt-6.3-astra"]);
+        assert!(supplement(&mut models, &bundled).is_empty());
         assert_eq!(
             models[0]["supported_reasoning_levels"]
                 .as_array_mut()
