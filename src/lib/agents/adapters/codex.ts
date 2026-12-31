@@ -4530,19 +4530,21 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
 
     if (name === "/effort") {
       const active = models.find((model) => model.id === currentModel);
-      const options = active?.efforts ?? [];
+      const levels = active?.efforts ?? [];
+      const options = levels.filter(level => level !== "persistent");
       if (!arg) {
         ctx.emit({
           type: "notice",
           tone: "info",
-          text: options.length
+          text: currentEffort === "persistent" ? "Reasoning effort is fixed in Persistent mode."
+            : options.length
             ? `Effort: ${currentEffort ?? "default"}. ${currentModel} supports: ${options.join(", ")}.`
             : `Effort: ${currentEffort ?? "default"}.`,
         });
         return "handled";
       }
-      const level = matchEffort(options, arg) ?? arg;
-      if (active?.reportsEfforts && !options.includes(level)) {
+      const level = matchEffort(levels, arg) ?? arg;
+      if (active?.reportsEfforts && !levels.includes(level)) {
         ctx.emit({
           type: "notice",
           tone: "error",
@@ -4554,7 +4556,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): AgentAdap
       }
       currentEffort = level;
       ctx.emit({ type: "session", effort: level });
-      ctx.emit({ type: "notice", tone: "info", text: `Effort set to ${level}.` });
+      ctx.emit({ type: "notice", tone: "info", text: level === "persistent"
+        ? "Persistent mode enabled." : `Effort set to ${level}.` });
       return "handled";
     }
 

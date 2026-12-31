@@ -7,6 +7,8 @@ export const AGENT_PREFERENCES_KEY = "duckweed:agent-preferences:v1";
 interface AgentPreference {
   model: string | null;
   effort: string | null;
+  /** Keep the normal effort available when Codex Persistent mode is turned off. */
+  persistent?: boolean;
   accessMode: AgentAccessMode;
 }
 
@@ -61,8 +63,11 @@ function load(): PreferenceStore {
       const model = cleanValue(record.model);
       const effort = cleanValue(record.effort);
       const accessMode = cleanAccessMode(record.accessMode);
-      if (model || effort || accessMode !== "default") {
-        choices[scope] = { model, effort, accessMode };
+      const codex = scope.startsWith("codex:");
+      const legacyMode = codex && effort === "persistent";
+      const persistent = legacyMode || (codex && record.persistent === true);
+      if (model || effort || persistent || accessMode !== "default") {
+        choices[scope] = { model, effort: legacyMode ? null : effort, persistent, accessMode };
       }
     }
     return (cached = { version: 1, choices });
@@ -92,6 +97,10 @@ export function preferenceScope(launch: AgentLaunch): string {
   return `${launch.agent}:${program || launch.agent}`;
 }
 
+export function rememberedBaseEffort(launch: AgentLaunch): string | null {
+  return load().choices[preferenceScope(launch)]?.effort ?? null;
+}
+
 /** Fill missing launch choices without overriding flags the user just typed. */
 export function withRememberedPreferences(launch: AgentLaunch): AgentLaunch {
   const preference = load().choices[preferenceScope(launch)];
@@ -102,7 +111,7 @@ export function withRememberedPreferences(launch: AgentLaunch): AgentLaunch {
   return {
     ...launch,
     model: cleanModel(launch, launch.model ?? preference.model),
-    effort: launch.effort ?? preference.effort,
+    effort: launch.effort ?? (preference.persistent ? "persistent" : preference.effort),
     accessMode: launch.accessMode ?? preference.accessMode,
   };
 }
@@ -127,6 +136,8 @@ export function rememberPreferences(
     accessMode: "default" as const,
   };
   const selectedModel = cleanValue(selection.model);
+  const persistent = launch.agent === "codex" &&
+    (selection.effort === undefined ? !!previous.persistent : selection.effort === "persistent");
   const next = {
     model:
       selection.model === undefined
@@ -134,7 +145,8 @@ export function rememberPreferences(
         : isInternalCodexModel(launch, selectedModel)
           ? cleanModel(launch, previous.model)
           : selectedModel,
-    effort: selection.effort === undefined ? previous.effort : cleanValue(selection.effort),
+    effort: selection.effort === undefined || persistent ? previous.effort : cleanValue(selection.effort),
+    persistent,
     accessMode:
       selection.accessMode === undefined
         ? previous.accessMode
@@ -143,13 +155,14 @@ export function rememberPreferences(
   if (
     next.model === previous.model &&
     next.effort === previous.effort &&
+    next.persistent === !!previous.persistent &&
     next.accessMode === previous.accessMode
   ) {
     return;
   }
 
   const choices = { ...store.choices };
-  if (next.model || next.effort || next.accessMode !== "default") choices[scope] = next;
+  if (next.model || next.effort || next.persistent || next.accessMode !== "default") choices[scope] = next;
   else delete choices[scope];
   persist({ version: 1, choices });
 }

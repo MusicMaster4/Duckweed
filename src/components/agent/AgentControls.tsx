@@ -55,7 +55,7 @@ export function AgentControls({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const models = session.models;
-  const { model: selectedModel, effort: selectedEffort, efforts, choice } = agentModelMenu(session);
+  const { model: selectedModel, effort: selectedEffort, efforts, choice, persistent } = agentModelMenu(session);
   const modes = agentModes(session);
   const accessChoices = useMemo(() => accessChoicesFor(session.agent), [session.agent]);
   const canPickModel = models.length > 0;
@@ -207,7 +207,7 @@ export function AgentControls({
         ? "Model"
         : null;
   const modelWithoutEffort = choice?.efforts.length === 0;
-  const effortLabel = modelWithoutEffort ? null : selectedEffort
+  const effortLabel = persistent ? "Persistent" : modelWithoutEffort ? null : selectedEffort
     ? formatEffortLabel(selectedEffort)
     : canPickEffort
       ? "Effort"
@@ -260,7 +260,7 @@ export function AgentControls({
           kind="effort"
           label={effortLabel}
           title={
-            session.nextEffort
+            persistent ? "Reasoning effort is fixed in Persistent mode." : session.nextEffort
               ? `Reasoning for next message: ${session.nextEffort}`
               : selectedEffort
                 ? `Effort: ${selectedEffort}`
@@ -279,7 +279,7 @@ export function AgentControls({
         const enabled = modes[kind];
         if (enabled === null) return null;
         const fast = kind === "fast";
-        const label = fast ? "Fast Mode" : "Persistent effort";
+        const label = fast ? "Fast Mode" : "Persistent mode";
         const cooldown = fast && session.fastMode === "cooldown";
         const title = fast && session.fastModePending ? "Updating Fast Mode..."
           : fast && session.status === "working" ? "Change Fast Mode after this turn"

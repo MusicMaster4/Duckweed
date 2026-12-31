@@ -1078,7 +1078,7 @@
                             <ImageButton
                                 android:id="@+id/conversation_persistent"
                                 style="@style/Duckweed.IconButton.Mode"
-                                android:contentDescription="Persistent effort"
+                                android:contentDescription="Persistent mode"
                                 android:src="@drawable/ic_infinity" />
                         </LinearLayout>
 

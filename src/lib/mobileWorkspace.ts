@@ -4,7 +4,7 @@ import type {
   MobileWorkspaceSnapshot,
 } from "./ipc";
 import type { AgentStatus } from "./agents/types";
-import { agentModelMenu, type AgentModelCatalog } from "./agentModelMenu";
+import { agentModelMenu, modelDescription, type AgentModelCatalog } from "./agentModelMenu";
 import type { MobileSlashCommandSnapshot } from "./ipc";
 import type { AgentItem } from "./agents/types";
 import type { MobileAgentActivitySnapshot } from "./ipc";
@@ -29,7 +29,7 @@ export function mobileSlashCommands(session: AgentModelCatalog | null | undefine
       ...(command.name === "/model" ? { options: session.models.map((model) => ({
         value: model.id,
         label: model.label || model.id,
-        description: model.resolvedModel ?? (model.id !== model.label ? model.id : model.efforts.join(", ")),
+        description: modelDescription(session, model),
         current: choice?.id === model.id,
       })) } : command.name === "/effort" ? { options: efforts.map((effort) => ({
         value: effort, label: effort, description: "Reasoning effort", current: selectedEffort === effort,

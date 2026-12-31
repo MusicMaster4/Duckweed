@@ -68,6 +68,7 @@ import {
 import {
   preferenceScope,
   rememberConfigurationChoice,
+  rememberedBaseEffort,
   rememberPreferences,
   withRememberedPreferences,
 } from "./preferences";
@@ -2157,6 +2158,8 @@ export async function start(
       cwd,
       model: seedModel,
       effort: launch.effort,
+      effortBeforePersistent: launch.agent === "codex" && launch.effort === "persistent"
+        ? rememberedBaseEffort(launch) : null,
       serviceTier: recovery?.serviceTier ?? launch.serviceTier ?? null,
       accessMode: launch.accessMode ?? "default",
       // Live model lists from the adapter replace this; seed from the most

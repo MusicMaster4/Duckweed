@@ -16,6 +16,21 @@ import {
 import type { MobileWorkspaceSnapshot } from "./ipc";
 
 describe("mobile command catalog", () => {
+  test("keeps Codex Persistent out of model details and effort choices on Android", () => {
+    const session = {
+      agent: "codex" as const,
+      model: "astra", effort: "high",
+      models: [{ id: "astra", label: "astra", efforts: ["low", "high", "persistent"] }],
+      commands: [{ name: "/model", description: "Model" }, { name: "/effort", description: "Effort" }],
+    };
+    const commands = mobileSlashCommands(session);
+    expect(commands[0].options?.[0].description).toBe("low, high");
+    expect(commands[1].options?.map(row => row.value)).toEqual(["low", "high"]);
+    expect(mobileSlashCommands({ ...session, nextEffort: "persistent" }).map(row => row.name)).toEqual(["/model"]);
+    const off = mobileSlashCommands({ ...session, effort: "persistent", nextEffort: "high" });
+    expect(off[1].options?.find(row => row.current)?.value).toBe("high");
+  });
+
   test("recognizes resolved aliases and exposes new effort tokens on the staged model", () => {
     const commands = mobileSlashCommands({
       commands: [{ name: "/model", description: "Choose model" }],

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { accessChoicesFor, emptyUsage, type AgentSessionState } from "../../lib/agents/types";
 import { fallbackModels } from "../../lib/agents/slashCatalog";
+import { agentModelMenu } from "../../lib/agentModelMenu";
 import { AgentControls } from "./AgentControls";
 
 function session(agent: AgentSessionState["agent"]): AgentSessionState {
@@ -60,7 +61,10 @@ describe("agent access control", () => {
     const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
     const html = render();
     expect(html).toContain('aria-label="Fast Mode" aria-pressed="true"');
-    expect(html).toContain('aria-label="Persistent effort" aria-pressed="true"');
+    expect(html).toContain('aria-label="Persistent mode" aria-pressed="true"');
+    expect(html).toContain('is-effort is-static');
+    expect(html).toContain("Reasoning effort is fixed in Persistent mode.");
+    expect(agentModelMenu(state)).toMatchObject({ persistent: true, effort: null, efforts: [] });
     expect(html).toContain("restore High effort");
     expect(html.indexOf("is-effort")).toBeLessThan(html.indexOf("is-fast"));
     state.nextModel = "b";
@@ -69,6 +73,8 @@ describe("agent access control", () => {
     state.nextEffort = null;
     state.serviceTier = "default";
     expect(render().match(/aria-pressed="false"/g)).toHaveLength(2);
+    expect(agentModelMenu(state)).toMatchObject({ persistent: false, effort: "high", efforts: ["high"] });
+    expect(render()).not.toContain("is-effort is-static");
   });
 
   test("only offers Fast on a compatible Claude model and reflects cooldown", () => {
@@ -81,6 +87,7 @@ describe("agent access control", () => {
     const render = () => renderToStaticMarkup(<AgentControls session={state} onSelect={() => {}} onMode={() => {}} />);
     expect(render()).toContain("is-cooling");
     expect(render()).not.toContain("is-persistent");
+    expect(agentModelMenu(state).efforts).toEqual(["high", "persistent"]);
     state.nextModel = "haiku";
     expect(render()).not.toContain("agent-mode");
   });

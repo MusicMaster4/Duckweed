@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 
+import { agentModes } from "../../agentModelMenu";
 import { mobileSlashCommands } from "../../mobileWorkspace";
 import type { AdapterContext } from "../adapter";
 import { applyEvent, type AgentEvent } from "../events";
@@ -535,7 +536,10 @@ describe("codex adapter", () => {
     h.answer("model/list", { data: h.data });
     await h.flush();
     const options = () => mobileSlashCommands(h.state()).find(command => command.name === "/effort")?.options;
-    expect(options()?.map(row => row.value)).toEqual([...h.data[0].supportedReasoningEfforts, "persistent"]);
+    expect(options()?.map(row => row.value)).toEqual(h.data[0].supportedReasoningEfforts);
+    expect(agentModes(h.state()).persistent).toBeFalse();
+    h.adapter.command?.("/effort", h.ctx);
+    expect(JSON.stringify(h.state().items.at(-1))).not.toContain("persistent");
     const resumed = h.adapter.resume?.("thread_1", h.ctx);
     expect(h.sent.at(-1)).toMatchObject({ method: "thread/resume", params: { config } });
     h.answer("thread/resume", thread);
@@ -543,12 +547,17 @@ describe("codex adapter", () => {
     h.answer("model/list", { data: h.data });
     await resumed;
     h.adapter.command?.("/effort persistent", h.ctx);
-    expect(options()?.find(row => row.current)?.value).toBe("persistent");
+    expect(agentModes(h.state()).persistent).toBeTrue();
+    expect(options()).toBeUndefined();
+    h.adapter.command?.("/effort", h.ctx);
+    expect(h.state().items.at(-1)).toMatchObject({ text: "Reasoning effort is fixed in Persistent mode." });
     h.adapter.prompt({ text: "hello", images: [] }, h.ctx);
     expect(h.sent.at(-1)).toMatchObject({ method: "turn/start", params: { model: h.model, effort: "persistent" } });
     h.notify("thread/settings/updated", { threadId: "thread_1", threadSettings: { model: h.model, effort: "persistent" } });
-    expect(options()?.find(row => row.current)?.value).toBe("persistent");
+    expect(agentModes(h.state()).persistent).toBeTrue();
+    expect(options()).toBeUndefined();
     h.adapter.command?.("/model gpt-6.2-astra", h.ctx);
+    expect(agentModes(h.state()).persistent).toBeNull();
     expect(options()?.some(row => row.value === "persistent")).toBeFalse();
     expect(h.state().effort).toBe("medium");
     await h.adapter.dispose?.(h.ctx, { preserveWork: true });

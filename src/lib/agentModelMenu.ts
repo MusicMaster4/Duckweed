@@ -1,21 +1,36 @@
 import { effortsFor, findModelChoice, type AgentSessionState } from "./agents/types";
 
-export type AgentModelCatalog = Pick<AgentSessionState, "commands" | "models" | "model" | "nextModel" | "effort" | "nextEffort">;
+export type AgentModelCatalog = Pick<AgentSessionState, "commands" | "models" | "model" | "nextModel" | "effort" | "nextEffort"> &
+  Partial<Pick<AgentSessionState, "agent">>;
+
+// Codex uses a single wire value for the mode and ordinary effort levels.
+// Keep the full provider catalog for validation, but separate the controls.
+function pickerLevels(agent: AgentModelCatalog["agent"], levels: string[]) {
+  return agent === "codex" ? levels.filter(level => level !== "persistent") : levels;
+}
+
+export function modelDescription(session: AgentModelCatalog, model: AgentModelCatalog["models"][number]) {
+  return model.resolvedModel ?? (model.id !== model.label ? model.id : pickerLevels(session.agent, model.efforts).join(", "));
+}
 
 /** Project the choices for the next send consistently across chips, slash completion and Android. */
 export function agentModelMenu(session: AgentModelCatalog) {
   const model = session.nextModel ?? session.model;
   const choice = findModelChoice(model, session.models);
-  const efforts = choice?.efforts ?? effortsFor({ model, models: session.models });
+  const levels = choice?.efforts ?? effortsFor({ model, models: session.models });
   const requested = session.nextEffort ?? session.effort;
-  const effort = requested && (session.nextModel || requested === "persistent") &&
-    session.models.length && !efforts.includes(requested) ? null : requested;
+  const selected = requested && (session.nextModel || requested === "persistent") &&
+    session.models.length && !levels.includes(requested) ? null : requested;
+  const persistent = session.agent === "codex" && selected === "persistent";
+  const efforts = persistent ? [] : pickerLevels(session.agent, levels);
+  const effort = persistent ? null : selected;
   // ACP can advertise a reasoning configuration without advertising a
   // corresponding slash command. Duckweed handles the command locally.
-  const commands = efforts.length && !session.commands.some(row => row.name === "/effort")
+  const commands = persistent ? session.commands.filter(row => row.name !== "/effort")
+    : efforts.length && !session.commands.some(row => row.name === "/effort")
     ? [...session.commands, { name: "/effort", description: "Change reasoning effort" }]
     : session.commands;
-  return { model, choice, effort, efforts, commands };
+  return { model, choice, effort, efforts, commands, persistent };
 }
 
 /** null hides an unavailable toggle. The effort picker and the infinity
